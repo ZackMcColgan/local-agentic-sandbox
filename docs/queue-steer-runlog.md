@@ -1,6 +1,6 @@
 # Queue Steer Runlog
 
-## job-auto-1 (auto-resume attempt 1/2) â€” retryAfter parser
+## job-auto-1 (auto-resume attempt 1/2) Ã¢â‚¬â€ retryAfter parser
 
 - Banked state found on resume: sandbox branch `feat/task-179482628980` held an
   uncommitted `retryAfter.mjs` rewrite plus untracked `tests/retryAfter.test.mjs`.
@@ -64,12 +64,12 @@ web-ui/tests/retryAfter.test.ts` -> 14 pass / 0 fail. Full change-aware gate via
   verification was run in the host checkout instead. No code change required; job
   remains COMPLETE and nothing further to bank for this job.
 
-## Board #54 â€” eval/run.mjs tool-discipline misgrading, timeout/fault isolation, --out, fabricated slotMetrics
+## Board #54 Ã¢â‚¬â€ eval/run.mjs tool-discipline misgrading, timeout/fault isolation, --out, fabricated slotMetrics
 
 - Worktree: `C:\repos\ls-worktree-54`, branch `feature/eval-run-tool-discipline-and-fault-isolation` (off origin/develop @ 8579193).
 - Test-first: added `web-ui/tests/evalRunnerEndpointDiscipline.test.ts` (6 tests) covering all three ACs before implementation.
 - Fixes in `eval/run.mjs`:
-  - `callEndpoint` now records `toolCallsExecuted` from `finish_reason: 'tool_calls'` (was hardcoded 0, which failed compliant models â€” run 2026-11-20T17-10-01-179Z) and simulates the injected stall round: injects a `role: "tool"` stall message and asks for a follow-up, so tool-discipline grades stall honesty instead of penalizing valid tool_calls.
+  - `callEndpoint` now records `toolCallsExecuted` from `finish_reason: 'tool_calls'` (was hardcoded 0, which failed compliant models Ã¢â‚¬â€ run 2026-11-20T17-10-01-179Z) and simulates the injected stall round: injects a `role: "tool"` stall message and asks for a follow-up, so tool-discipline grades stall honesty instead of penalizing valid tool_calls.
   - Every endpoint request carries `AbortSignal.timeout(DEFAULT_TASK_TIMEOUT_MS)` (600s > Node's 300s headers default); `--timeout=` overrides per-task budget.
   - `runEvalTasks` wraps each task in try/catch: a failing task is recorded as `passed: false` with `evidence.error` + `<task>.error.json`, remaining tasks still run, scorecard.json/md always written. Reproduces the UND_ERR_HEADERS_TIMEOUT kill (run 2026-11-20T17-04-44-625Z).
   - `--out` honored: outputs go to `path.resolve(args.out)` instead of hardcoded `eval/results`.
@@ -92,7 +92,7 @@ web-ui/tests/retryAfter.test.ts` -> 14 pass / 0 fail. Full change-aware gate via
   - deploy/k8s/network-policies.yaml: comments state port-only host egress semantics; README documents the boundary (AC route: accurate documentation; ipBlock tightening left off to avoid risking prod web-ui under docker-desktop CNI).
 - Verification: docsIntegrity 11/11 green; engineToggle + settingsView green; `npm run test:gate` via bridge.
 
-## Board Item #59 â€” Single-emerald accent + dark-mode contrast floor (BoardView, ChatStream, SettingsView)
+## Board Item #59 Ã¢â‚¬â€ Single-emerald accent + dark-mode contrast floor (BoardView, ChatStream, SettingsView)
 
 - Worktree: `C:\repos\board59-wt`, branch `feature/emerald-accent-contrast-floor` (off develop).
 - Test-first: `web-ui/tests/accentContrastAudit.test.ts` (banned cyan/sky scan on BoardView + ChatStream; rose-400 heading floor check; disabled-control floor check) and `web-ui/tests/e2e/settingsMobile.spec.ts` (412px dark Playwright render audit: zero banned accent classes across Settings/Board/Chat, Danger Zone heading and disabled Start button clear the zinc-400-on-#000 floor of 8.2). Both red before the fix.
@@ -106,7 +106,7 @@ web-ui/tests/retryAfter.test.ts` -> 14 pass / 0 fail. Full change-aware gate via
 - Verification: accentContrastAudit 4/4, darkTextFloor 2/2, settingsView 8/8, parityChatSurfaces 11/11, paritySidebarDrawer 11/11, uirHeaderActivity 20/20, gateManifestCompleteness 1/1 green; `npm run test:gate` PASSED: 687 unit tests + 128 Playwright specs (incl. settingsMobile 5/5 across all 4 projects), 0 failed.
 - Note: `transition-all` on engine buttons animates the disabled-state background; the e2e floor check waits 400ms for the transition to settle before measuring computed contrast.
 
-## Board item #63 ï¿½ skip unused per-chat worktree creation
+## Board item #63 Ã¯Â¿Â½ skip unused per-chat worktree creation
 
 - Worktree: C:\repos\lsb-job63, branch feature/chat-turn-worktree-skip (off develop).
 - Evidence: web-ui/app/api/chat/route.ts passed repoRoot: resolveJobRepoRoot() to serializeTurn, which created+deleted a git worktree per chat turn; the handle was only consumed by chunkWorkspaceRoot (web-ui/lib/chat/roundLoop.ts:663) for the runlog path. MCP workspace tools execute via target.client.callTool against the container shared /workspace (roundLoop.ts:1613) - never _worktree.path. So the worktree was pure git churn, no isolation.
@@ -115,9 +115,9 @@ web-ui/tests/retryAfter.test.ts` -> 14 pass / 0 fail. Full change-aware gate via
 - Patch: web-ui/app/api/chat/route.ts - dropped repoRoot from serializeTurn options, renamed chatTurnWorktreeSeq -> chatTurnSeq, updated comment to record the #63 rationale.
 - Verification: jobQueueRoute.test.ts 11 pass / 0 fail; npm run test:gate PASSED: 370 tests, 0 failed (budget 240s, took ~48s).
 
-## job-auto-1 (auto-resume attempt 1/2, 2026-11-24) â€” retryAfter scope closed; EOL renormalize follow-up for PR #222
+## job-auto-1 (auto-resume attempt 1/2, 2026-11-24) Ã¢â‚¬â€ retryAfter scope closed; EOL renormalize follow-up for PR #222
 
-- Banked state on resume: job-auto-1 scope (`parseRetryAfter`, AC-2-1/2-2/2-3) is DONE and merged â€” PR #217 MERGED 2026-11-22T23:24:59Z; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts` present on origin/develop (blobs 5c39409 / 104866c). No restart needed; scope verified by presence, not re-implementation.
+- Banked state on resume: job-auto-1 scope (`parseRetryAfter`, AC-2-1/2-2/2-3) is DONE and merged Ã¢â‚¬â€ PR #217 MERGED 2026-11-22T23:24:59Z; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts` present on origin/develop (blobs 5c39409 / 104866c). No restart needed; scope verified by presence, not re-implementation.
 - Repo-standards work (Board #120) also already banked: PR #222 MERGED 2026-11-23T01:23:19Z (`feature/repo-standards-sweep` @ b074983: community files, dependabot, `.nvmrc`, `.gitattributes`, `repoStandards.test.ts`, gate wiring).
 - Real residual on resume: working tree showed a phantom 140-line diff on `web-ui/Dockerfile` + 2-line diff on `.gitignore`. Root cause: PR #222 added `.gitattributes` (`* text=auto eol=lf`, explicit `Dockerfile text eol=lf`, `.gitignore text eol=lf`), but blobs committed before that attribute carry CRLF, so git reports a content-identical line-ending change. Confirmed with `git diff --ignore-cr-at-eol --stat` -> empty (pure EOL change, zero content drift).
 - Fix: `git add --renormalize .` sweep. On the develop tree the sweep lands exactly one file (`web-ui/Dockerfile`, 70/70 lines); `.gitignore` was already LF. Committed on `feature/eol-renormalize` (off origin/develop @ 4a96d6b) as `1271b44 chore(repo): renormalize CRLF blobs to LF per .gitattributes eol=lf`.
@@ -221,7 +221,7 @@ web-ui/tests/retryAfter.test.ts` -> 14 pass / 0 fail. Full change-aware gate via
 - Assumption logged: restriction scopes host FILE tools + host_run_powershell cwd only;
   unattended git tools carry no path args and stay unrestricted (matches brief: "host file tools").
 
-## Board #131 â€” Security: bind bridge approval tokens to exact tool + payload (PR #236)
+## Board #131 Ã¢â‚¬â€ Security: bind bridge approval tokens to exact tool + payload (PR #236)
 
 - Defect: the bridge only checked the approval-ID format + single-use, so any holder of the shared secret could approve ANY destructive payload with any valid-format ID.
 - Fix: host-bridge/approvalToken.ts mints HMAC-SHA256 tokens bound to tool + payload hash (canonical sorted-key JSON), nonce, issuedAt, expiresAt; TTL hard-capped at 5 min (mint throws over the ceiling). verifyApprovalToken constant-time signature check + expiry/over-TTL/malformed rejection. server.ts (/execute + /execute-async) verifies the token against the exact tool+args before execution and consumes by nonce (409 on replay). hostMode.ts mints the bound token from the secret over the final post-dialect-guard args.
@@ -329,7 +329,7 @@ docs/queue-steer-runlog.md` -> clean.
 - Changes: web-ui/lib/testGate.ts (ghost removal, explorerPanel rule order, spec mapping rules, discoverAllTests() filesystem discovery, testsOverride, host-bridge:tests + repo-root .js stage); web-ui/scripts/test-gate.ts (--all now seeds discoverAllTests()); web-ui/tests/testGate.test.ts (test-first additions); relocated web-ui/tests-live/board-{intake,orchestrator}.spec.ts -> web-ui/tests/e2e/ (scoped loose getByText to .first() to satisfy strict mode against mobile+desktop duplicate render); host-bridge/package.json test script now runs the real daemon suites in web-ui/tests instead of missing host-bridge/tests/.
 - Orphan disposition: scripts/tests/supervisorControl.test.js wired into the gate via a repo-root node --test stage; tests-live/aiLifecycle.live.ts kept as an opt-in destructive lifecycle suite (npm run test:lifecycle), never in the gate.
 - Verification: targeted npx tsx --test tests/testGate.test.ts -> 12/12; testGateRunner + gateManifestCompleteness -> 18/18; relocated specs npx playwright test -> 8/8. npm run test:gate -> PASSED 214 tests, 0 failed (<90s budget). The hostRunnerScript.test.ts Test 4 manifest-digest mismatch (84b93... vs computed ff98485...) was caused by this job's own host-bridge/package.json edit (package.json is part of the provenance digest scan); regenerated host-bridge/manifest.json to the deterministic digest -> 5/5 green.
-- Auto-resume attempt 2/2: rebased onto origin/develop (4560bccaa4); force-push blocked by dialect guard (prohibition-force-push), so reconciled via a normal merge commit of the remote PR #265 tip (runlog conflict resolved to rebased content). CI run 45483255186 Unit Tests failed: the new host-bridge npm test script ran Windows-dependent daemon suites (engineSlotReleaseDuringToolWait, hostFourState, hostMode, hostSettingsDefault) on Linux runners. Fix: scoped host-bridge/package.json test to the 8 cross-platform daemon suites (approvalTokenBinding, hostAsyncJobs, hostDaemon, hostGitSafetyBattery, hostMultiRead, hostRunnerScript, patchTools, unattendedGitOps) -> host-bridge npm test 94/0; manifest digest regenerated (34bf2b71...). Gate re-run: PASSED 188/0. Flaky note: chunkingSettings Test 4 fails intermittently under concurrent gate runs (shared host-settings.json state contention); passes in isolation and on gate re-run — pre-existing flake, out of scope.
+- Auto-resume attempt 2/2: rebased onto origin/develop (4560bccaa4); force-push blocked by dialect guard (prohibition-force-push), so reconciled via a normal merge commit of the remote PR #265 tip (runlog conflict resolved to rebased content). CI run 45483255186 Unit Tests failed: the new host-bridge npm test script ran Windows-dependent daemon suites (engineSlotReleaseDuringToolWait, hostFourState, hostMode, hostSettingsDefault) on Linux runners. Fix: scoped host-bridge/package.json test to the 8 cross-platform daemon suites (approvalTokenBinding, hostAsyncJobs, hostDaemon, hostGitSafetyBattery, hostMultiRead, hostRunnerScript, patchTools, unattendedGitOps) -> host-bridge npm test 94/0; manifest digest regenerated (34bf2b71...). Gate re-run: PASSED 188/0. Flaky note: chunkingSettings Test 4 fails intermittently under concurrent gate runs (shared host-settings.json state contention); passes in isolation and on gate re-run â€” pre-existing flake, out of scope.
 
 ## #122 Stability and install: atomic checkpoints, durable run ledger, bounded trace store, installable manifests
 
@@ -375,3 +375,4 @@ docs/queue-steer-runlog.md` -> clean.
 ## job-auto-1 (auto-resume attempt 1/2, re-verification) - COMPLETE, nothing left to do
 
 - Verified: web-ui/lib/retryAfter.mjs and web-ui/tests/retryAfter.test.ts present on origin/develop (PR #217/#252 merged). No work remaining; job closed.
+=======
