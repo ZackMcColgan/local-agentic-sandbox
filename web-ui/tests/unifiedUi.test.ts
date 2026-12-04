@@ -401,6 +401,9 @@ describe("Work Order — Unified Agent UI (Material 3) Test Suite", () => {
             onReasoningChange: (e) => {
               effort = e;
             },
+            // Dec 4, 2026 truth fix: model rows render from the roster the
+            // engine reports as installed, not from a hard-coded list.
+            installedModels: ["qwen3.8:27b-q3_k_m", "gemma4:e4b"],
           })
         );
       });

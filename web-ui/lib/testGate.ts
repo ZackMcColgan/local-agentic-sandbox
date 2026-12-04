@@ -1924,6 +1924,16 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/p02ModelEffort.test.ts"],
   },
   {
+    // Dec 4, 2026: the picker roster, the engine card, and the Qwen4 profile
+    // follow the live engine state reported by /api/engine.
+    match: (p) =>
+      p.includes("config/models") ||
+      p.includes("components/ModelBottomSheet") ||
+      p.includes("app/api/engine") ||
+      p.includes("lib/chatUtils"),
+    tests: ["tests/modelPickerTruth.test.ts"],
+  },
+  {
     match: (p) => p.includes("lib/threads/threadStore"),
     tests: ["tests/p03DataLoss.test.ts"],
   },
