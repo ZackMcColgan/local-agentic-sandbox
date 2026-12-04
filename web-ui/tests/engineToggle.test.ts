@@ -161,11 +161,14 @@ describe("Engine Status Pill & Settings Toggle UI Components", () => {
       assert.ok(pillFile.includes('action: "stop"'), "EngineStatusPill must post action: stop");
     });
 
-    it("ModelBottomSheet provides Engine Management card with toggle", () => {
+    it("ModelBottomSheet engine card derives its label from /api/engine state", () => {
+      // Dec 4, 2026 truth fix: the card names the engine /api/engine reports
+      // (the local llama.cpp server), never a hard-coded retired engine.
       assert.ok(
-        modelSheetFile.includes("Strata Engine (host GPU)"),
-        "Must contain engine label matching the live Strata engine (service=strata)"
+        !modelSheetFile.includes("Strata Engine"),
+        "Must not hard-code the retired engine label"
       );
+      assert.ok(modelSheetFile.includes("(host GPU)"), "Must keep the host GPU card framing");
       assert.ok(
         modelSheetFile.includes("Start Engine"),
         "Must contain Start Engine button when stopped"

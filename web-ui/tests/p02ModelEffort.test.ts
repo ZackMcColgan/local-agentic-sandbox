@@ -7,12 +7,19 @@ import { createLlmGenerate } from "../lib/subagents/llmClient.js";
 // Owner ruling (Nov 27, 2026): medium is the standing thinking level for the
 // resident model (Flash-Next / Gyro-S), replacing the old low rule. All other
 // profiles keep "low" as their default.
+// Dec 4, 2026: the installed resident model is now Qwen4-35B-A3B on the local
+// llama.cpp engine; its profile carries the same medium default.
 const RESIDENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
+const QWEN4_MODEL = "qwen4-35b-a3b-q4_k_m";
 
 describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
   it("defaults resolveEffectiveReasoningEffort to medium for the resident model", () => {
     assert.equal(resolveEffectiveReasoningEffort(RESIDENT_MODEL, undefined), "medium");
     assert.equal(resolveEffectiveReasoningEffort(DEFAULT_PRIMARY_MODEL, undefined), "medium");
+  });
+
+  it("defaults resolveEffectiveReasoningEffort to medium for the Qwen4 model", () => {
+    assert.equal(resolveEffectiveReasoningEffort(QWEN4_MODEL, undefined), "medium");
   });
 
   it("an explicitly requested effort still wins over the profile default", () => {
@@ -27,10 +34,10 @@ describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
     assert.equal(resolveEffectiveReasoningEffort("qwen3.8:27b-q3_k_m", undefined), "low");
   });
 
-  it("sets defaultReasoningEffort to medium on the resident model and low on the rest", () => {
+  it("sets defaultReasoningEffort to medium on the resident models and low on the rest", () => {
     for (const m of PRESET_MODEL_PROFILES) {
       if (!m.supportsReasoningEffort) continue;
-      const expected = m.id === RESIDENT_MODEL ? "medium" : "low";
+      const expected = m.id === RESIDENT_MODEL || m.id === QWEN4_MODEL ? "medium" : "low";
       assert.equal(
         m.defaultReasoningEffort,
         expected,
