@@ -17,7 +17,9 @@ const K8S_NAMESPACE = process.env.K8S_NAMESPACE || "local-agentic-sandbox";
 // Overall orchestration deadline: one S4 verification phase (kubectl rollout
 // status --timeout=120s plus probes) must fit inside this budget; if it does
 // not, the rollout aborts as "deadline exceeded" instead of starting a second
-// unbounded phase (rollback) or hanging forever.
+// unbounded phase (rollback) or hanging forever. The S4 probe warmup window
+// is capped by this budget (see probeNotAfter in rolloutService) so the
+// rollback path stays reachable when the first verification exhausts.
 const ROLLOUT_DEADLINE_MS = 180_000;
 
 function parseArgs(argv) {
@@ -60,6 +62,31 @@ async function probeUrl(url, timeoutMs = 10_000) {
   }
 }
 
+// S4 gateway probes retry inside one shared warmup window: a cold Recreate
+// pod can be Ready (rollout status green) seconds before the gateway starts
+// answering, and a single-shot probe rolled back healthy deploys on the
+// first 502/504. First HTTP 200 passes, exactly as before; exhausting the
+// window fails with the same verdict shape and the same rollback path.
+const PROBE_RETRY_INTERVAL_MS = 5_000;
+const PROBE_WARMUP_DEADLINE_MS = 120_000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function probeWithWarmup(probe, url, deadlineAt, intervalMs) {
+  const startedAt = Date.now();
+  let attempts = 0;
+  let status = 0;
+  for (;;) {
+    status = await probe(url);
+    attempts++;
+    if (status === 200 || Date.now() >= deadlineAt) break;
+    await sleep(Math.min(intervalMs, Math.max(0, deadlineAt - Date.now())));
+  }
+  return { status, attempts, elapsedMs: Date.now() - startedAt };
+}
+
 async function verifyS4(deploymentName, gatewayUrl, opts = {}) {
   const execFn = opts.runCmd || runCmd;
   const probe = opts.probeUrl || probeUrl;
@@ -90,7 +117,27 @@ async function verifyS4(deploymentName, gatewayUrl, opts = {}) {
   }
 
   const base = gatewayUrl.replace(/\/$/, "");
-  const gatewayStatus = await probe(`${base}/api/sandbox-status`);
+  const warmupMs = opts.probeWarmupDeadlineMs ?? PROBE_WARMUP_DEADLINE_MS;
+  const intervalMs = opts.probeRetryIntervalMs ?? PROBE_RETRY_INTERVAL_MS;
+  let deadlineAt = Date.now() + warmupMs;
+  if (opts.probeNotAfter) {
+    deadlineAt = Math.min(deadlineAt, opts.probeNotAfter);
+  }
+  const probes = [];
+
+  const gateway = await probeWithWarmup(
+    probe,
+    `${base}/api/sandbox-status`,
+    deadlineAt,
+    intervalMs
+  );
+  probes.push({
+    path: "/api/sandbox-status",
+    attempts: gateway.attempts,
+    status: gateway.status,
+    elapsedMs: gateway.elapsedMs,
+  });
+  const gatewayStatus = gateway.status;
   if (gatewayStatus !== 200) {
     return {
       ok: false,
@@ -99,10 +146,18 @@ async function verifyS4(deploymentName, gatewayUrl, opts = {}) {
       threadsStatus: 0,
       failedStep: "gateway_200",
       observed: `GET ${base}/api/sandbox-status returned ${gatewayStatus}`,
+      probes,
     };
   }
 
-  const threadsStatus = await probe(`${base}/api/threads`);
+  const threads = await probeWithWarmup(probe, `${base}/api/threads`, deadlineAt, intervalMs);
+  probes.push({
+    path: "/api/threads",
+    attempts: threads.attempts,
+    status: threads.status,
+    elapsedMs: threads.elapsedMs,
+  });
+  const threadsStatus = threads.status;
   if (threadsStatus !== 200) {
     return {
       ok: false,
@@ -111,6 +166,7 @@ async function verifyS4(deploymentName, gatewayUrl, opts = {}) {
       threadsStatus,
       failedStep: "thread_list_loads",
       observed: `GET ${base}/api/threads returned ${threadsStatus}`,
+      probes,
     };
   }
 
@@ -119,6 +175,7 @@ async function verifyS4(deploymentName, gatewayUrl, opts = {}) {
     rolloutSuccess: true,
     gatewayStatus,
     threadsStatus,
+    probes,
   };
 }
 
@@ -165,7 +222,14 @@ async function rolloutService(params, opts = {}) {
     return record;
   }
 
-  const s4 = await verifyS4(deploymentName, gatewayUrl, opts);
+  const s4 = await verifyS4(deploymentName, gatewayUrl, {
+    ...opts,
+    // Cap the first verification's probe warmup by the remaining
+    // orchestration budget (minus a reserve) so an exhausted verification
+    // still takes the normal rollback path below instead of tripping the
+    // deadline check. The rollback verification itself uses opts unchanged.
+    probeNotAfter: startedAt + ROLLOUT_DEADLINE_MS - 30_000,
+  });
   if (s4.ok) {
     const record = {
       status: "deployed",
