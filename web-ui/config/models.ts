@@ -1,6 +1,8 @@
 export interface ModelProfile {
   id: string;
   name: string;
+  /** Short line shown under the name in the model picker. */
+  subtitle?: string;
   role: "orchestrator" | "sub-agent" | "verifier";
   recommendedVRAM: string;
   supportsReasoningEffort: boolean;
@@ -49,6 +51,17 @@ export const DEFAULT_PRIMARY_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
 export const DEFAULT_SUBAGENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
 
 export const PRESET_MODEL_PROFILES: ModelProfile[] = [
+  {
+    id: "qwen4-35b-a3b-q4_k_m",
+    name: "Qwen4 35B-A3B (Q4_K_M)",
+    subtitle: "Installed on the local engine",
+    role: "orchestrator",
+    recommendedVRAM: "~16.0 GB",
+    supportsReasoningEffort: true,
+    defaultReasoningEffort: "medium",
+    description:
+      "Qwen4 35B-A3B MoE served by the local llama.cpp engine. Multimodal, with reasoning effort on the low / medium / xhigh levels.",
+  },
   {
     id: "Swift-1.5-Qwen3.8-27B-IQ3_XS",
     name: "Swift 1.5 (27B Qwen 3.8 IQ3_XS)",

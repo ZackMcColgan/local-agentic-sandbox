@@ -44,21 +44,62 @@ export async function GET() {
     clearTimeout(timeout);
 
     if (!res.ok) {
-      // If supervisor doesn't have /control/status (e.g. Strata on 8080), probe /health directly
+      // If the supervisor doesn't have /control/status (e.g. a plain
+      // llama.cpp server), probe /health directly.
       try {
         const healthRes = await fetch(`${supervisorUrl}/health`, { method: "GET" }).catch(
           () => null
         );
         if (healthRes && healthRes.ok) {
           const healthData = await healthRes.json().catch(() => ({}));
-          const rawMaxContext = parseEngineMaxContext(healthData);
+          // llama.cpp's /health answers { status: "ok" } once the model is
+          // loaded and serving; it carries no `loaded` flag. An OK health
+          // probe therefore means "running" — only an explicit loaded:false
+          // or a non-ok status means the engine is still starting.
+          const status =
+            typeof healthData.loaded === "boolean"
+              ? healthData.loaded
+                ? "running"
+                : "starting"
+              : healthData.status === "ok"
+                ? "running"
+                : "starting";
+          // /health carries no model identity; /v1/models on the same base
+          // reports the loaded model and its owner (e.g. "llamacpp").
+          let engineModel: string | null = healthData.model ?? null;
+          let engineName: string | null = healthData.engine || healthData.backend || null;
+          let modelsMaxContext: number | null = null;
+          try {
+            const modelsRes = await fetch(`${supervisorUrl}/v1/models`, {
+              method: "GET",
+              headers: { Accept: "application/json" },
+            }).catch(() => null);
+            if (modelsRes && modelsRes.ok) {
+              const modelsData = await modelsRes.json().catch(() => null);
+              const firstModel = Array.isArray(modelsData?.data) ? modelsData.data[0] : undefined;
+              if (firstModel) {
+                if (!engineModel && typeof firstModel.id === "string" && firstModel.id) {
+                  engineModel = firstModel.id;
+                }
+                if (!engineName && typeof firstModel.owned_by === "string" && firstModel.owned_by) {
+                  engineName =
+                    firstModel.owned_by === "llamacpp" ? "llama.cpp" : firstModel.owned_by;
+                }
+                const metaCtx = firstModel.meta?.n_ctx;
+                if (typeof metaCtx === "number" && metaCtx > 0) {
+                  modelsMaxContext = metaCtx;
+                }
+              }
+            }
+          } catch {}
+          const rawMaxContext = parseEngineMaxContext(healthData) ?? modelsMaxContext;
           const derived = deriveContextBudget(rawMaxContext);
           return NextResponse.json({
-            status: healthData.loaded ? "running" : "starting",
+            status,
             reachable: true,
-            engine: healthData.engine || healthData.backend || "OpenAI-compatible server",
-            backend: healthData.backend ?? null,
-            model: healthData.model ?? null,
+            engine: engineName || "OpenAI-compatible server",
+            backend: healthData.backend ?? engineName,
+            model: engineModel,
             vram_mb: typeof healthData.vram_mb === "number" ? healthData.vram_mb : null,
             uptime_s: typeof healthData.uptime_s === "number" ? healthData.uptime_s : null,
             pid: healthData.pid ?? null,

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Bot, Cpu, Check, Zap, Brain, X, Power } from "lucide-react";
-import { isReasoningEffortSupported } from "@/config/models";
+import { getModelProfile, isReasoningEffortSupported } from "@/config/models";
 
 interface ModelBottomSheetProps {
   isOpen: boolean;
@@ -30,6 +30,7 @@ export function ModelBottomSheet({
   );
   const [engineVramMb, setEngineVramMb] = useState<number | null>(null);
   const [engineModel, setEngineModel] = useState<string | null>(null);
+  const [engineName, setEngineName] = useState<string | null>(null);
   const [engineLoading, setEngineLoading] = useState(false);
   const [engineError, setEngineError] = useState<string | null>(null);
 
@@ -59,6 +60,7 @@ export function ModelBottomSheet({
         }
         setEngineVramMb(typeof d.vram_mb === "number" ? d.vram_mb : null);
         setEngineModel(typeof d.model === "string" && d.model.trim() ? d.model : null);
+        setEngineName(typeof d.engine === "string" && d.engine.trim() ? d.engine : null);
       })
       .catch(() => {
         if (mounted) setEngineStatus("unknown");
@@ -109,48 +111,57 @@ export function ModelBottomSheet({
     xhigh: "Deep — maximum chain-of-thought exploration.",
   };
 
-  const modelsList = [
-    {
-      id: "qwen3.8-flash-next-gyro-gyro-s",
+  // The roster is whatever the configured engine reports as installed
+  // (installedModels, fed by /api/sandbox-status). Preset display metadata
+  // only decorates models that are actually installed; a model the engine
+  // reports without any preset still appears, so a newly installed model
+  // shows up without a code change — and a model the engine does not
+  // report never appears as a selectable option.
+  const presetDisplay: Record<string, { displayName: string; subtext: string; icon: string }> = {
+    "qwen3.8-flash-next-gyro-gyro-s": {
       displayName: "Flash-Next",
       subtext: "Gyro-S · default orchestrator & workers",
       icon: "bot",
     },
-    {
-      id: "Swift-1.5-Qwen3.8-27B-IQ3_XS",
+    "swift-1.5-qwen3.8-27b-iq3_xs": {
       displayName: "Swift-1.5",
       subtext: "27B MTP · speculative decoding profile",
       icon: "bot",
     },
-    {
-      id: "qwen3.8:27b-q3_k_m",
+    "qwen3.8:27b-q3_k_m": {
       displayName: "qwen3.8",
       subtext: "27B · planner & critic",
       icon: "bot",
     },
-    {
-      id: "gemma4:e4b",
+    "gemma4:e4b": {
       displayName: "gemma4:e4b",
       subtext: "Builder worker",
       icon: "cpu",
     },
-  ];
+  };
 
-  // If there are other installed models, normalize by stripping :latest and deduplicate
+  const modelsList: { id: string; displayName: string; subtext: string; icon: string }[] = [];
+  const seenModels = new Set<string>();
   for (const raw of installedModels) {
     const m = raw.replace(/:latest$/, "");
-    if (
-      !modelsList.some(
-        (item) =>
-          item.id === m || item.id === raw || item.displayName === m || item.displayName === raw
-      )
-    ) {
+    const key = m.toLowerCase();
+    if (seenModels.has(key)) continue;
+    seenModels.add(key);
+    const preset = presetDisplay[key];
+    if (preset) {
+      modelsList.push({ id: m, ...preset });
+      continue;
+    }
+    const profile = getModelProfile(m);
+    if (profile) {
       modelsList.push({
         id: m,
-        displayName: m,
-        subtext: "Installed LLM model",
-        icon: "cpu",
+        displayName: profile.name,
+        subtext: profile.subtitle ?? "Installed LLM model",
+        icon: profile.role === "sub-agent" ? "cpu" : "bot",
       });
+    } else {
+      modelsList.push({ id: m, displayName: m, subtext: "Installed LLM model", icon: "cpu" });
     }
   }
 
@@ -200,6 +211,11 @@ export function ModelBottomSheet({
           </span>
 
           <div className="max-h-[42vh] overflow-y-auto space-y-2 pr-1">
+            {modelsList.length === 0 && (
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 px-1 py-2">
+                No models reported by the engine.
+              </p>
+            )}
             {modelsList.map((item) => {
               const selected = isModelSelected(item.id, item.displayName);
               return (
@@ -322,26 +338,30 @@ export function ModelBottomSheet({
                   className={`h-2.5 w-2.5 rounded-full ${engineStatus === "running" ? "bg-emerald-500 animate-pulse" : "bg-zinc-400"}`}
                 />
                 <span className="text-xs font-bold text-stone-900 dark:text-stone-100">
-                  Strata Engine (host GPU)
+                  {engineName ? `${engineName} (host GPU)` : "Engine (host GPU)"}
                 </span>
               </div>
               <span className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
                 {engineStatus === "running"
-                  ? `Running · ${
-                      typeof engineVramMb === "number"
-                        ? engineVramMb >= 1024
-                          ? `${(engineVramMb / 1024).toFixed(1)} GB VRAM`
-                          : `${engineVramMb} MB VRAM`
-                        : "VRAM Unknown"
-                    } · ${engineModel || selectedModel || "Unknown"}`
+                  ? [
+                      "Running",
+                      ...(typeof engineVramMb === "number"
+                        ? [
+                            engineVramMb >= 1024
+                              ? `${(engineVramMb / 1024).toFixed(1)} GB VRAM`
+                              : `${engineVramMb} MB VRAM`,
+                          ]
+                        : []),
+                      engineModel || selectedModel || "Unknown model",
+                    ].join(" · ")
                   : engineStatus === "starting"
                     ? "Starting…"
                     : engineStatus === "stopped"
-                      ? "Stopped · 0 MB VRAM"
+                      ? "Stopped"
                       : "Status Unknown"}
               </span>
             </div>
-            {engineStatus !== "running" && (
+            {engineStatus === "stopped" && (
               <button
                 type="button"
                 onClick={handleToggleEngine}
