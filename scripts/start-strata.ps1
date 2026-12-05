@@ -1,9 +1,8 @@
-$strataRoot = Join-Path $env:LOCALAPPDATA "Strata"
-$pythonExe = Join-Path $strataRoot "terminal\current\python\python.exe"
-$configPath = Join-Path $strataRoot "launch\hermes-strata-gyro-64k.json"
-$cmd = "`"$pythonExe`" -m serve.server --engine strata --config `"$configPath`" --host 127.0.0.1 --port 8080 --parallel 1"
+# Starts the sandbox Strata engine serve (Qwen4 on :11434), detached via WMI.
+# The serve launch itself is defined once, in serve-strata-11434.bat - the
+# same bat the production cutover and AI-ON Layer 2 use.
+$serveBat = Join-Path $env:USERPROFILE "serve-strata-11434.bat"
 $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-    CommandLine = $cmd
-    CurrentDirectory = (Join-Path $strataRoot "terminal\0.1.51")
+    CommandLine = "cmd.exe /c `"$serveBat`""
 }
 $res.ProcessId

@@ -26,7 +26,8 @@ const PORTS = process.env.LISTEN_PORTS
   : [80, 443, 3000];
 
 const STRATA_HOST = process.env.STRATA_HOST || "127.0.0.1";
-const STRATA_PORT = parseInt(process.env.STRATA_PORT || "8080", 10);
+const STRATA_PORT = parseInt(process.env.STRATA_PORT || "11434", 10);
+const STRATA_MODEL = "qwen4-35b-a3b-ud-iq4_xs";
 
 function getStrataStatus() {
   return new Promise((resolve) => {
@@ -42,16 +43,16 @@ function getStrataStatus() {
             resolve({
               status: json.loaded ? "running" : "starting",
               reachable: true,
-              model: json.model || "qwen3.8-flash-next-gyro-gyro-s",
-              vram_mb: 16000,
-              uptime_s: 3600,
-              pid: "active",
+              engine: "strata",
+              model: json.model || STRATA_MODEL,
+              vram_mb: typeof json.vram_mb === "number" ? json.vram_mb : null,
             });
           } catch {
             resolve({
               status: "running",
               reachable: true,
-              model: "qwen3.8-flash-next-gyro-gyro-s",
+              engine: "strata",
+              model: STRATA_MODEL,
             });
           }
         });
@@ -61,8 +62,9 @@ function getStrataStatus() {
       resolve({
         status: "stopped",
         reachable: false,
-        model: "qwen3.8-flash-next-gyro-gyro-s",
-        vram_mb: 0,
+        engine: "strata",
+        model: STRATA_MODEL,
+        vram_mb: null,
       });
     });
     req.on("timeout", () => {
@@ -70,8 +72,9 @@ function getStrataStatus() {
       resolve({
         status: "stopped",
         reachable: false,
-        model: "qwen3.8-flash-next-gyro-gyro-s",
-        vram_mb: 0,
+        engine: "strata",
+        model: STRATA_MODEL,
+        vram_mb: null,
       });
     });
   });
@@ -129,7 +132,7 @@ function createProxyServer(listenPort) {
   const requestHandler = (req, res) => {
     const clientIp = req.socket.remoteAddress || "unknown";
 
-    // Direct Host Engine Control Handler for Strata (:8080)
+    // Direct Host Engine Control Handler for Strata (:11434)
     if (req.url === "/api/engine" || req.url.startsWith("/api/engine?")) {
       if (req.method === "GET") {
         getStrataStatus()
