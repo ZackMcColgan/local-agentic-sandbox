@@ -23,15 +23,16 @@ describe("Qwen4 model profile (engine truth)", () => {
     assert.equal(isReasoningEffortSupported(QWEN4_ID), true);
   });
 
-  it("defaults reasoning effort to medium (Balanced) for Qwen4 threads", () => {
-    assert.equal(getModelProfile(QWEN4_ID)?.defaultReasoningEffort, "medium");
-    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, undefined), "medium");
+  it("defaults reasoning effort to high for Qwen4 threads", () => {
+    assert.equal(getModelProfile(QWEN4_ID)?.defaultReasoningEffort, "high");
+    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, undefined), "high");
   });
 
   it("an explicitly requested effort still wins over the Qwen4 default", () => {
     assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, "low"), "low");
-    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, "xhigh"), "xhigh");
     assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, "medium"), "medium");
+    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, "high"), "high");
+    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, "xhigh"), "xhigh");
   });
 
   it("carries plain, accurate picker metadata", () => {
