@@ -378,6 +378,43 @@ export function formatModelDisplayLabel(modelId?: string | null): string {
   return (modelId || "").trim().replace(/:latest$/, "");
 }
 
+/**
+ * Derives a compact, faithful short label for the chat header model chip.
+ * Never maps Qwen4 or generic Qwen IDs to hardcoded "Qwen3.8" or legacy "Swift-1.5".
+ */
+export function formatShortModelLabel(modelId?: string | null): string {
+  const raw = (modelId || "").trim().replace(/:latest$/, "");
+  if (!raw) return "Model";
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("flash-next") || lower.includes("gyro")) {
+    return "Flash-Next";
+  }
+  if (lower.includes("swift-1.5") || lower.includes("swift-15")) {
+    return lower.includes("iq3") ? "Swift-1.5 (IQ3_XS)" : "Swift-1.5";
+  }
+  if (lower.includes("swift")) {
+    return "Swift-27B";
+  }
+  if (/qwen[-_\s]?4(?:\b|[-_])/.test(lower) || lower.startsWith("qwen4")) {
+    return "Qwen4";
+  }
+  if (lower.includes("qwen3.8") || lower.includes("qwen-3.8")) {
+    return "Qwen3.8";
+  }
+  const qwenVersionMatch = lower.match(/qwen[-_\s]?(\d+(?:\.\d+)?)/);
+  if (qwenVersionMatch) {
+    return `Qwen${qwenVersionMatch[1]}`;
+  }
+  if (lower.includes("qwen")) {
+    return "Qwen";
+  }
+  if (lower.includes("gemma")) {
+    return "Gemma-4";
+  }
+  return raw.split(":")[0];
+}
+
 export function getServedByNote(
   modelUsed?: string | null,
   selectedModel?: string | null
