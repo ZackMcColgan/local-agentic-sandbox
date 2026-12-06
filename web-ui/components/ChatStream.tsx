@@ -46,7 +46,11 @@ import {
 } from "../lib/liveActivity";
 import { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock } from "./ArtifactRenderers";
 export { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock };
-import { AgentMode, getModelContextWindowTokens } from "../config/models";
+import {
+  AgentMode,
+  getModelContextWindowTokens,
+  type ReasoningEffort,
+} from "../config/models";
 import { getInitialWelcomeMessage, clearChatHistory } from "../lib/chatHistory";
 import {
   parseThinkingAndContent,
@@ -160,7 +164,7 @@ interface ChatStreamProps {
   liveTraces?: ExecutionTraceItem[];
   activeModel: string;
   agentMode?: AgentMode;
-  reasoningEffort: "low" | "medium" | "xhigh";
+  reasoningEffort: ReasoningEffort;
   onViewSecurityTelemetry?: () => void;
   activeBranch?: string;
   messages?: ChatMessage[];
