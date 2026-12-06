@@ -242,15 +242,20 @@ describe("Chat Reasoning, Progress & Live Run Formatting", () => {
   });
 
   describe("Active Model Indicator Resolution", () => {
-    it("activeModel indicator resolves to swift-27b-mtp if backend is using swift-27b-mtp", () => {
+    it("activeModel indicator resolves to swift-27b-mtp if backend is using swift-27b-mtp", async () => {
       const src = fs.readFileSync(path.resolve(__dirname, "../components/ChatStream.tsx"), "utf8");
-      // Check that shortModelLabel handles swift-27b-mtp cleanly
-      assert.ok(src.includes("swift"), "shortModelLabel must recognize swift model");
+      const { formatShortModelLabel } = await import("../lib/chatUtils.js");
+      assert.ok(
+        src.includes("formatShortModelLabel"),
+        "ChatStream must delegate shortModelLabel to formatShortModelLabel"
+      );
+      assert.equal(formatShortModelLabel("swift-27b-mtp"), "Swift-27B");
     });
 
-    it("activeModel indicator resolves to Flash-Next if model contains flash-next or gyro", () => {
-      const src = fs.readFileSync(path.resolve(__dirname, "../components/ChatStream.tsx"), "utf8");
-      assert.ok(src.includes("Flash-Next"), "shortModelLabel must format Flash-Next");
+    it("activeModel indicator resolves to Flash-Next if model contains flash-next or gyro", async () => {
+      const { formatShortModelLabel } = await import("../lib/chatUtils.js");
+      assert.equal(formatShortModelLabel("qwen3.8-flash-next-gyro-gyro-s"), "Flash-Next");
+      assert.equal(formatShortModelLabel("qwen3.8-flash-next"), "Flash-Next");
     });
   });
 
