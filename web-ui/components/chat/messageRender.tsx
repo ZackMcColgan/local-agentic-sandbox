@@ -45,10 +45,10 @@ import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
-import { sumRoundGenerationMs } from "../../lib/turnSpeed";
 import {
   extractWriteDiffFromTrace,
   mergeLiveAndSettledTraces,
+  resolveTurnTimelinePresentation,
   type TimelineWriteDiff,
 } from "../../lib/activityTimeline";
 import type { ChatMessage } from "../ChatStream";
@@ -181,6 +181,29 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const turnTraces = useMemo(
     () => mergeLiveAndSettledTraces(m.traces, isStreamingThis ? liveTurnTraces : undefined),
     [m.traces, isStreamingThis, liveTurnTraces]
+  );
+
+  const thinkingDurationMs = m.thinkingDurationMs;
+  const timelinePresentation = useMemo(
+    () =>
+      resolveTurnTimelinePresentation({
+        thought: m.thought,
+        thinkingSegments: m.thinkingSegments,
+        roundNarrations: m.roundNarrations,
+        roundGenerationMs: m.roundGenerationMs,
+        thinkingDurationMs,
+        traces: turnTraces,
+        isStreaming: isStreamingThis,
+      }),
+    [
+      m.thought,
+      m.thinkingSegments,
+      m.roundNarrations,
+      m.roundGenerationMs,
+      thinkingDurationMs,
+      turnTraces,
+      isStreamingThis,
+    ]
   );
 
   const fileDiffCards = useMemo(() => {
@@ -365,28 +388,18 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             </div>
           )}
 
-          {/* Activity Timeline + Thinking Preview for ALL non-task-host turns */}
+          {/* Activity Timeline for ALL non-task-host turns (no detached legacy reasoning view) */}
           {!isTaskHostMessage &&
             (() => {
-              const hasThought = Boolean(m.thought && m.thought.trim());
-              const hasNarrations = Boolean(
-                Array.isArray(m.roundNarrations) && m.roundNarrations.length > 0
-              );
               const showDoneChip = Boolean(
                 !isStreamingThis && completedTurnMsgId === m.id && typeof m.durationMs === "number"
               );
               if (
-                !hasThought &&
-                !hasNarrations &&
-                !isStreamingThis &&
-                !showDoneChip &&
-                turnTraces.length === 0
+                !timelinePresentation.useTimeline &&
+                !timelinePresentation.showStreamingThinkingPlaceholder &&
+                !showDoneChip
               )
                 return null;
-
-              const recordedGenMs = sumRoundGenerationMs(m.roundGenerationMs);
-              const thinkingDurationMs =
-                m.thinkingDurationMs ?? (recordedGenMs > 0 ? recordedGenMs : undefined);
 
               return (
                 <div className="w-full space-y-2">
@@ -398,23 +411,19 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                       <span>{`✓ DONE · ${turnTraces.length} ${turnTraces.length === 1 ? "trace" : "traces"} · ${formatElapsedDuration(Math.round((m.durationMs as number) / 1000))}`}</span>
                     </div>
                   )}
-                  {!(Array.isArray(m.thinkingSegments) && m.thinkingSegments.length > 0) &&
-                    (hasThought || isStreamingThis) && (
-                      <ThinkingPreviewBlock
-                        thought={m.thought}
-                        isStreaming={isStreamingThis}
-                        hasContent={Boolean(m.content && m.content.trim())}
-                        durationMs={thinkingDurationMs}
-                      />
-                    )}
-                  {(turnTraces.length > 0 ||
-                    hasNarrations ||
-                    (Array.isArray(m.thinkingSegments) && m.thinkingSegments.length > 0)) && (
+                  {timelinePresentation.showStreamingThinkingPlaceholder && (
+                    <ThinkingPreviewBlock
+                      thought={undefined}
+                      isStreaming={true}
+                      hasContent={Boolean(m.content && m.content.trim())}
+                    />
+                  )}
+                  {timelinePresentation.useTimeline && (
                     <ActivityTimeline
                       traces={turnTraces}
-                      thinkingSegments={m.thinkingSegments}
+                      thinkingSegments={timelinePresentation.thinkingSegments}
                       roundNarrations={m.roundNarrations}
-                      roundGenerationMs={m.roundGenerationMs}
+                      roundGenerationMs={timelinePresentation.roundGenerationMs}
                       persistedDiffs={m.diffs}
                       isStreaming={isStreamingThis}
                       hasContent={Boolean(m.content && m.content.trim())}
