@@ -340,6 +340,9 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
         "\n\nREASONING EFFORT: FAST / DIRECT. Provide direct, concise answers without <think> tags or verbose preamble. Call tools immediately.";
     } else if (effectiveReasoningEffort === "xhigh") {
       effortDirective = "\n\nREASONING EFFORT: DEEP. Think deeply step-by-step before answering.";
+    } else if (effectiveReasoningEffort === "high") {
+      effortDirective =
+        "\n\nREASONING EFFORT: HIGH. Think carefully and thoroughly before answering or calling tools.";
     } else if (effectiveReasoningEffort === "medium") {
       effortDirective =
         "\n\nREASONING EFFORT: BALANCED. Keep reasoning concise before executing tools.";
