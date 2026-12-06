@@ -46,11 +46,7 @@ import {
 } from "../lib/liveActivity";
 import { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock } from "./ArtifactRenderers";
 export { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock };
-import {
-  AgentMode,
-  getModelContextWindowTokens,
-  type ReasoningEffort,
-} from "../config/models";
+import { AgentMode, getModelContextWindowTokens, type ReasoningEffort } from "../config/models";
 import { getInitialWelcomeMessage, clearChatHistory } from "../lib/chatHistory";
 import {
   parseThinkingAndContent,

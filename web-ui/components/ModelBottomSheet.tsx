@@ -2,11 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Bot, Cpu, Check, Zap, Brain, X, Power } from "lucide-react";
-import {
-  getModelProfile,
-  isReasoningEffortSupported,
-  type ReasoningEffort,
-} from "@/config/models";
+import { getModelProfile, isReasoningEffortSupported, type ReasoningEffort } from "@/config/models";
 
 interface ModelBottomSheetProps {
   isOpen: boolean;

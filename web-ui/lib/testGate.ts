@@ -1934,8 +1934,7 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/modelPickerTruth.test.ts"],
   },
   {
-    match: (p) =>
-      p.includes("lib/activityTimeline") || p.includes("components/chat/messageRender"),
+    match: (p) => p.includes("lib/activityTimeline") || p.includes("components/chat/messageRender"),
     tests: ["tests/legacyThreadTimeline.test.ts"],
   },
   {
