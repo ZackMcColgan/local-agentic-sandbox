@@ -12,6 +12,7 @@ import type { ElisionMeta } from "../microElision";
 import type { ReadDedupMeta } from "../readDedup";
 import type { ChunkBudgetConfig } from "../jobChunking";
 import type { RoundNarrationSegment, ThinkingSegment } from "../activityTimeline";
+import type { ReasoningEffort } from "../../config/models";
 
 /** Result of turn-start conversation preparation (thread view + compaction report). */
 export interface TurnConversationPreparation {
@@ -168,7 +169,7 @@ export interface Thread {
   updatedAt: string;
   liveness?: ThreadLiveness;
   model: string;
-  reasoningEffort: "low" | "medium" | "xhigh";
+  reasoningEffort: ReasoningEffort;
   messages: ThreadMessage[];
   compaction?: ThreadCompactionBoundary;
   hostAccess?: boolean;
