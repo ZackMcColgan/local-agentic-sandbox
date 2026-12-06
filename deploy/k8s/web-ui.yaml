@@ -49,9 +49,9 @@ spec:
             - name: PORT
               value: "3000"
             - name: LLM_BASE_URL
-              value: "http://strata-service:8080"
+              value: "http://llm-service:11434"
             - name: LLM_HOST
-              value: "http://strata-service:8080"
+              value: "http://llm-service:11434"
             - name: OLLAMA_BASE_URL
               value: "http://llm-service:11434"
             - name: OLLAMA_HOST
@@ -71,15 +71,15 @@ spec:
             - name: OTEL_SERVICE_NAME
               value: "local-agentic-sandbox"
             - name: MODEL_NAME
-              value: "qwen3.8-flash-next-gyro-gyro-s"
+              value: "qwen4-35b-a3b-ud-iq3_xxs"
             - name: PLANNER_MODEL
-              value: "qwen3.8-flash-next-gyro-gyro-s"
+              value: "qwen4-35b-a3b-ud-iq3_xxs"
             - name: SUBAGENT_MODEL
-              value: "qwen3.8-flash-next-gyro-gyro-s"
+              value: "qwen4-35b-a3b-ud-iq3_xxs"
             - name: LLM_ENGINE
               value: "strata"
             - name: LLAMACPP_BASE_URL
-              value: "http://strata-service:8080"
+              value: "http://llm-service:11434"
             - name: LLM_CONCURRENCY
               value: "1"
             - name: LLM_SUPERVISOR_TOKEN
