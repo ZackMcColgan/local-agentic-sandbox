@@ -377,7 +377,7 @@ docs/queue-steer-runlog.md` -> clean.
 - Banked state on resume: scope (`parseRetryAfter`, AC-2-1/2-2/2-3) MERGED via PR #217
   (merge commit `5130bb3`); follow-up EOL renormalize PR #252 MERGED (merge commit
   `09d7626`). Both confirmed ancestors of `origin/develop` via `git merge-base
-  --is-ancestor`; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts`
+--is-ancestor`; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts`
   present on `origin/develop` via `git cat-file -e`. No restart, no re-implementation.
 - develop tip `2f41bdbc` (PR #295 merged); no retryAfter/eol branches remain.
 - Targeted gate in host checkout `node scripts/test-gate.js --files=web-ui/tests/retryAfter.test.ts`
