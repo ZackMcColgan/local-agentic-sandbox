@@ -7,6 +7,7 @@
  *   prompt-prefix protection (n_keep) and segmented tool call accumulation.
  */
 
+import type { ReasoningEffort } from "../../config/models";
 import { estimateTokens } from "../contextBudget";
 
 export type LLMEngine = "ollama" | "llamacpp" | "strata";
@@ -67,13 +68,13 @@ export interface LLMChatRequest {
   tools?: unknown[];
   tool_choice?: "auto" | "none" | "required" | Record<string, unknown>;
   keep_alive?: string | number;
-  reasoning_effort?: "low" | "medium" | "xhigh";
+  reasoning_effort?: ReasoningEffort;
   signal?: AbortSignal;
   options?: {
     temperature?: number;
     num_predict?: number;
     num_ctx?: number;
-    reasoning_effort?: "low" | "medium" | "xhigh";
+    reasoning_effort?: ReasoningEffort;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -1070,6 +1071,7 @@ export class LlamaCppProvider implements LLMProvider {
         typeof req.options?.num_predict === "number" ? req.options.num_predict : 2048;
       let thinkingBudget = 4096;
       if (effort === "low") thinkingBudget = 1024;
+      else if (effort === "high") thinkingBudget = 6144;
       else if (effort === "xhigh") thinkingBudget = 8192;
       maxTokens = requestedPredict + thinkingBudget;
     } else if (typeof req.options?.num_predict === "number") {
