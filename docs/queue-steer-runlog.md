@@ -384,3 +384,17 @@ docs/queue-steer-runlog.md` -> clean.
   -> PASSED, 14 pass / 0 fail in 5.4s (<90s budget). Sandbox gate not runnable there
   (no node_modules in /workspace) - known env gap, host checkout used per prior pattern.
 - Status: COMPLETE. Scope and follow-up both merged; no further work in scope.
+
+## job-auto-1 (auto-resume attempt 1/2, final re-verification) - COMPLETE, nothing left in scope
+
+- Banked state on resume: scope (`parseRetryAfter`, AC-2-1/2-2/2-3) MERGED via PR #217
+  (merge commit `5130bb3`); follow-up EOL renormalize MERGED via PR #252 (merge commit
+  `09d7626`). Both confirmed ancestors of `origin/develop` via `git merge-base
+  --is-ancestor`; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts`
+  present on `origin/develop` via `git cat-file -e`. No restart, no re-implementation.
+- Targeted gate in the host checkout: `node scripts/test-gate.js
+  --files=web-ui/tests/retryAfter.test.ts` -> PASSED, 14 pass / 0 fail in 4.8s
+  (<90s budget).
+- develop tip advanced to `2f41bdbc` (PR #295 strata engine status merged); does not
+  affect this scope.
+- Status: COMPLETE. Scope and follow-up both merged into develop; nothing left in scope.
