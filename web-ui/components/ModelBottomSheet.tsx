@@ -2,16 +2,20 @@
 
 import React, { useState, useEffect } from "react";
 import { Bot, Cpu, Check, Zap, Brain, X, Power } from "lucide-react";
-import { getModelProfile, isReasoningEffortSupported } from "@/config/models";
+import {
+  getModelProfile,
+  isReasoningEffortSupported,
+  type ReasoningEffort,
+} from "@/config/models";
 
 interface ModelBottomSheetProps {
   isOpen: boolean;
   onClose: () => void;
   selectedModel: string;
   onModelChange: (model: string) => void;
-  reasoningEffort: "low" | "medium" | "xhigh";
-  onReasoningChange?: (effort: "low" | "medium" | "xhigh") => void;
-  onReasoningEffortChange?: (effort: "low" | "medium" | "xhigh") => void;
+  reasoningEffort: ReasoningEffort;
+  onReasoningChange?: (effort: ReasoningEffort) => void;
+  onReasoningEffortChange?: (effort: ReasoningEffort) => void;
   installedModels?: string[];
 }
 
@@ -98,16 +102,17 @@ export function ModelBottomSheet({
 
   if (!isOpen) return null;
 
-  const handleReasoningChange = (effort: "low" | "medium" | "xhigh") => {
+  const handleReasoningChange = (effort: ReasoningEffort) => {
     if (onReasoningChange) onReasoningChange(effort);
     if (onReasoningEffortChange) onReasoningEffortChange(effort);
   };
 
   const reasoningSupported = isReasoningEffortSupported(selectedModel);
 
-  const effortDescriptions: Record<"low" | "medium" | "xhigh", string> = {
+  const effortDescriptions: Record<ReasoningEffort, string> = {
     low: "Fast — minimal latency, low reasoning.",
-    medium: "Balanced — good default for most tasks.",
+    medium: "Balanced — moderate reasoning for legacy profiles.",
+    high: "High — standing quality level and native engine default.",
     xhigh: "Deep — maximum chain-of-thought exploration.",
   };
 
@@ -276,7 +281,7 @@ export function ModelBottomSheet({
           </div>
 
           <div
-            className={`grid grid-cols-3 gap-1 p-1 rounded-2xl bg-stone-200/70 dark:bg-[#15151b] border border-stone-200 dark:border-white/[0.09] ${
+            className={`grid grid-cols-4 gap-1 p-1 rounded-2xl bg-stone-200/70 dark:bg-[#15151b] border border-stone-200 dark:border-white/[0.09] ${
               !reasoningSupported ? "opacity-50 pointer-events-none" : ""
             }`}
           >
@@ -285,13 +290,13 @@ export function ModelBottomSheet({
               type="button"
               disabled={!reasoningSupported}
               onClick={() => handleReasoningChange("low")}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-semibold transition-all ${
                 reasoningEffort === "low"
                   ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black shadow-sm"
                   : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
               }`}
             >
-              <Zap className="h-3.5 w-3.5" />
+              <Zap className="h-3.5 w-3.5 shrink-0" />
               <span>Fast</span>
             </button>
 
@@ -300,14 +305,33 @@ export function ModelBottomSheet({
               type="button"
               disabled={!reasoningSupported}
               onClick={() => handleReasoningChange("medium")}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-semibold transition-all ${
                 reasoningEffort === "medium"
                   ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black shadow-sm"
                   : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
               }`}
             >
-              {reasoningEffort === "medium" ? <Check className="h-3.5 w-3.5 stroke-[3]" /> : null}
+              {reasoningEffort === "medium" ? (
+                <Check className="h-3.5 w-3.5 stroke-[3] shrink-0" />
+              ) : null}
               <span>Balanced</span>
+            </button>
+
+            {/* High */}
+            <button
+              type="button"
+              disabled={!reasoningSupported}
+              onClick={() => handleReasoningChange("high")}
+              className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-semibold transition-all ${
+                reasoningEffort === "high"
+                  ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black shadow-sm"
+                  : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+              }`}
+            >
+              {reasoningEffort === "high" ? (
+                <Check className="h-3.5 w-3.5 stroke-[3] shrink-0" />
+              ) : null}
+              <span>High</span>
             </button>
 
             {/* Deep */}
@@ -315,13 +339,13 @@ export function ModelBottomSheet({
               type="button"
               disabled={!reasoningSupported}
               onClick={() => handleReasoningChange("xhigh")}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-semibold transition-all ${
                 reasoningEffort === "xhigh"
                   ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black shadow-sm"
                   : "text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
               }`}
             >
-              <Brain className="h-3.5 w-3.5" />
+              <Brain className="h-3.5 w-3.5 shrink-0" />
               <span>Deep</span>
             </button>
           </div>
