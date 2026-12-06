@@ -1,5 +1,11 @@
 export const DEFAULT_MODEL_CONTEXT_TOKENS = 131072;
 
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
+
+export function isValidReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === "low" || value === "medium" || value === "high" || value === "xhigh";
+}
+
 export interface ModelProfile {
   id: string;
   name: string;
@@ -10,7 +16,7 @@ export interface ModelProfile {
   /** Native context window (tokens) for this model profile. */
   contextWindowTokens?: number;
   supportsReasoningEffort: boolean;
-  defaultReasoningEffort?: "low" | "medium" | "xhigh";
+  defaultReasoningEffort?: ReasoningEffort;
   description: string;
 }
 
@@ -63,7 +69,7 @@ export const PRESET_MODEL_PROFILES: ModelProfile[] = [
     recommendedVRAM: "~16.0 GB",
     contextWindowTokens: 131072,
     supportsReasoningEffort: true,
-    defaultReasoningEffort: "medium",
+    defaultReasoningEffort: "high",
     description: "Qwen4 35B-A3B MoE served on the local engine with 131072 native context.",
   },
   {
@@ -74,7 +80,7 @@ export const PRESET_MODEL_PROFILES: ModelProfile[] = [
     recommendedVRAM: "~16.0 GB",
     contextWindowTokens: 131072,
     supportsReasoningEffort: true,
-    defaultReasoningEffort: "medium",
+    defaultReasoningEffort: "high",
     description:
       "Qwen4 35B-A3B MoE served by the local llama.cpp engine. Multimodal, with 131072 native context.",
   },
