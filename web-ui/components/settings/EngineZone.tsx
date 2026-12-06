@@ -15,19 +15,22 @@ export interface EngineStatusData {
   error?: string;
 }
 
+import type { ReasoningEffort } from "../../config/models";
+
 export interface EngineZoneProps {
   engineData: EngineStatusData;
   engineLoading: boolean;
   engineMessage: string | null;
   activeModel: string;
-  reasoningEffort: "low" | "medium" | "xhigh";
+  reasoningEffort: ReasoningEffort;
   onEngineAction: (action: "start" | "stop" | "restart") => void;
   onOpenModelSheet?: () => void;
 }
 
-function getReasoningLabel(effort: "low" | "medium" | "xhigh"): string {
+function getReasoningLabel(effort: ReasoningEffort): string {
   if (effort === "low") return "Fast";
   if (effort === "medium") return "Balanced";
+  if (effort === "high") return "High";
   return "Deep";
 }
 

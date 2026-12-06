@@ -27,7 +27,7 @@ const PORTS = process.env.LISTEN_PORTS
 
 const STRATA_HOST = process.env.STRATA_HOST || "127.0.0.1";
 const STRATA_PORT = parseInt(process.env.STRATA_PORT || "11434", 10);
-const STRATA_MODEL = "qwen4-35b-a3b-ud-iq4_xs";
+const STRATA_MODEL = "qwen4-35b-a3b-ud-iq3_xxs";
 
 function getStrataStatus() {
   return new Promise((resolve) => {

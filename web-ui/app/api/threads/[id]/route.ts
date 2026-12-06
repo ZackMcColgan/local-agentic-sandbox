@@ -22,7 +22,7 @@ import { WorkerPool } from "@/lib/subagents/workerPool";
 import { TaskManifest } from "@/lib/subagents/types";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { getSharedRunLedger } from "@/lib/ledger/runLedger";
-import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
+import { DEFAULT_PRIMARY_MODEL, isValidReasoningEffort } from "@/config/models";
 import { getSharedSlotScheduler } from "@/lib/slotScheduler";
 import { isValidSafeId } from "@/lib/securityHardening";
 import { parseJsonBody } from "@/lib/apiJson";
@@ -525,11 +525,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
         freshThread.model = body.model.trim();
       }
       if (body.reasoningEffort !== undefined) {
-        if (
-          body.reasoningEffort === "low" ||
-          body.reasoningEffort === "medium" ||
-          body.reasoningEffort === "xhigh"
-        ) {
+        if (isValidReasoningEffort(body.reasoningEffort)) {
           freshThread.reasoningEffort = body.reasoningEffort;
         } else {
           return NextResponse.json({ error: "Invalid reasoningEffort" }, { status: 400 });

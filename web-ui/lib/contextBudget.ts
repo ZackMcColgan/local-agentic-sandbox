@@ -5,6 +5,7 @@
  * across iterative tool rounds, forcing model context drops of system prompts and user queries.
  */
 
+import type { ReasoningEffort } from "../config/models";
 import { computeModelOptions } from "./chatUtils";
 import { compactConversationHistory } from "./conversationCompaction";
 import { COMPACTION_THRESHOLD_RATIO, ROUND_MAX_TOKENS } from "./modelLimits";
@@ -441,7 +442,7 @@ export const OUTPUT_HEADROOM_THINKING_DIRECTIVE =
 
 export function resolveRoundModelOptions(params: {
   model: string;
-  requestedEffort?: "low" | "medium" | "xhigh";
+  requestedEffort?: ReasoningEffort;
   userPrompt?: string;
   isSynthesisOrFinalRound?: boolean;
   hasCompletedToolCalls?: boolean;
@@ -454,7 +455,7 @@ export function resolveRoundModelOptions(params: {
   num_ctx: number;
   num_predict?: number;
   temperature: number;
-  reasoning_effort?: "low" | "medium" | "xhigh";
+  reasoning_effort?: ReasoningEffort;
   n_keep?: number;
   numKeep?: number;
 } {
@@ -463,14 +464,16 @@ export function resolveRoundModelOptions(params: {
     (params.userPrompt ? hasArtifactCreationIntent(params.userPrompt).isArtifactRequest : false);
   const shouldUseFastSynthesis =
     isArtifact || params.isSynthesisOrFinalRound || params.hasCompletedToolCalls;
-  const effectiveEffort = shouldUseFastSynthesis ? "low" : params.requestedEffort || "medium";
+  const effectiveEffort: ReasoningEffort = shouldUseFastSynthesis
+    ? "low"
+    : params.requestedEffort || "medium";
   const resolvedWindow = params.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS;
   const baseOpts = computeModelOptions(params.model, effectiveEffort, resolvedWindow);
   const result: {
     num_ctx: number;
     num_predict?: number;
     temperature: number;
-    reasoning_effort?: "low" | "medium" | "xhigh";
+    reasoning_effort?: ReasoningEffort;
     n_keep?: number;
     numKeep?: number;
   } = {
@@ -790,7 +793,7 @@ export function clampToolOutput(raw: string, maxChars = MAX_TOOL_OUTPUT_CHARS): 
 export interface RunChatToolLoopOptions {
   conversationMessages: ContextMessage[];
   activeModel?: string;
-  effectiveReasoningEffort?: "low" | "medium" | "xhigh";
+  effectiveReasoningEffort?: ReasoningEffort;
   llmTools?: Array<{ name?: string; function?: { name?: string }; [key: string]: unknown }>;
   /** @deprecated backward-compat alias */
   ollamaTools?: Array<{ name?: string; function?: { name?: string }; [key: string]: unknown }>;

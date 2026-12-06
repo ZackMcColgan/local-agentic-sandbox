@@ -20,7 +20,13 @@ import type { BoardItem } from "@/lib/board/boardStore";
 import type { BoardControlAction, BoardControlState } from "@/lib/board/boardControlStore";
 import type { ProjectsView } from "@/components/ProjectsView";
 import { ProjectRecord } from "@/lib/projects/projectStore";
-import { AgentMode, DEFAULT_AGENT_MODE, DEFAULT_PRIMARY_MODEL } from "@/config/models";
+import {
+  AgentMode,
+  DEFAULT_AGENT_MODE,
+  DEFAULT_PRIMARY_MODEL,
+  isValidReasoningEffort,
+  type ReasoningEffort,
+} from "@/config/models";
 import { getInitialWelcomeMessage } from "@/lib/chatHistory";
 import { ViewShell } from "@/components/ViewShell";
 
@@ -46,12 +52,12 @@ export default function Home() {
     }
     return DEFAULT_PRIMARY_MODEL;
   });
-  const [reasoningEffort, setReasoningEffort] = useState<"low" | "medium" | "xhigh">(() => {
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     if (typeof window !== "undefined") {
       const saved = window.localStorage.getItem("las.reasoningEffort");
-      if (saved === "low" || saved === "medium" || saved === "xhigh") return saved;
+      if (isValidReasoningEffort(saved)) return saved;
     }
-    return "low";
+    return "high";
   });
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [securityPosture, setSecurityPosture] = useState<
@@ -1040,7 +1046,7 @@ export default function Home() {
   const currentThread = threads.find((t) => t.id === selectedThreadId) || null;
   const plannedFiles = activeTask?.milestones?.flatMap((m) => m.plannedFiles || []) || [];
 
-  const persistThreadModel = (model: string, effort: "low" | "medium" | "xhigh") => {
+  const persistThreadModel = (model: string, effort: ReasoningEffort) => {
     if (!selectedThreadId) return;
     setThreads((prev) =>
       prev.map((t) => (t.id === selectedThreadId ? { ...t, model, reasoningEffort: effort } : t))
@@ -1074,7 +1080,7 @@ export default function Home() {
     persistThreadModel(m, reasoningEffort);
   };
 
-  const handleReasoningChange = (e: "low" | "medium" | "xhigh") => {
+  const handleReasoningChange = (e: ReasoningEffort) => {
     setReasoningEffort(e);
     try {
       if (typeof window !== "undefined") {

@@ -1,4 +1,8 @@
-import { isReasoningEffortSupported, getModelProfile } from "../config/models";
+import {
+  isReasoningEffortSupported,
+  getModelProfile,
+  type ReasoningEffort,
+} from "../config/models";
 import { ROUND_MAX_TOKENS } from "./modelLimits";
 
 export interface ModelOptions {
@@ -16,8 +20,8 @@ export interface ModelOptions {
  */
 export function resolveEffectiveReasoningEffort(
   modelToUse: string,
-  requestedEffort?: "low" | "medium" | "xhigh"
-): "low" | "medium" | "xhigh" | undefined {
+  requestedEffort?: ReasoningEffort
+): ReasoningEffort | undefined {
   if (!isReasoningEffortSupported(modelToUse)) {
     return undefined;
   }
@@ -41,7 +45,7 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 131072;
  */
 export function computeModelOptions(
   modelToUse: string,
-  reasoningEffort?: "low" | "medium" | "xhigh",
+  reasoningEffort?: ReasoningEffort,
   contextWindowTokens: number = DEFAULT_CONTEXT_WINDOW_TOKENS
 ): ModelOptions {
   const opts: ModelOptions = {
@@ -55,6 +59,9 @@ export function computeModelOptions(
     opts.num_predict = ROUND_MAX_TOKENS;
   } else if (effectiveEffort === "xhigh") {
     opts.temperature = 0.7;
+    opts.num_predict = ROUND_MAX_TOKENS;
+  } else if (effectiveEffort === "high") {
+    opts.temperature = 0.6;
     opts.num_predict = ROUND_MAX_TOKENS;
   } else if (effectiveEffort === "medium") {
     opts.temperature = 0.5;
@@ -376,6 +383,43 @@ export function formatModelDisplayLabel(modelId?: string | null): string {
   if (canon === "qwen3.8:27b-q3_k_m") return "qwen3.8";
   if (canon === "gemma4:e4b") return "gemma4:e4b";
   return (modelId || "").trim().replace(/:latest$/, "");
+}
+
+/**
+ * Derives a compact, faithful short label for the chat header model chip.
+ * Never maps Qwen4 or generic Qwen IDs to hardcoded "Qwen3.8" or legacy "Swift-1.5".
+ */
+export function formatShortModelLabel(modelId?: string | null): string {
+  const raw = (modelId || "").trim().replace(/:latest$/, "");
+  if (!raw) return "Model";
+  const lower = raw.toLowerCase();
+
+  if (lower.includes("flash-next") || lower.includes("gyro")) {
+    return "Flash-Next";
+  }
+  if (lower.includes("swift-1.5") || lower.includes("swift-15")) {
+    return lower.includes("iq3") ? "Swift-1.5 (IQ3_XS)" : "Swift-1.5";
+  }
+  if (lower.includes("swift")) {
+    return "Swift-27B";
+  }
+  if (/qwen[-_\s]?4(?:\b|[-_])/.test(lower) || lower.startsWith("qwen4")) {
+    return "Qwen4";
+  }
+  if (lower.includes("qwen3.8") || lower.includes("qwen-3.8")) {
+    return "Qwen3.8";
+  }
+  const qwenVersionMatch = lower.match(/qwen[-_\s]?(\d+(?:\.\d+)?)/);
+  if (qwenVersionMatch) {
+    return `Qwen${qwenVersionMatch[1]}`;
+  }
+  if (lower.includes("qwen")) {
+    return "Qwen";
+  }
+  if (lower.includes("gemma")) {
+    return "Gemma-4";
+  }
+  return raw.split(":")[0];
 }
 
 export function getServedByNote(

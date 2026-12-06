@@ -39,7 +39,7 @@ import type { BoardControlAction, BoardControlState } from "@/lib/board/boardCon
 import { SkillsView } from "@/components/SkillsView";
 import { ProjectsView } from "@/components/ProjectsView";
 import { ProjectRecord } from "@/lib/projects/projectStore";
-import { AgentMode } from "@/config/models";
+import { AgentMode, type ReasoningEffort } from "@/config/models";
 
 export interface ViewShellSecurityPosture {
   execution_uid: string;
@@ -105,11 +105,11 @@ export interface ViewShellProps {
   // Model & telemetry state
   agentMode: AgentMode;
   selectedModel: string;
-  reasoningEffort: "low" | "medium" | "xhigh";
+  reasoningEffort: ReasoningEffort;
   installedModels: string[];
   securityPosture: ViewShellSecurityPosture | undefined;
   onModelChange: (model: string) => void;
-  onReasoningChange: (effort: "low" | "medium" | "xhigh") => void;
+  onReasoningChange: (effort: ReasoningEffort) => void;
 
   // Tasks & Builds state
   activeTask: TaskManifest | null;

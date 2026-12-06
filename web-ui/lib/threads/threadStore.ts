@@ -19,7 +19,7 @@ import { computeThreadTokenEconomics, type JobTokenRollup } from "../tokenEconom
 import { getHostSettings } from "../hostSettings";
 import { superviseStalledThread } from "./inAppSupervisor";
 import { listBoardOwnedThreadIds } from "../board/boardStore";
-import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
+import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models";
 import type { ChunkBudgetConfig } from "../jobChunking";
 import { assertValidSafeId, isStrictlyInsideRoot, isValidSafeId } from "../securityHardening";
 import { atomicWriteFile, atomicWriteFileSync } from "../fsAtomic";
@@ -1488,7 +1488,7 @@ export class ThreadStore {
     id?: string;
     title?: string;
     model?: string;
-    reasoningEffort?: "low" | "medium" | "xhigh";
+    reasoningEffort?: ReasoningEffort;
     initialPrompt?: string;
     attachments?: ThreadAttachment[];
     taskId?: string;

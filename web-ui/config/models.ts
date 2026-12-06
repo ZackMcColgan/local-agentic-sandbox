@@ -1,3 +1,11 @@
+export const DEFAULT_MODEL_CONTEXT_TOKENS = 131072;
+
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
+
+export function isValidReasoningEffort(value: unknown): value is ReasoningEffort {
+  return value === "low" || value === "medium" || value === "high" || value === "xhigh";
+}
+
 export interface ModelProfile {
   id: string;
   name: string;
@@ -5,8 +13,10 @@ export interface ModelProfile {
   subtitle?: string;
   role: "orchestrator" | "sub-agent" | "verifier";
   recommendedVRAM: string;
+  /** Native context window (tokens) for this model profile. */
+  contextWindowTokens?: number;
   supportsReasoningEffort: boolean;
-  defaultReasoningEffort?: "low" | "medium" | "xhigh";
+  defaultReasoningEffort?: ReasoningEffort;
   description: string;
 }
 
@@ -52,15 +62,27 @@ export const DEFAULT_SUBAGENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
 
 export const PRESET_MODEL_PROFILES: ModelProfile[] = [
   {
+    id: "qwen4-35b-a3b-ud-iq3_xxs",
+    name: "Qwen4 35B-A3B (IQ3_XXS)",
+    subtitle: "Installed on the local engine",
+    role: "orchestrator",
+    recommendedVRAM: "~16.0 GB",
+    contextWindowTokens: 131072,
+    supportsReasoningEffort: true,
+    defaultReasoningEffort: "high",
+    description: "Qwen4 35B-A3B MoE served on the local engine with 131072 native context.",
+  },
+  {
     id: "qwen4-35b-a3b-q4_k_m",
     name: "Qwen4 35B-A3B (Q4_K_M)",
     subtitle: "Installed on the local engine",
     role: "orchestrator",
     recommendedVRAM: "~16.0 GB",
+    contextWindowTokens: 131072,
     supportsReasoningEffort: true,
-    defaultReasoningEffort: "medium",
+    defaultReasoningEffort: "high",
     description:
-      "Qwen4 35B-A3B MoE served by the local llama.cpp engine. Multimodal, with reasoning effort on the low / medium / xhigh levels.",
+      "Qwen4 35B-A3B MoE served by the local llama.cpp engine. Multimodal, with 131072 native context.",
   },
   {
     id: "Swift-1.5-Qwen3.8-27B-IQ3_XS",
@@ -135,6 +157,19 @@ export function isReasoningEffortSupported(modelId?: string): boolean {
 
 export function getModelProfile(modelId?: string): ModelProfile | undefined {
   if (!modelId) return undefined;
-  const lower = modelId.toLowerCase();
-  return PRESET_MODEL_PROFILES.find((p) => p.id.toLowerCase() === lower);
+  const lower = modelId.trim().toLowerCase();
+  const exact = PRESET_MODEL_PROFILES.find((p) => p.id.toLowerCase() === lower);
+  if (exact) return exact;
+  if (lower.startsWith("qwen4-35b-a3b")) {
+    return PRESET_MODEL_PROFILES.find((p) => p.id === "qwen4-35b-a3b-ud-iq3_xxs");
+  }
+  return undefined;
+}
+
+export function getModelContextWindowTokens(modelId?: string): number {
+  const ctx = getModelProfile(modelId)?.contextWindowTokens;
+  if (typeof ctx === "number" && Number.isFinite(ctx) && ctx > 0) {
+    return Math.floor(ctx);
+  }
+  return DEFAULT_MODEL_CONTEXT_TOKENS;
 }

@@ -40,7 +40,7 @@ for (const width of PHONE_WIDTHS) {
 
       const pill = page.getByTestId("context-meter-pill");
       await expect(pill).toContainText("3.9K");
-      await expect(pill).toContainText("/ 100K");
+      await expect(pill).toContainText("/ 131K");
 
       const track = page.getByTestId("context-meter-track");
       const fill = page.getByTestId("context-meter-fill");
@@ -60,7 +60,7 @@ for (const width of PHONE_WIDTHS) {
       await composer.press("Enter");
 
       await expect(pill).toContainText("72.4K");
-      await expect(pill).toContainText("/ 100K");
+      await expect(pill).toContainText("/ 131K");
 
       await expect(async () => {
         const midTrackBox = await track.boundingBox();
@@ -68,8 +68,8 @@ for (const width of PHONE_WIDTHS) {
         expect(midTrackBox).not.toBeNull();
         expect(midFillBox).not.toBeNull();
         const ratio = midFillBox!.width / midTrackBox!.width;
-        expect(ratio).toBeGreaterThan(0.68);
-        expect(ratio).toBeLessThan(0.77);
+        expect(ratio).toBeGreaterThan(0.51);
+        expect(ratio).toBeLessThan(0.6);
       }).toPass();
 
       // Two-stop emerald gradient fill (FINAL-DESIGN)

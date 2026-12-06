@@ -68,20 +68,34 @@ describe("Phase 3 — Item 1 & 3: Deployment Configuration Suite", () => {
     );
   });
 
-  it("deploy/k8s/web-ui.yaml configures Swift-1.5-Qwen3.8-27B-IQ3_XS, swift-15-27b-mtp, or qwen3.8-flash-next-gyro-gyro-s model environment variables", () => {
+  it("deploy/k8s/web-ui.yaml configures served qwen4-35b-a3b-ud-iq3_xxs on strata :11434 without legacy flash-next or gyro references", () => {
     const root = findRepoRoot();
     const k8sDeployContent = fs.readFileSync(path.join(root, "deploy/k8s/web-ui.yaml"), "utf8");
 
     assert.ok(
-      k8sDeployContent.includes("Swift-1.5-Qwen3.8-27B-IQ3_XS") ||
-        k8sDeployContent.includes("swift-15-27b-mtp") ||
-        k8sDeployContent.includes("qwen3.8-flash-next-gyro-gyro-s"),
-      "deploy/k8s/web-ui.yaml must configure Swift-1.5-Qwen3.8-27B-IQ3_XS, swift-15-27b-mtp, or qwen3.8-flash-next-gyro-gyro-s"
+      k8sDeployContent.includes("qwen4-35b-a3b-ud-iq3_xxs"),
+      "deploy/k8s/web-ui.yaml must configure qwen4-35b-a3b-ud-iq3_xxs"
     );
     assert.ok(
       k8sDeployContent.includes("MODEL_NAME"),
       "deploy/k8s/web-ui.yaml must set MODEL_NAME"
     );
+    assert.ok(
+      k8sDeployContent.includes("http://llm-service:11434"),
+      "deploy/k8s/web-ui.yaml must target http://llm-service:11434"
+    );
+    for (const rel of [
+      "deploy/k8s/web-ui.yaml",
+      "scripts/lan-bridge.js",
+      "scripts/start-strata.ps1",
+      "scripts/stop-strata.ps1",
+    ]) {
+      const text = fs.readFileSync(path.join(root, rel), "utf8");
+      assert.ok(
+        !/qwen3\.8-flash-next|\bgyro\b/i.test(text),
+        `${rel} must not contain stale qwen3.8-flash-next or gyro references`
+      );
+    }
   });
 
   it("deploy/k8s/web-ui.yaml persists RUN_LEDGER_DB_PATH and USER_PROFILE_PATH onto /workspace/.agent", () => {

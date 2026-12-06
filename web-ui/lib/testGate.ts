@@ -1934,6 +1934,26 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/modelPickerTruth.test.ts"],
   },
   {
+    match: (p) => p.includes("lib/activityTimeline") || p.includes("components/chat/messageRender"),
+    tests: ["tests/legacyThreadTimeline.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("config/models") ||
+      p.includes("lib/chatUtils") ||
+      p.includes("components/ChatStream"),
+    tests: ["tests/modelChipAndContextMeter.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("config/models") ||
+      p.includes("lib/chatUtils") ||
+      p.includes("lib/contextBudget") ||
+      p.includes("lib/llm/provider") ||
+      p.includes("app/api/threads/[id]"),
+    tests: ["tests/highEffortSupport.test.ts"],
+  },
+  {
     match: (p) => p.includes("lib/threads/threadStore"),
     tests: ["tests/p03DataLoss.test.ts"],
   },
