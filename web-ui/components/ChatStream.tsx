@@ -46,9 +46,13 @@ import {
 } from "../lib/liveActivity";
 import { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock } from "./ArtifactRenderers";
 export { CodeBlock, CodeBlockWithCopy, SvgRendererBlock, MermaidBlock };
-import { AgentMode } from "../config/models";
+import { AgentMode, getModelContextWindowTokens } from "../config/models";
 import { getInitialWelcomeMessage, clearChatHistory } from "../lib/chatHistory";
-import { parseThinkingAndContent, formatChatErrorMessage } from "../lib/chatUtils";
+import {
+  parseThinkingAndContent,
+  formatChatErrorMessage,
+  formatShortModelLabel,
+} from "../lib/chatUtils";
 import { CanvasProvider } from "./CanvasContext";
 import { ArtifactCanvasPane } from "./ArtifactCanvas";
 import { TurnFileDiff } from "../lib/chatDiffs";
@@ -515,34 +519,50 @@ export function ChatStream({
   const [contextStats, setContextStats] = useState<{
     estimatedTokens: number;
     budgetTokens: number;
+    contextWindowTokens: number;
     compactedThisTurn?: boolean;
     tokensBeforeCompaction?: number;
     tokensAfterCompaction?: number;
-  }>({
+  }>(() => ({
     estimatedTokens: 0,
     budgetTokens: CHAT_CONTEXT_BUDGET_TOKENS,
-  });
+    contextWindowTokens: getModelContextWindowTokens(activeModel),
+  }));
   const contextTriggerTokens = Math.floor(contextStats.budgetTokens * COMPACTION_THRESHOLD_RATIO);
 
-  // #140: hydrate context budget from the live engine on mount so the header meter
-  // and ContextSheet reflect the engine's configured max_context before turn 1.
+  // #140: hydrate context window and compaction budget from the live engine on mount so the
+  // header meter and ContextSheet reflect the engine's configured max_context before turn 1.
   useEffect(() => {
     let cancelled = false;
     fetch("/api/engine", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (
-          !cancelled &&
-          data &&
-          typeof data.budget_tokens === "number" &&
-          Number.isFinite(data.budget_tokens) &&
-          data.budget_tokens > 0
-        ) {
-          setContextStats((prev) =>
-            prev.budgetTokens === data.budget_tokens
-              ? prev
-              : { ...prev, budgetTokens: data.budget_tokens }
-          );
+        if (!cancelled && data) {
+          const nextBudget =
+            typeof data.budget_tokens === "number" &&
+            Number.isFinite(data.budget_tokens) &&
+            data.budget_tokens > 0
+              ? data.budget_tokens
+              : undefined;
+          const nextWindow =
+            typeof data.max_context === "number" &&
+            Number.isFinite(data.max_context) &&
+            data.max_context > 0
+              ? Math.floor(data.max_context)
+              : undefined;
+          if (nextBudget !== undefined || nextWindow !== undefined) {
+            setContextStats((prev) => {
+              const budgetTokens = nextBudget ?? prev.budgetTokens;
+              const contextWindowTokens = nextWindow ?? prev.contextWindowTokens;
+              if (
+                prev.budgetTokens === budgetTokens &&
+                prev.contextWindowTokens === contextWindowTokens
+              ) {
+                return prev;
+              }
+              return { ...prev, budgetTokens, contextWindowTokens };
+            });
+          }
         }
       })
       .catch(() => {});
@@ -2160,22 +2180,8 @@ export function ChatStream({
   };
 
   const modelSafe = activeModel || "swift-15-27b-mtp";
-  const shortModelLabel =
-    modelSafe.includes("flash-next") || modelSafe.includes("gyro")
-      ? "Flash-Next"
-      : modelSafe.includes("IQ3") || modelSafe.includes("Qwen3.8")
-        ? modelSafe.includes("Swift-1.5") || modelSafe.includes("swift-15")
-          ? "Swift-1.5 (IQ3_XS)"
-          : "Swift-1.5"
-        : modelSafe.includes("swift-15") || modelSafe.includes("swift-1.5")
-          ? "Swift-1.5"
-          : modelSafe.includes("swift")
-            ? "Swift-27B"
-            : modelSafe.includes("qwen")
-              ? "Qwen3.8"
-              : modelSafe.includes("gemma")
-                ? "Gemma-4"
-                : modelSafe.split(":")[0];
+  const shortModelLabel = formatShortModelLabel(modelSafe);
+  const meterContextWindowTokens = contextStats.contextWindowTokens;
 
   const deduplicatedMessages = useMemo(() => deduplicateStreamMessages(messages), [messages]);
 
@@ -2282,7 +2288,7 @@ export function ChatStream({
               setSheetCompactResult(null);
             }}
             usedTokens={displayContextTokens}
-            budgetTokens={contextStats.budgetTokens}
+            budgetTokens={meterContextWindowTokens}
             triggerTokens={contextTriggerTokens}
             segments={contextSegments}
             lastRoundPromptTokens={recordContextTokens}
@@ -2418,7 +2424,7 @@ export function ChatStream({
                 }}
                 aria-label="Open context details"
                 className="flex items-center gap-2 shrink-0 min-h-[44px] px-1 rounded-xl hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                title={`Context budget: ${displayContextTokens} / ${contextStats.budgetTokens} tokens (${Math.round((displayContextTokens / contextStats.budgetTokens) * 100)}%)`}
+                title={`Context budget: ${displayContextTokens} / ${meterContextWindowTokens} tokens (${Math.round((displayContextTokens / meterContextWindowTokens) * 100)}%)`}
               >
                 <div className="flex flex-col gap-1">
                   <span className="font-mono text-[12.3px] leading-none whitespace-nowrap">
@@ -2426,7 +2432,7 @@ export function ChatStream({
                       {formatContextK(displayContextTokens)}
                     </span>{" "}
                     <span className="font-normal text-slate-600 dark:text-zinc-400">
-                      / {Math.round(contextStats.budgetTokens / 1000)}K
+                      / {Math.round(meterContextWindowTokens / 1000)}K
                     </span>
                   </span>
                   <div
@@ -2437,7 +2443,7 @@ export function ChatStream({
                       data-testid="context-meter-fill"
                       className="h-full rounded-[3px] transition-all bg-gradient-to-r from-[#10b981] to-[#34d399]"
                       style={{
-                        width: `${Math.min(100, Math.round((displayContextTokens / contextStats.budgetTokens) * 100))}%`,
+                        width: `${Math.min(100, Math.round((displayContextTokens / meterContextWindowTokens) * 100))}%`,
                         minWidth: displayContextTokens > 0 ? "4px" : "0px",
                       }}
                     />
