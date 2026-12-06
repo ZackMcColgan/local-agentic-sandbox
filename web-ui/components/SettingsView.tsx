@@ -21,6 +21,7 @@ import { AboutZone } from "./settings/AboutZone";
 import { TracesZone } from "./settings/TracesZone";
 import { DangerZone } from "./settings/DangerZone";
 import { SchedulesPanel } from "./SchedulesPanel";
+import type { ReasoningEffort } from "../config/models";
 
 export {
   getHostCardPresentation,
@@ -39,8 +40,8 @@ export interface SettingsViewProps {
   defaultModel?: string;
   models?: string[];
   onDefaultModelChange?: (model: string) => void;
-  reasoningEffort?: "low" | "medium" | "xhigh";
-  onReasoningEffortChange?: (effort: "low" | "medium" | "xhigh") => void;
+  reasoningEffort?: ReasoningEffort;
+  onReasoningEffortChange?: (effort: ReasoningEffort) => void;
   onOpenModelSheet?: () => void;
   theme?: "light" | "dark" | "system";
   onThemeChange?: (theme: "light" | "dark" | "system") => void;
