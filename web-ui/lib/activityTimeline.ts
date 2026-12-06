@@ -930,6 +930,80 @@ export interface BuildActivityTimelineOptions {
   roundGenerationMs?: number[];
 }
 
+export interface TurnTimelineInput {
+  thought?: string;
+  thinkingSegments?: ThinkingSegment[];
+  roundNarrations?: RoundNarrationSegment[];
+  roundGenerationMs?: number[];
+  thinkingDurationMs?: number;
+  traces?: TimelineTraceInput[];
+  isStreaming?: boolean;
+}
+
+export interface ResolvedTurnTimelinePresentation {
+  /** Always true when the turn has any timeline-eligible activity (traces, narrations, thinkingSegments, or legacy thought). */
+  useTimeline: boolean;
+  /** Thinking segments passed to ActivityTimeline, synthesizing a non-mutating round-1 segment for legacy thought-only records. */
+  thinkingSegments: ThinkingSegment[] | undefined;
+  /** Per-round generation timings passed to ActivityTimeline, bridging legacy thinkingDurationMs without fabricating from wall-clock durationMs. */
+  roundGenerationMs: number[] | undefined;
+  /** True only for a live streaming turn before any thought, narration, or trace has arrived. */
+  showStreamingThinkingPlaceholder: boolean;
+}
+
+/**
+ * Resolves a stored or live assistant turn into unified ActivityTimeline inputs
+ * without mutating the stored record. Older stored turns that carry `thought`
+ * (and optional `thinkingDurationMs` / `traces`) without `thinkingSegments` are
+ * projected onto the same timeline presentation rather than falling back to a
+ * detached legacy reasoning view.
+ */
+export function resolveTurnTimelinePresentation(
+  input: TurnTimelineInput
+): ResolvedTurnTimelinePresentation {
+  const safeTraces = Array.isArray(input.traces) ? input.traces : [];
+  const hasExplicitSegments =
+    Array.isArray(input.thinkingSegments) &&
+    input.thinkingSegments.some((s) => s && typeof s.text === "string" && s.text.trim().length > 0);
+  const hasLegacyThought =
+    !hasExplicitSegments && typeof input.thought === "string" && input.thought.trim().length > 0;
+  const hasNarrations =
+    Array.isArray(input.roundNarrations) &&
+    input.roundNarrations.some((n) => n && typeof n.text === "string" && n.text.trim().length > 0);
+
+  const thinkingSegments: ThinkingSegment[] | undefined = hasExplicitSegments
+    ? input.thinkingSegments
+    : hasLegacyThought
+      ? [{ round: 1, text: input.thought as string }]
+      : undefined;
+
+  const hasExplicitRoundGen =
+    Array.isArray(input.roundGenerationMs) && input.roundGenerationMs.length > 0;
+  const validThinkingDuration =
+    typeof input.thinkingDurationMs === "number" &&
+    Number.isFinite(input.thinkingDurationMs) &&
+    input.thinkingDurationMs > 0
+      ? input.thinkingDurationMs
+      : undefined;
+
+  const roundGenerationMs: number[] | undefined = hasExplicitRoundGen
+    ? input.roundGenerationMs
+    : hasLegacyThought && validThinkingDuration !== undefined
+      ? [validThinkingDuration]
+      : undefined;
+
+  const useTimeline = Boolean(
+    safeTraces.length > 0 || hasNarrations || hasExplicitSegments || hasLegacyThought
+  );
+
+  return {
+    useTimeline,
+    thinkingSegments,
+    roundGenerationMs,
+    showStreamingThinkingPlaceholder: Boolean(input.isStreaming && !useTimeline),
+  };
+}
+
 /**
  * Coalesces repeated file write rows across a turn into ONE row per normalized
  * file path, summing +/- line counts and keeping the latest edit state.
