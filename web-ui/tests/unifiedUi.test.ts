@@ -385,7 +385,7 @@ describe("Work Order — Unified Agent UI (Material 3) Test Suite", () => {
 
     it("renders ModelBottomSheet with M3 segmented buttons and model rows", async () => {
       let selectedModel = "qwen3.8:27b-q3_k_m";
-      let effort: "low" | "medium" | "xhigh" = "medium";
+      let effort: "low" | "medium" | "high" | "xhigh" = "medium";
 
       root = createRoot(container);
       await act(async () => {
