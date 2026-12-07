@@ -6,7 +6,11 @@ import {
   type GenerateFn,
 } from "./llmClient";
 import { FlywheelSkillsStore, formatSkillsForPlannerPrompt } from "../flywheel/skillsStore";
-import type { WorkspaceRepoMap } from "./workerPool";
+import {
+  extractGenerateUsage,
+  type WorkspaceRepoMap,
+  type WorkerUsageCallback,
+} from "./workerPool";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 
 export interface PlanSpecInput {
@@ -19,6 +23,7 @@ export interface PlanSpecInput {
   ollamaUrl?: string;
   keepAlive?: string | number;
   repoMap?: WorkspaceRepoMap | string;
+  onUsage?: WorkerUsageCallback;
 }
 
 export interface PlanSpec {
@@ -577,6 +582,7 @@ Respond strictly in valid JSON matching this schema:
           ? prompt
           : `${prompt}\r\n\r\nPrevious response was empty, truncated, or invalid JSON with no milestones (attempt ${attempt}/${MAX_PLAN_SPEC_ATTEMPTS}). Return ONLY a complete, valid JSON object with a non-empty "milestones" array.`;
 
+      const startMs = Date.now();
       const res = await generate({
         model: modelToUse,
         prompt: attemptPrompt,
@@ -585,6 +591,21 @@ Respond strictly in valid JSON matching this schema:
         reasoningEffort: "balanced",
         options: { temperature: 0.2, num_predict: 4096 },
       });
+      if (input.onUsage) {
+        const { promptTokens, outputTokens, durationMs } = extractGenerateUsage(
+          res,
+          Date.now() - startMs
+        );
+        if (promptTokens > 0 || outputTokens > 0) {
+          input.onUsage({
+            role: "planner",
+            promptTokens,
+            outputTokens,
+            durationMs,
+            model: res.model || modelToUse,
+          });
+        }
+      }
 
       const parsed = repairAndParsePlanJson(res.text);
       if (parsed && Array.isArray(parsed.milestones) && parsed.milestones.length > 0) {
