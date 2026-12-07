@@ -106,3 +106,121 @@ export function computeThreadTokenEconomics(thread: {
   }
   return agg;
 }
+
+/** Source of the meter's usedTokens value. */
+export type ContextMeterSource = "chat-round" | "task-round" | "estimate" | "empty";
+
+/**
+ * Server-owned context meter contract. Header meter and ContextSheet bind
+ * directly to these precomputed values so fill, label, and compaction tick
+ * agree by construction across both chat and task threads.
+ */
+export interface ContextMeterState {
+  usedTokens: number;
+  windowTokens: number;
+  triggerTokens: number | null;
+  fillPercent: number;
+  tickPercent: number | null;
+  usedLabel: string;
+  windowLabel: string;
+  source: ContextMeterSource;
+}
+
+export interface BuildContextMeterInput {
+  kind: "chat" | "task";
+  /** Latest round's prompt tokens (from thread messages / task manifest). */
+  latestRoundPromptTokens?: number;
+  /** Optional fallback estimate for chat turns before the first round persists. */
+  estimatedTokens?: number;
+  /** Physical engine context window tokens (e.g. 131072). */
+  windowTokens: number;
+  /** Compaction trigger tokens (chat threads); forced null on task threads. */
+  triggerTokens?: number | null;
+}
+
+/**
+ * Reads the latest positive finite prompt-token entry from a task's per-round array.
+ */
+export function latestRoundPromptTokensFromArray(rounds: number[] | undefined): number {
+  if (!Array.isArray(rounds)) return 0;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const v = rounds[i];
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+  }
+  return 0;
+}
+
+/**
+ * Pure builder for the ContextMeterState contract.
+ * Invariants:
+ * - usedTokens === 0 => fillPercent === 0
+ * - task threads always have triggerTokens === null and tickPercent === null
+ * - chat threads compute tickPercent = Math.round((triggerTokens / windowTokens) * 100)
+ */
+export function buildContextMeterState(input: BuildContextMeterInput): ContextMeterState {
+  const windowTokens =
+    typeof input.windowTokens === "number" &&
+    Number.isFinite(input.windowTokens) &&
+    input.windowTokens > 0
+      ? Math.floor(input.windowTokens)
+      : 131072;
+
+  const latestRound =
+    typeof input.latestRoundPromptTokens === "number" &&
+    Number.isFinite(input.latestRoundPromptTokens) &&
+    input.latestRoundPromptTokens > 0
+      ? Math.floor(input.latestRoundPromptTokens)
+      : 0;
+
+  const estimate =
+    typeof input.estimatedTokens === "number" &&
+    Number.isFinite(input.estimatedTokens) &&
+    input.estimatedTokens > 0
+      ? Math.floor(input.estimatedTokens)
+      : 0;
+
+  let usedTokens = 0;
+  let source: ContextMeterSource = "empty";
+  if (input.kind === "task") {
+    if (latestRound > 0) {
+      usedTokens = latestRound;
+      source = "task-round";
+    }
+  } else {
+    if (latestRound > 0) {
+      usedTokens = latestRound;
+      source = "chat-round";
+    } else if (estimate > 0) {
+      usedTokens = estimate;
+      source = "estimate";
+    }
+  }
+
+  const triggerTokens =
+    input.kind === "task"
+      ? null
+      : typeof input.triggerTokens === "number" &&
+          Number.isFinite(input.triggerTokens) &&
+          input.triggerTokens > 0
+        ? Math.floor(input.triggerTokens)
+        : null;
+
+  const fillPercent =
+    usedTokens <= 0 ? 0 : Math.min(100, Math.max(0, Math.round((usedTokens / windowTokens) * 100)));
+
+  const tickPercent =
+    triggerTokens === null
+      ? null
+      : Math.min(100, Math.max(0, Math.round((triggerTokens / windowTokens) * 100)));
+
+  return {
+    usedTokens,
+    windowTokens,
+    triggerTokens,
+    fillPercent,
+    tickPercent,
+    usedLabel: formatContextK(usedTokens),
+    windowLabel: `${Math.round(windowTokens / 1000)}K`,
+    source,
+  };
+}
