@@ -140,52 +140,104 @@ describe("turnSpeed — generation timing, tok/s, and header now-line", () => {
     assert.equal(state.tokPerSecLabel, null);
   });
 
-  it("Fix 1: emits rose stall segment on now-line only while streaming and stalled (>45s silent)", () => {
+  it("Fix 1: emits rose stall segment on now-line strictly from server stallState/liveness with zero UI-side stall math", () => {
     const NOW = 1_700_000_000_000;
-    const stalled = deriveNowLineState({
+
+    // Even at 292s+ (or 1730s) of elapsed time without a local update, a run that the
+    // server reports as alive / active_thinking must NEVER display Stalled.
+    const activeThinking292s = deriveNowLineState({
+      hasRunTurn: true,
+      isStreaming: true,
+      startedAtMs: NOW - 292_000,
+      lastActivityAtMs: NOW - 292_000,
+      liveness: "alive",
+      builderActivity: {
+        phase: "thinking",
+        activity: "Analyzing: designing unified timeline projection",
+        lastActivityAt: new Date(NOW - 1_000).toISOString(),
+        lastActivityAtMs: NOW - 1_000,
+      },
+      nowMs: NOW,
+    });
+    assert.equal(activeThinking292s.stallLabel, null);
+    assert.ok(activeThinking292s.actionLabel.includes("Analyzing:"));
+
+    const canonicalActive = deriveNowLineState({
+      hasRunTurn: true,
+      isStreaming: true,
+      startedAtMs: NOW - 292_000,
+      lastActivityAtMs: NOW - 292_000,
+      stallState: "active_thinking",
+      nowMs: NOW,
+    });
+    assert.equal(canonicalActive.stallLabel, null);
+    assert.equal(canonicalActive.warningLabel, null);
+
+    // Server-confirmed stalled_dead or liveness="stalled" renders rose Stalled badge.
+    const stalledByLiveness = deriveNowLineState({
       hasRunTurn: true,
       isStreaming: true,
       startedAtMs: NOW - 2_000_000,
-      lastActivityAtMs: NOW - 1_730_000,
+      liveness: "stalled",
       nowMs: NOW,
       outputTokens: 400,
       roundGenerationMs: [8000],
     });
-    assert.equal(stalled.stallLabel, "Stalled · no heartbeat 1730s");
+    assert.equal(stalledByLiveness.stallLabel, "Stalled · no heartbeat");
+
+    const stalledByContract = deriveNowLineState({
+      hasRunTurn: true,
+      isStreaming: true,
+      startedAtMs: NOW - 2_000_000,
+      stallState: "stalled_dead",
+      nowMs: NOW,
+    });
+    assert.equal(stalledByContract.stallLabel, "Stalled · no heartbeat");
 
     const stalledHtml = renderToString(
       React.createElement(NowLineBar, {
         hasRunTurn: true,
         isStreaming: true,
         startedAtMs: NOW - 2_000_000,
-        lastActivityAtMs: NOW - 1_730_000,
+        stallState: "stalled_dead",
         nowMs: NOW,
         outputTokens: 400,
         roundGenerationMs: [8000],
       })
     );
     assert.ok(stalledHtml.includes('data-testid="now-line-stalled"'));
-    assert.ok(stalledHtml.includes("Stalled · no heartbeat 1730s"));
+    assert.ok(stalledHtml.includes("Stalled · no heartbeat"));
     assert.ok(stalledHtml.includes("text-rose-700"));
     assert.ok(stalledHtml.includes("dark:text-rose-400"));
 
-    const live = deriveNowLineState({
-      hasRunTurn: true,
-      isStreaming: true,
-      startedAtMs: NOW - 10_000,
-      lastActivityAtMs: NOW - 5_000,
-      nowMs: NOW,
-    });
-    assert.equal(live.stallLabel, null);
+    // Server no_edit_warning renders non-fatal warning, NOT Stalled.
+    const noEditWarningHtml = renderToString(
+      React.createElement(NowLineBar, {
+        hasRunTurn: true,
+        isStreaming: true,
+        startedAtMs: NOW - 600_000,
+        stallState: "no_edit_warning",
+        nowMs: NOW,
+      })
+    );
+    assert.ok(noEditWarningHtml.includes('data-testid="now-line-warning"'));
+    assert.ok(!noEditWarningHtml.includes('data-testid="now-line-stalled"'));
 
+    // Settled turns never show live stall banner even if stale liveness is passed.
     const settled = deriveNowLineState({
       hasRunTurn: true,
       isStreaming: false,
       totalDurationMs: 2_000_000,
-      lastActivityAtMs: NOW - 1_730_000,
+      liveness: "stalled",
+      stallState: "stalled_dead",
       nowMs: NOW,
     });
     assert.equal(settled.stallLabel, null);
+  });
+
+  it("guard: turnSpeed.ts performs zero UI-side stall math (no freshnessFor call)", () => {
+    const src = fs.readFileSync(path.resolve(__dirname, "../lib/turnSpeed.ts"), "utf8");
+    assert.equal(/\bfreshnessFor\b/.test(src), false);
   });
 
   it("Fix 9: settled now-line omits speed when no generation data is recorded (never renders 0.0 tok/s)", () => {
