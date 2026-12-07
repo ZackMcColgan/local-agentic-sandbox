@@ -191,7 +191,14 @@ interface ChatStreamProps {
   contextMeter?: ContextMeterState | null;
   supervisorState?: SupervisorBadgeInput;
   threadStatus?:
-    "active" | "running" | "paused" | "stopped" | "completed" | "failed" | "needs_input";
+    | "active"
+    | "running"
+    | "paused"
+    | "stopped"
+    | "completed"
+    | "failed"
+    | "needs_input"
+    | "blocked";
   threadHostAccess?: boolean;
   onHostAccessChanged?: (
     enabled: boolean,
