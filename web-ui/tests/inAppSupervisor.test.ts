@@ -177,9 +177,10 @@ describe("inAppSupervisor — 3. Bounded auto-resume", () => {
     assert.equal(createdThreads.length, 1);
     assert.equal(dispatchedTurns.length, 1);
     assert.equal(dispatchedTurns[0].threadId, createdThreads[0].id);
-    assert.match(dispatchedTurns[0].prompt, /runlog/i);
-    assert.match(dispatchedTurns[0].prompt, /git log/i);
-    assert.match(dispatchedTurns[0].prompt, /never.*restart|do not restart/i);
+    assert.match(dispatchedTurns[0].prompt, /\[STATE CAPSULE\]/);
+    assert.match(dispatchedTurns[0].prompt, /Exact next step:/i);
+    assert.doesNotMatch(dispatchedTurns[0].prompt, /read the job runlog and `git log`/i);
+    assert.match(dispatchedTurns[0].prompt, /do not re-plan or restart/i);
     assert.equal(jobResumeCounts.get("job-123"), 1);
   });
 
@@ -281,10 +282,13 @@ describe("inAppSupervisor — 3. Bounded auto-resume", () => {
     assert.equal(dispatchedTurns.length, 0);
   });
 
-  it("buildRegroundingBrief instructs reading runlog and git log first", () => {
+  it("buildRegroundingBrief emits compact settle-time state capsule instead of re-deriving from logs", () => {
     const brief = buildRegroundingBrief("job-xyz", 1);
-    assert.match(brief, /runlog/i);
-    assert.match(brief, /git log/i);
+    assert.match(brief, /\[STATE CAPSULE\]/);
+    assert.match(brief, /Banked commits:/i);
+    assert.match(brief, /Banked files:/i);
+    assert.match(brief, /Exact next step:/i);
+    assert.doesNotMatch(brief, /read the job runlog and `git log`/i);
     assert.match(brief, /job-xyz/);
   });
 });
