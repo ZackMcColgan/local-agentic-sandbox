@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { execFileSync } from "child_process";
-import type { Milestone } from "./types";
+import type { Milestone, TaskScope } from "./types";
 import {
   WorkerPool,
   createBuilderWorker,
