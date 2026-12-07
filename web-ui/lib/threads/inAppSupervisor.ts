@@ -53,6 +53,8 @@ export interface SupervisorJobStore {
   ) => void;
   /** Aborts any dangling in-flight execution for a legitimately stalled thread before resuming. */
   abortInFlightTurn?: (jobId: string, threadId: string) => void;
+  /** Returns true when the task is blocked by the circuit breaker and auto-resume is hard-blocked. */
+  isAutoResumeBlocked?: (jobId: string) => boolean;
 }
 
 export type SuperviseOutcome =
@@ -426,6 +428,22 @@ export function superviseStalledThread(
   // The in-app stall supervisor must never end or resume them.
   if (thread.boardItemId || deps.isDrainOwnedThread?.(thread.id)) {
     return { action: "skipped_drain_owned" };
+  }
+
+  // Hard-block auto-resume when the thread or its linked task is blocked by the circuit breaker.
+  if (
+    thread.status === "blocked" ||
+    thread.autoResumeBlocked === true ||
+    (thread.taskId && deps.jobStore.isAutoResumeBlocked?.(thread.taskId))
+  ) {
+    const reason =
+      thread.parkedReason || "Task is blocked by circuit breaker; auto-resume is hard-blocked.";
+    thread.status = "blocked";
+    thread.liveness = "settled";
+    thread.needsAttention = true;
+    thread.autoResumeBlocked = true;
+    deps.threadAdapter.saveThread(thread);
+    return { action: "needs_attention", reason };
   }
 
   const now = deps.now ?? Date.now();
