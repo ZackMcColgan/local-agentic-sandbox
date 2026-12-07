@@ -1,13 +1,13 @@
 import fs from "fs";
 import path from "path";
 import { execFileSync } from "child_process";
-import type { Milestone, TaskScope } from "./types";
-import type { GenerateFn } from "./llmClient";
+import type { Milestone } from "./types";
 import {
   WorkerPool,
   createBuilderWorker,
   createCriticWorker,
   getResolvedGitSha,
+  type WorkerUsageEvent,
 } from "./workerPool";
 import { recordObservedPattern } from "./skillGate";
 import { sumRoundPromptTokens } from "../tokenEconomics";
@@ -57,6 +57,7 @@ export interface StepExecutorContext {
     targetFile?: string;
     tool?: string;
   }) => void;
+  onUsage?: (info: WorkerUsageEvent & { milestoneId: string }) => void;
   getSteeringDirectives?: () => string[];
 }
 
@@ -88,6 +89,7 @@ export interface ProductionStepExecutorOptions {
     message: string;
   }) => void;
   onBlocker?: (info: { milestoneId: string; reason: string }) => void;
+  onUsage?: (info: WorkerUsageEvent & { milestoneId: string }) => void;
   onNoBankInterval?: (info: {
     milestoneId: string;
     elapsedMs: number;
@@ -364,38 +366,19 @@ export function createProductionStepExecutor(
       const stepRoundPromptTokens: number[] = [];
       let stepOutputTokens = 0;
       let stepRounds = 0;
-      const baseGenerate = workerPool.generate;
-      const trackedGenerate: GenerateFn | undefined = baseGenerate
-        ? async (req) => {
-            const genRes = await baseGenerate(req);
-            const pTokens =
-              typeof genRes?.promptTokens === "number" &&
-              Number.isFinite(genRes.promptTokens) &&
-              genRes.promptTokens > 0
-                ? genRes.promptTokens
-                : typeof genRes?.prompt_eval_count === "number" &&
-                    Number.isFinite(genRes.prompt_eval_count) &&
-                    genRes.prompt_eval_count > 0
-                  ? genRes.prompt_eval_count
-                  : 0;
-            const oTokens =
-              typeof genRes?.outputTokens === "number" &&
-              Number.isFinite(genRes.outputTokens) &&
-              genRes.outputTokens > 0
-                ? genRes.outputTokens
-                : typeof genRes?.eval_count === "number" &&
-                    Number.isFinite(genRes.eval_count) &&
-                    genRes.eval_count > 0
-                  ? genRes.eval_count
-                  : 0;
-            if (pTokens > 0 || oTokens > 0) {
-              stepRounds += 1;
-              if (pTokens > 0) stepRoundPromptTokens.push(pTokens);
-              stepOutputTokens += oTokens;
-            }
-            return genRes;
-          }
-        : undefined;
+
+      const emitUsage = (usage: WorkerUsageEvent) => {
+        if (usage.promptTokens > 0 || usage.outputTokens > 0) {
+          stepRounds += 1;
+          if (usage.promptTokens > 0) stepRoundPromptTokens.push(usage.promptTokens);
+          stepOutputTokens += usage.outputTokens;
+        }
+        const payload = { ...usage, milestoneId: milestone.id };
+        execCtx?.onUsage?.(payload);
+        options?.onUsage?.(payload);
+        workerPool.onUsage?.(usage);
+      };
+
       const buildUsageFields = () =>
         stepRounds > 0
           ? {
@@ -408,14 +391,16 @@ export function createProductionStepExecutor(
 
       const builder = createBuilderWorker({
         model: builderModel,
-        generate: trackedGenerate,
+        generate: workerPool.generate,
+        onUsage: emitUsage,
         keepAlive: workerPool.keepAliveFor ? workerPool.keepAliveFor(builderModel) : "24h",
         scope: effectiveScope,
       });
 
       const critic = createCriticWorker({
         model: criticModel,
-        generate: trackedGenerate,
+        generate: workerPool.generate,
+        onUsage: emitUsage,
         keepAlive: workerPool.keepAliveFor ? workerPool.keepAliveFor(criticModel) : "24h",
         scope: effectiveScope,
       });
@@ -555,6 +540,7 @@ export function createProductionStepExecutor(
             criticRounds,
             builderModel: builderRes.model || builderModel,
             reason: stuckReason,
+            ...buildUsageFields(),
           };
         }
 
@@ -699,6 +685,7 @@ export function createProductionStepExecutor(
               builderModel: builderRes.model || builderModel,
               reason:
                 "Commit scoping violation: Builder did not provide an explicit target file; refusing to stage working tree.",
+              ...buildUsageFields(),
             };
           }
 
@@ -791,6 +778,7 @@ export function createProductionStepExecutor(
           !lastTargetFile || !lastTargetFile.trim()
             ? "Commit scoping violation: Builder did not provide an explicit target file."
             : "Critic did not approve milestone diff after maximum iterations.",
+        ...buildUsageFields(),
       };
     } catch (err: unknown) {
       console.error(
