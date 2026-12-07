@@ -11,6 +11,7 @@ import {
 } from "./llmClient";
 import { keepAliveFor, type ResidencyPlan } from "./residency";
 import { workspacePatchFile, type PatchItem, type PatchFileResult } from "./patchCore";
+import type { BuilderActivityPhase } from "./builderActivity";
 import {
   getCurrentSlotLease,
   getSharedSlotScheduler,
@@ -279,6 +280,12 @@ export class BuilderWorker {
     priorContext?: string;
     signal?: AbortSignal;
     onThinkingChunk?: (chunk: string, totalThinking: string) => void;
+    onActivity?: (info: {
+      phase: BuilderActivityPhase;
+      activity: string;
+      targetFile?: string;
+      tool?: string;
+    }) => void;
     maxAttempts?: number;
   }): Promise<{ content: string; loadDurationMs: number; thinking?: string }> {
     const maxAttempts = params.maxAttempts ?? 3;
@@ -288,6 +295,12 @@ export class BuilderWorker {
     let lastText = "";
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      params.onActivity?.({
+        phase: "patching",
+        activity: `Patching ${params.targetRelPath} (attempt ${attempt}/${maxAttempts})`,
+        targetFile: params.targetRelPath,
+        tool: "workspace_patch_file",
+      });
       const retryNote = lastError
         ? `\nPREVIOUS PATCH ATTEMPT FAILED (${lastError}). Fix the search string or syntax and return valid JSON patches.\n`
         : "";
@@ -368,6 +381,12 @@ Do not rewrite the entire file.`;
           gitSha?: string;
           signal?: AbortSignal;
           onThinkingChunk?: (chunk: string, totalThinking: string) => void;
+          onActivity?: (info: {
+            phase: BuilderActivityPhase;
+            activity: string;
+            targetFile?: string;
+            tool?: string;
+          }) => void;
         }
       | number,
     legacyCriticFeedback?: string[],
@@ -410,6 +429,12 @@ Do not rewrite the entire file.`;
         }
         const fullPath = path.resolve(repoRoot, targetRelPath);
         const previousContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
+        options?.onActivity?.({
+          phase: previousContent ? "patching" : "editing",
+          activity: `${previousContent ? "Patching" : "Generating"} ${targetRelPath}`,
+          targetFile: targetRelPath,
+          tool: previousContent ? "workspace_patch_file" : "workspace_write_file",
+        });
 
         let newContent: string;
         const synthetic = !this.injectedGenerate && isFastGraphTestMode();
@@ -444,6 +469,7 @@ Do not rewrite the entire file.`;
               priorContext,
               signal: options?.signal,
               onThinkingChunk: options?.onThinkingChunk,
+              onActivity: options?.onActivity,
             });
             newContent = surgical.content;
             totalLoadDuration += surgical.loadDurationMs;
@@ -526,6 +552,12 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
     const targetRelPath = targets[0] || this.resolveTarget(milestone, options?.targetFile);
     const fullPath = path.resolve(repoRoot, targetRelPath);
     const previousContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
+    options?.onActivity?.({
+      phase: previousContent ? "patching" : "editing",
+      activity: `${previousContent ? "Patching" : "Generating"} ${targetRelPath}`,
+      targetFile: targetRelPath,
+      tool: previousContent ? "workspace_patch_file" : "workspace_write_file",
+    });
 
     // Deterministic fallback is permitted ONLY in FAST_GRAPH_TEST mode with no injected model.
     const synthetic = !this.injectedGenerate && isFastGraphTestMode();
@@ -561,6 +593,7 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
           criticFeedback,
           signal: options?.signal,
           onThinkingChunk: options?.onThinkingChunk,
+          onActivity: options?.onActivity,
         });
         newContent = surgical.content;
         loadDurationMs = surgical.loadDurationMs || undefined;
