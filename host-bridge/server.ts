@@ -446,7 +446,11 @@ export function createHostServer(options: HostServerOptions = {}) {
         }
 
         const timeoutMs = resolveAsyncTimeoutSeconds(toolArgs) * 1000;
-        const rec = jobStore.create(tool, toolArgs, timeoutMs);
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
+        const rec = jobStore.create(tool, toolArgs, timeoutMs, ownerKey);
 
         // Fire-and-forget: the daemon owns execution independent of this request.
         // The job must never write to this HTTP response (it is already ended).

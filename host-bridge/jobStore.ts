@@ -112,6 +112,47 @@ export class JobStore {
     if (changed) this.persist();
   }
 
+  /**
+   * Cancel one job: kill its entire process tree (not just the shell
+   * wrapper) and stamp it cancelled. Returns true when the job existed
+   * and was in flight.
+   */
+  cancelJob(id: string): boolean {
+    const rec = this.records.get(id);
+    if (!rec) return false;
+    if (rec.status !== "pending" && rec.status !== "running") return false;
+    const kill = this.killFns.get(id);
+    if (kill) {
+      try {
+        kill();
+      } catch {}
+    }
+    // For jobs that have not spawned yet (or non-powershell tools), the
+    // killFns registration may not exist; stamp cancelled immediately so the
+    // executor settles and no orphan work continues behind this id.
+    if (!this.killFns.has(id)) {
+      rec.status = "cancelled";
+      rec.finishedAt = Date.now();
+      rec.error = "Job cancelled before completion.";
+      this.persist();
+    }
+    return true;
+  }
+
+  /**
+   * Stop-reaping: cancel every in-flight job owned by a thread/turn key and
+   * kill their process trees. Synchronous so the host executor is immediately
+   * free when this call returns. Returns the cancelled job ids.
+   */
+  cancelOwnerJobs(ownerKey: string): string[] {
+    const active = this.activeForOwner(ownerKey);
+    const cancelled: string[] = [];
+    for (const rec of active) {
+      if (this.cancelJob(rec.id)) cancelled.push(rec.id);
+    }
+    return cancelled;
+  }
+
   create(
     tool: string,
     args: Record<string, unknown>,
@@ -200,11 +241,16 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
 
     let timedOut = false;
     let killed = false;
+    let cancelled = false;
     const killTree = () => {
       killed = true;
       killPowerShellProcessTree(proc);
     };
-    store.registerKill(rec.id, killTree);
+    const cancelTree = () => {
+      cancelled = true;
+      killTree();
+    };
+    store.registerKill(rec.id, cancelTree);
 
     proc.stdout?.on("data", (d) => store.appendSpool(rec.id, "stdout", d.toString()));
     proc.stderr?.on("data", (d) => store.appendSpool(rec.id, "stderr", d.toString()));
@@ -218,7 +264,14 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
       clearTimeout(timer);
       store.unregisterKill(rec.id);
       const exitCode = code ?? (code === null ? -1 : 0);
-      if (timedOut) {
+      if (cancelled) {
+        store.update(rec.id, {
+          status: "cancelled",
+          finishedAt: Date.now(),
+          exitCode,
+          error: "Job cancelled (thread stopped).",
+        });
+      } else if (timedOut) {
         store.update(rec.id, {
           status: "failed",
           finishedAt: Date.now(),
