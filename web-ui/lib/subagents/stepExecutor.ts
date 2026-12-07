@@ -15,6 +15,14 @@ import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import { executeInSandboxTier } from "../sandbox/tierRunner";
 import { formatTestFailureForBuilder } from "../ci/workerCiFeedback";
 import {
+  buildRepairPromptContext,
+  buildStructuredDiagnosticVerdict,
+  formatDiagnosticVerdictForBuilder,
+  resolveRepairTargetFiles,
+  type StructuredDiagnosticVerdict,
+} from "./diagnosticVerdict";
+import type { CircuitBreakerTrigger } from "./circuitBreaker";
+import {
   BUILDER_BANK_INTERVAL_MS,
   BankOrReportWatchdog,
   listUncommittedWorktreeFiles,
@@ -40,6 +48,9 @@ export interface StepExecutorResult {
   promptTokens?: number;
   outputTokens?: number;
   roundPromptTokens?: number[];
+  diagnostics?: StructuredDiagnosticVerdict;
+  circuitBreakerTripped?: boolean;
+  circuitBreakerTrigger?: CircuitBreakerTrigger;
 }
 
 export interface StepExecutorContext {
@@ -62,6 +73,25 @@ export interface StepExecutorContext {
   }) => void;
   onUsage?: (info: WorkerUsageEvent & { milestoneId: string }) => void;
   getSteeringDirectives?: () => string[];
+  consumeMilestoneAttempt?: (milestoneId: string) => {
+    allowed: boolean;
+    cumulativeAttempts: number;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  recordFailureVerdict?: (info: { milestoneId: string; verdict: StructuredDiagnosticVerdict }) => {
+    tripped: boolean;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  canBankCommit?: (milestoneId: string) => {
+    allowed: boolean;
+    bankCommits: number;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  getRewrittenFiles?: (milestoneId: string) => Set<string>;
+  onFileRewritten?: (milestoneId: string, file: string) => void;
 }
 
 export type StepExecutor = (
@@ -111,6 +141,7 @@ export interface ProductionStepExecutorOptions {
     passed: number;
     failed: number;
     testsRun?: number;
+    command?: string;
     output: string;
   }>;
 }
@@ -120,6 +151,7 @@ export interface MilestoneTestRunResult {
   failed: number;
   testsRun: number;
   exitCode: number | null;
+  command?: string;
   output: string;
 }
 
@@ -170,6 +202,7 @@ export async function runMilestoneTestRunner(
         failed,
         testsRun: passed + failed,
         exitCode: finalExitCode,
+        command: testCmd,
         output: combinedOutput.trim(),
       };
     }
@@ -184,8 +217,11 @@ export async function runMilestoneTestRunner(
     };
   }
 
+  let failingCommand: string | undefined;
+  let lastCommand: string | undefined;
   for (const criterion of criteriaWithCmd) {
     if (!criterion.command) continue;
+    lastCommand = criterion.command;
     try {
       const res = await executeInSandboxTier({
         tier: "build",
@@ -199,10 +235,12 @@ export async function runMilestoneTestRunner(
       } else {
         failed++;
         finalExitCode = res.exitCode || 1;
+        if (!failingCommand) failingCommand = criterion.command;
       }
     } catch (err: unknown) {
       failed++;
       finalExitCode = 1;
+      if (!failingCommand) failingCommand = criterion.command;
       combinedOutput += `[${criterion.id}] Error: ${err instanceof Error ? err.message : String(err)}\n`;
     }
   }
@@ -212,6 +250,7 @@ export async function runMilestoneTestRunner(
     failed,
     testsRun: passed + failed,
     exitCode: finalExitCode,
+    command: failingCommand || lastCommand,
     output: combinedOutput.trim(),
   };
 }
@@ -340,8 +379,17 @@ export function createProductionStepExecutor(
       return fs.existsSync(path.join(activeRepoRoot, ".git"));
     };
 
+    let bankCapTrippedReason: string | undefined;
+
     const bankSingleFile = (targetFile: string, commitMsg: string): string | null => {
       if (!targetFile || !targetFile.trim() || !canMutateGitRepo()) return null;
+      const bankGate = execCtx?.canBankCommit?.(milestone.id);
+      if (bankGate && !bankGate.allowed) {
+        bankCapTrippedReason =
+          bankGate.reason ||
+          `Cumulative bank commit cap reached for milestone ${milestone.id} (${bankGate.bankCommits}).`;
+        return null;
+      }
       const fullPath = path.resolve(activeRepoRoot, targetFile);
       if (!fs.existsSync(fullPath)) return null;
       const gitEnv = {
@@ -434,13 +482,58 @@ export function createProductionStepExecutor(
       let criticRounds = 0;
       let lastGitSha = "";
       let lastTargetFile = "";
-      const allModifiedFiles = new Set<string>();
+      let pendingVerdict: StructuredDiagnosticVerdict | undefined = milestone.lastVerdict;
+      let repairTargetFiles: string[] | undefined = pendingVerdict
+        ? resolveRepairTargetFiles({
+            verdict: pendingVerdict,
+            plannedFiles: milestone.plannedFiles,
+            modifiedFiles: milestone.modifiedFiles,
+            repoRoot: activeRepoRoot,
+          })
+        : undefined;
+      const rewrittenFiles = new Set<string>(
+        execCtx?.getRewrittenFiles ? Array.from(execCtx.getRewrittenFiles(milestone.id)) : []
+      );
+      const allModifiedFiles = new Set<string>(milestone.modifiedFiles || []);
       const bankedThisMilestone = new Set<string>();
 
       const maxIterations = 5;
 
       for (let iter = 1; iter <= maxIterations; iter++) {
+        if (iter >= 2 && execCtx?.consumeMilestoneAttempt) {
+          const attemptGate = execCtx.consumeMilestoneAttempt(milestone.id);
+          if (!attemptGate.allowed) {
+            return {
+              status: "failed",
+              gitSha: lastGitSha,
+              diff: currentDiff,
+              builderIterations,
+              criticRounds,
+              builderModel,
+              circuitBreakerTripped: true,
+              circuitBreakerTrigger: attemptGate.trigger || "max_milestone_attempts",
+              reason:
+                attemptGate.reason ||
+                `Cumulative attempt cap reached for milestone ${milestone.id} (${attemptGate.cumulativeAttempts}).`,
+              ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
+              ...buildUsageFields(),
+            };
+          }
+        }
         builderIterations = iter;
+        const effectiveIteration = Math.max(iter, attempt);
+        const isRepairTurn =
+          (effectiveIteration >= 2 || Boolean(pendingVerdict)) &&
+          Array.isArray(repairTargetFiles) &&
+          repairTargetFiles.length > 0;
+        const repairPromptContext =
+          isRepairTurn && pendingVerdict
+            ? buildRepairPromptContext({
+                verdict: pendingVerdict,
+                repoRoot: activeRepoRoot,
+                targetFiles: repairTargetFiles!,
+              })
+            : undefined;
 
         // Pull any pending supervisor/local no-bank steering directives into builder feedback
         const pendingDirectives = supervisorOwnsWatchdog
@@ -452,9 +545,17 @@ export function createProductionStepExecutor(
           }
         }
 
-        // 1. Builder worker generates code
-        console.log(`[executor] calling builder.executeMilestoneWork`);
-        emitActivity("editing", `Builder iteration ${iter}/${maxIterations} on ${milestone.id}`);
+        // 1. Builder worker generates code (or runs targeted repair turn on needs_fix)
+        console.log(
+          `[executor] calling builder.executeMilestoneWork${isRepairTurn ? ` (targeted repair: ${repairTargetFiles!.join(", ")})` : ""}`
+        );
+        emitActivity(
+          isRepairTurn ? "patching" : "editing",
+          isRepairTurn
+            ? `Targeted repair iteration ${iter}/${maxIterations} on ${repairTargetFiles!.join(", ")}`
+            : `Builder iteration ${iter}/${maxIterations} on ${milestone.id}`,
+          isRepairTurn ? { targetFile: repairTargetFiles![0] } : undefined
+        );
         const builderStartTime = Date.now();
         const pollCadenceMs = Math.max(
           15,
@@ -490,6 +591,7 @@ export function createProductionStepExecutor(
         }
 
         let builderRes;
+        const preRewrittenSnapshot = new Set(rewrittenFiles);
         try {
           builderRes = await workerPool.executeJob({
             role: "builder",
@@ -500,7 +602,16 @@ export function createProductionStepExecutor(
                 repoRoot: activeRepoRoot,
                 previousDiff: currentDiff,
                 criticFeedback,
-                iteration: iter,
+                iteration: effectiveIteration,
+                ...(isRepairTurn
+                  ? {
+                      targetFiles: repairTargetFiles,
+                      repairMode: true,
+                      failureClass: pendingVerdict?.failure_class,
+                      repairPromptContext,
+                      rewrittenFiles,
+                    }
+                  : {}),
                 signal,
                 onThinkingChunk: (chunk, totalThinking) => {
                   const snippet = totalThinking.trim().replace(/\r?\n/g, " ").slice(-160);
@@ -532,6 +643,26 @@ export function createProductionStepExecutor(
           });
         } finally {
           clearInterval(watchdogInterval);
+          for (const rf of rewrittenFiles) {
+            if (!preRewrittenSnapshot.has(rf)) {
+              execCtx?.onFileRewritten?.(milestone.id, rf);
+            }
+          }
+        }
+        if (bankCapTrippedReason) {
+          return {
+            status: "failed",
+            gitSha: lastGitSha,
+            diff: builderRes.diff,
+            builderIterations,
+            criticRounds,
+            builderModel: builderRes.model || builderModel,
+            circuitBreakerTripped: true,
+            circuitBreakerTrigger: "max_bank_commits",
+            reason: bankCapTrippedReason,
+            ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
+            ...buildUsageFields(),
+          };
         }
         console.log(`[executor] builder returned, diff length=${builderRes.diff?.length}`);
 
@@ -563,6 +694,7 @@ export function createProductionStepExecutor(
             criticRounds,
             builderModel: builderRes.model || builderModel,
             reason: stuckReason,
+            ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
             ...buildUsageFields(),
           };
         }
@@ -570,6 +702,9 @@ export function createProductionStepExecutor(
         let testExitCode: number | null =
           milestone.testsFailed && milestone.testsFailed > 0 ? 1 : null;
         let testOutput = "";
+        let executedTestCommand =
+          (milestone.acceptanceCriteria || []).find((c) => c.command)?.command ||
+          (milestone.testFile ? `npx tsx --test ${milestone.testFile}` : "test");
 
         // Task 1 (Sprint A2): Default testRunner executes milestone.acceptanceCriteria commands in sandbox tier
         const effectiveTestRunner =
@@ -592,6 +727,7 @@ export function createProductionStepExecutor(
           milestone.testExitCode = testRes.exitCode;
           testExitCode = testRes.exitCode;
           testOutput = testRes.output;
+          if (testRes.command) executedTestCommand = testRes.command;
           console.log(
             `[executor] testRunner result: exitCode=${testExitCode}, passed=${testRes.passed}, failed=${testRes.failed}, testsRun=${milestone.testsRun}`
           );
@@ -600,25 +736,35 @@ export function createProductionStepExecutor(
           testExitCode = 1;
           milestone.testsFailed = (milestone.testsFailed || 0) + 1;
           milestone.testExitCode = 1;
+          testOutput = tErr instanceof Error ? tErr.stack || tErr.message : String(tErr);
           emitBlocker(
             `Test runner error in ${milestone.id}: ${tErr instanceof Error ? tErr.message : String(tErr)}`
           );
         }
 
-        // Task 2 (Sprint A2): When testExitCode !== 0 and testExitCode !== null, format failure via workerCiFeedback.ts and inject into milestone.lastError & criticFeedback
+        // Layer 2: Build structured diagnostic verdict on non-zero test exit
+        let testVerdict: StructuredDiagnosticVerdict | undefined;
         if (testExitCode !== null && testExitCode !== 0) {
-          const failingCmd =
-            (milestone.acceptanceCriteria || []).find((c) => c.command)?.command ||
-            (milestone.testFile ? `npx tsx --test ${milestone.testFile}` : "test");
+          testVerdict = buildStructuredDiagnosticVerdict({
+            command: executedTestCommand,
+            exitCode: testExitCode,
+            output: testOutput,
+            repoRoot: activeRepoRoot,
+            fallbackFile: lastTargetFile || milestone.plannedFiles?.[0],
+          });
+          milestone.lastVerdict = testVerdict;
           const formattedFailure = formatTestFailureForBuilder(
-            failingCmd,
+            executedTestCommand,
             testExitCode,
-            testOutput
+            testVerdict.stderr_excerpt || testOutput
           );
           milestone.lastError = formattedFailure;
-          emitBlocker(`Acceptance tests failed (${failingCmd}, exit ${testExitCode})`);
-          if (!criticFeedback.includes(formattedFailure)) {
-            criticFeedback.push(formattedFailure);
+          emitBlocker(
+            `Acceptance tests failed (${executedTestCommand}, exit ${testExitCode}, class=${testVerdict.failure_class}, sig=${testVerdict.failure_signature})`
+          );
+          const diagText = formatDiagnosticVerdictForBuilder(testVerdict);
+          if (!criticFeedback.includes(diagText)) {
+            criticFeedback.push(diagText);
           }
         }
 
@@ -653,6 +799,8 @@ export function createProductionStepExecutor(
                   filesChanged: returnedFiles.length > 0 ? returnedFiles : undefined,
                   testExitCode: testExitCode ?? undefined,
                   testOutput,
+                  command: executedTestCommand,
+                  repoRoot: activeRepoRoot,
                   noChangeReason: milestone.diffSummary,
                 },
                 { signal }
@@ -664,10 +812,24 @@ export function createProductionStepExecutor(
           );
           isApproved = criticRes.approved;
           if (!isApproved) {
+            const activeVerdict = criticRes.diagnostics || testVerdict;
+            if (activeVerdict) {
+              pendingVerdict = activeVerdict;
+              milestone.lastVerdict = activeVerdict;
+            }
             criticFeedback = criticRes.feedback || [];
             if (criticFeedback.length > 0) {
               emitBlocker(`Critic needs_fix (iter ${iter}): ${criticFeedback[0].slice(0, 180)}`);
             }
+            // Route next turn as targeted repair for suspected file(s) ONLY — never restart at file 1
+            repairTargetFiles = resolveRepairTargetFiles({
+              verdict: activeVerdict,
+              feedback: criticFeedback,
+              plannedFiles: milestone.plannedFiles,
+              modifiedFiles: Array.from(allModifiedFiles),
+              lastTargetFile,
+              repoRoot: activeRepoRoot,
+            });
             // Bank intermediate progress per file when files exist on disk so work is never lost across retries
             for (const f of returnedFiles) {
               const bankedSha = bankSingleFile(
@@ -678,6 +840,63 @@ export function createProductionStepExecutor(
                 lastGitSha = bankedSha;
                 bankedThisMilestone.add(f);
               }
+            }
+            if (bankCapTrippedReason) {
+              return {
+                status: "failed",
+                gitSha: lastGitSha,
+                diff: currentDiff,
+                builderIterations,
+                criticRounds,
+                builderModel: builderRes.model || builderModel,
+                circuitBreakerTripped: true,
+                circuitBreakerTrigger: "max_bank_commits",
+                reason: bankCapTrippedReason,
+                ...(activeVerdict ? { diagnostics: activeVerdict } : {}),
+                ...buildUsageFields(),
+              };
+            }
+            // Evaluate same-failure-signature breaker immediately before starting another iteration
+            if (activeVerdict && execCtx?.recordFailureVerdict) {
+              const breaker = execCtx.recordFailureVerdict({
+                milestoneId: milestone.id,
+                verdict: activeVerdict,
+              });
+              if (breaker.tripped) {
+                return {
+                  status: "failed",
+                  gitSha: lastGitSha,
+                  diff: currentDiff,
+                  builderIterations,
+                  criticRounds,
+                  builderModel: builderRes.model || builderModel,
+                  circuitBreakerTripped: true,
+                  circuitBreakerTrigger: breaker.trigger,
+                  reason:
+                    breaker.reason ||
+                    `Circuit breaker tripped on milestone ${milestone.id} (${activeVerdict.failure_signature}).`,
+                  diagnostics: activeVerdict,
+                  ...buildUsageFields(),
+                };
+              }
+            }
+            const postBankGate = execCtx?.canBankCommit?.(milestone.id);
+            if (postBankGate && !postBankGate.allowed) {
+              return {
+                status: "failed",
+                gitSha: lastGitSha,
+                diff: currentDiff,
+                builderIterations,
+                criticRounds,
+                builderModel: builderRes.model || builderModel,
+                circuitBreakerTripped: true,
+                circuitBreakerTrigger: postBankGate.trigger || "max_bank_commits",
+                reason:
+                  postBankGate.reason ||
+                  `Cumulative bank commit cap reached for milestone ${milestone.id} (${postBankGate.bankCommits}).`,
+                ...(activeVerdict ? { diagnostics: activeVerdict } : {}),
+                ...buildUsageFields(),
+              };
             }
           }
         }
@@ -801,6 +1020,7 @@ export function createProductionStepExecutor(
           !lastTargetFile || !lastTargetFile.trim()
             ? "Commit scoping violation: Builder did not provide an explicit target file."
             : "Critic did not approve milestone diff after maximum iterations.",
+        ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
         ...buildUsageFields(),
       };
     } catch (err: unknown) {

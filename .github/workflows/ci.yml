@@ -109,6 +109,8 @@ jobs:
 
       - name: Run Coverage
         working-directory: web-ui
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
           set -o pipefail
           npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test 'tests/**/*.test.ts' 2>&1 | tee coverage-output.txt

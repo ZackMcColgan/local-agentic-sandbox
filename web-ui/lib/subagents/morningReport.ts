@@ -217,11 +217,14 @@ function resolveTaskOutcome(task: TaskManifest): {
     return { status: "completed" };
   }
 
-  if (task.status === "parked" || task.status === "paused") {
+  if (task.status === "parked" || task.status === "paused" || task.status === "blocked") {
     const reason =
       task.parkedReason ||
+      task.errorSummary ||
       task.ambiguityFlags?.[0]?.question ||
-      "Task parked awaiting manual review.";
+      (task.status === "blocked"
+        ? "Task blocked by circuit breaker awaiting review."
+        : "Task parked awaiting manual review.");
     return { status: "parked", parkedReason: reason };
   }
 

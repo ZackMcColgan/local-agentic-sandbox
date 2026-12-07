@@ -70,8 +70,40 @@ import {
   type ChunkBudgetConfig,
 } from "../jobChunking";
 import { getHostSettings } from "../hostSettings";
-import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
+import { touchActiveTurn, ThreadStore, resolveThreadsDir } from "../threads/threadStore";
 import { buildJobTokenRollup, sumRoundPromptTokens } from "../tokenEconomics";
+import {
+  MAX_MILESTONE_ATTEMPTS,
+  MAX_MILESTONE_BANK_COMMITS,
+  SAME_SIGNATURE_CONSECUTIVE_CAP,
+  SAME_SIGNATURE_TOTAL_CAP,
+  applyBlockedTransitionToTask,
+  ensurePersistentAccounting,
+  evaluateCircuitBreaker,
+  getMilestoneAttempts,
+  getMilestoneBankCommits,
+  getMilestoneRewrittenFiles,
+  incrementMilestoneAttempt,
+  incrementMilestoneBankCommit,
+  incrementTaskResumeCount,
+  isTaskAutoResumeBlocked,
+  recordMilestoneFailureSignature,
+  recordMilestoneRewrittenFile,
+  type CircuitBreakerBlockerRecord,
+  type CircuitBreakerTrigger,
+} from "./circuitBreaker";
+export {
+  MAX_MILESTONE_ATTEMPTS,
+  MAX_MILESTONE_BANK_COMMITS,
+  SAME_SIGNATURE_CONSECUTIVE_CAP,
+  SAME_SIGNATURE_TOTAL_CAP,
+  ensurePersistentAccounting,
+  evaluateCircuitBreaker,
+  isTaskAutoResumeBlocked,
+  type CircuitBreakerBlockerRecord,
+  type CircuitBreakerTrigger,
+};
+import type { StructuredDiagnosticVerdict } from "./diagnosticVerdict";
 import { STALL_WINDOW_MS } from "../threads/inAppSupervisor";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import {
@@ -95,6 +127,7 @@ export function getRealGitSha(repoRoot?: string): string {
 
 export interface SupervisorOptions {
   checkpointDirectory?: string;
+  threadsDirectory?: string;
   stallTimeoutMs?: number;
   tracer?: TelemetryTracer;
 }
@@ -105,6 +138,7 @@ export interface StepExecutorOptions {
   gateRunner?: () => Promise<{ exitCode: number; stdout: string; stderr: string }>;
   chunkBudget?: ChunkBudgetConfig | null;
   repoRoot?: string;
+  threadsDirectory?: string;
   signal?: AbortSignal;
   /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
   bankIntervalMs?: number;
@@ -143,6 +177,7 @@ export function cancelTask(taskId: string): boolean {
  */
 export class OvernightSupervisor {
   private customCheckpointDirectory?: string;
+  private customThreadsDirectory?: string;
   get checkpointDirectory(): string {
     return (
       this.customCheckpointDirectory ||
@@ -179,10 +214,82 @@ export class OvernightSupervisor {
 
   constructor(options?: SupervisorOptions) {
     this.customCheckpointDirectory = options?.checkpointDirectory;
+    this.customThreadsDirectory = options?.threadsDirectory;
     // Default stall detection threshold: unified STALL_WINDOW_MS (10 minutes)
     this.stallTimeoutMs = options?.stallTimeoutMs ?? STALL_WINDOW_MS;
     this.checkpointer = new FileCheckpointSaver(this.checkpointDirectory);
     this.tracer = options?.tracer;
+  }
+
+  /**
+   * Atomically transitions both the task record and its linked thread (if present)
+   * to `blocked`, hard-blocks auto-resume, and persists one structured blocker record.
+   */
+  private transitionTaskAndThreadToBlocked(params: {
+    task: TaskManifest;
+    milestone: Milestone;
+    trigger: CircuitBreakerTrigger;
+    reason: string;
+    verdict?: StructuredDiagnosticVerdict;
+    repoRoot?: string;
+    threadsDirectory?: string;
+  }): CircuitBreakerBlockerRecord {
+    const record = applyBlockedTransitionToTask({
+      task: params.task,
+      milestone: params.milestone,
+      trigger: params.trigger,
+      reason: params.reason,
+      verdict: params.verdict,
+      repoRoot: params.repoRoot,
+    });
+    this.saveCheckpoint(params.task);
+
+    const activeThreadId = params.task.threadId;
+    if (activeThreadId) {
+      try {
+        const dir = params.threadsDirectory || this.customThreadsDirectory || resolveThreadsDir();
+        const store = new ThreadStore(dir);
+        const threadFile = path.join(dir, `${activeThreadId}.json`);
+        if (fs.existsSync(threadFile)) {
+          const raw = JSON.parse(fs.readFileSync(threadFile, "utf8")) as {
+            id: string;
+            status: string;
+            liveness?: string;
+            needsAttention?: boolean;
+            autoResumeBlocked?: boolean;
+            parkedReason?: string;
+            updatedAt?: string;
+            messages?: Array<{
+              role: string;
+              status?: string;
+              isStopped?: boolean;
+              content?: string;
+            }>;
+          };
+          raw.status = "blocked";
+          raw.liveness = "settled";
+          raw.needsAttention = true;
+          raw.autoResumeBlocked = true;
+          raw.parkedReason = params.reason;
+          raw.updatedAt = record.timestamp;
+          if (Array.isArray(raw.messages)) {
+            for (const msg of raw.messages) {
+              if (msg.role === "assistant" && msg.status === "streaming") {
+                msg.status = "incomplete";
+                msg.isStopped = true;
+              }
+            }
+          }
+          store.saveThread(raw as Parameters<ThreadStore["saveThread"]>[0]);
+        }
+      } catch (tErr: unknown) {
+        console.warn(
+          `[supervisor] Could not transition linked thread ${activeThreadId} to blocked:`,
+          tErr instanceof Error ? tErr.message : tErr
+        );
+      }
+    }
+    return record;
   }
 
   /**
@@ -330,6 +437,7 @@ export class OvernightSupervisor {
       if (
         task.status === "completed" ||
         task.status === "parked" ||
+        task.status === "blocked" ||
         task.status === "failed" ||
         task.status === "stopped"
       ) {
@@ -362,6 +470,7 @@ export class OvernightSupervisor {
         cancelled: "stopped",
         completed: "completed",
         parked: "parked",
+        blocked: "blocked",
         failed: "failed",
       };
       const mappedStatus: RunLedgerStatus = statusMap[task.status] || "running";
@@ -405,7 +514,8 @@ export class OvernightSupervisor {
         deploymentRef: task.deploymentUrl || task.deploymentNamespace || "local",
         checkpointPath: this.getCheckpointFilePath(task.taskId),
         resumable:
-          mappedStatus === "paused" || mappedStatus === "crashed" || mappedStatus === "stopped",
+          !isTaskAutoResumeBlocked(task) &&
+          (mappedStatus === "paused" || mappedStatus === "crashed" || mappedStatus === "stopped"),
         errorMessage: task.parkedReason || task.errorSummary,
       });
     } catch (err: unknown) {
@@ -524,6 +634,20 @@ export class OvernightSupervisor {
       `[supervisor] executeTaskWithRecovery start taskId=${task.taskId} milestones=${task.milestones.length}`
     );
     console.log(`[task:${task.taskId}] phase=start milestones=${task.milestones.length}`);
+    ensurePersistentAccounting(task);
+    if (isTaskAutoResumeBlocked(task)) {
+      console.log(
+        `[task:${task.taskId}] phase=blocked reason=auto-resume hard-blocked by circuit breaker`
+      );
+      return task;
+    }
+    const isResumedRun =
+      (Array.isArray(task.checkpoints) && task.checkpoints.length > 0) ||
+      Object.values(task.milestone_attempts || {}).some((n) => n > 0);
+    if (isResumedRun) {
+      incrementTaskResumeCount(task);
+      this.persistTaskManifest(task);
+    }
     if (!Array.isArray(task.milestones) || task.milestones.length === 0) {
       const emptyMsg = "Task has no milestones to execute (milestones: []).";
       task.status = "failed";
@@ -730,7 +854,8 @@ export class OvernightSupervisor {
         }
         const mIdx = task.currentMilestoneIndex;
         const milestone = task.milestones[mIdx];
-        let attempt = 0;
+        ensurePersistentAccounting(task);
+        let crashCountInRun = 0;
         const handoffPath = path.join(this.checkpointDirectory, `${task.taskId}.handoff.json`);
         const priorHandoff = readMilestoneHandoff(handoffPath);
         if (priorHandoff) {
@@ -755,7 +880,7 @@ export class OvernightSupervisor {
         }
         let milestoneCompleted = false;
 
-        while (!milestoneCompleted && attempt < 3) {
+        while (!milestoneCompleted) {
           if (isPaused()) {
             task.status = "paused";
             break;
@@ -764,7 +889,22 @@ export class OvernightSupervisor {
             task.status = "cancelled";
             break;
           }
-          attempt++;
+          const preCheck = evaluateCircuitBreaker(task, milestone.id, { checkAttemptCap: true });
+          if (preCheck.tripped) {
+            this.transitionTaskAndThreadToBlocked({
+              task,
+              milestone,
+              trigger: preCheck.trigger || "max_milestone_attempts",
+              reason:
+                preCheck.reason ||
+                `Circuit breaker tripped on milestone ${milestone.id} before attempt.`,
+              verdict: milestone.lastVerdict,
+              repoRoot: effectiveRepoRoot,
+              threadsDirectory: options?.threadsDirectory,
+            });
+            return task;
+          }
+          const attempt = incrementMilestoneAttempt(task, milestone.id);
           try {
             if (executor) {
               console.log(`[supervisor] executing milestone ${milestone.id} attempt ${attempt}`);
@@ -826,6 +966,7 @@ export class OvernightSupervisor {
                 }
                 milestone.bankedCommits = milestone.bankedCommits || [];
                 if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
+                  incrementMilestoneBankCommit(task, milestone.id);
                   milestone.bankedCommits.push({
                     sha: info.commitSha,
                     files: info.files,
@@ -928,12 +1069,58 @@ export class OvernightSupervisor {
               };
 
               let stepUsageObserved = false;
+              let verdictRecordedDuringStep = false;
 
               const execCtx: StepExecutorContext = {
                 ...(hasExplicitOrIsolatedRepo || !isTestEnv ? { repoRoot: effectiveRepoRoot } : {}),
                 bankIntervalMs: effectiveBankIntervalMs,
                 recordBank: persistBankRecord,
                 recordBlocker: persistBlockerRecord,
+                consumeMilestoneAttempt: (mId) => {
+                  const currentCheck = evaluateCircuitBreaker(task, mId, { checkAttemptCap: true });
+                  if (currentCheck.tripped) {
+                    return {
+                      allowed: false,
+                      cumulativeAttempts: currentCheck.cumulativeAttempts,
+                      trigger: currentCheck.trigger,
+                      reason: currentCheck.reason,
+                    };
+                  }
+                  const nextAttempts = incrementMilestoneAttempt(task, mId);
+                  this.persistTaskManifest(task);
+                  return { allowed: true, cumulativeAttempts: nextAttempts };
+                },
+                recordFailureVerdict: ({ milestoneId: mId, verdict }) => {
+                  verdictRecordedDuringStep = true;
+                  milestone.lastVerdict = verdict;
+                  recordMilestoneFailureSignature(task, mId, verdict.failure_signature);
+                  this.saveCheckpoint(task);
+                  const breakerCheck = evaluateCircuitBreaker(task, mId, {
+                    checkAttemptCap: false,
+                  });
+                  return {
+                    tripped: breakerCheck.tripped,
+                    trigger: breakerCheck.trigger,
+                    reason: breakerCheck.reason,
+                  };
+                },
+                canBankCommit: (mId) => {
+                  const bankCommits = getMilestoneBankCommits(task, mId);
+                  if (bankCommits >= MAX_MILESTONE_BANK_COMMITS) {
+                    return {
+                      allowed: false,
+                      bankCommits,
+                      trigger: "max_bank_commits",
+                      reason: `Circuit breaker tripped on ${mId}: cumulative bank commits (${bankCommits}) reached cap (${MAX_MILESTONE_BANK_COMMITS}).`,
+                    };
+                  }
+                  return { allowed: true, bankCommits };
+                },
+                getRewrittenFiles: (mId) => getMilestoneRewrittenFiles(task, mId),
+                onFileRewritten: (mId, file) => {
+                  recordMilestoneRewrittenFile(task, mId, file);
+                  this.persistTaskManifest(task);
+                },
                 onUsage: (usage) => {
                   const p =
                     typeof usage.promptTokens === "number" &&
@@ -1130,11 +1317,46 @@ export class OvernightSupervisor {
                   role: "builder",
                   message: `Generated deliverable ${res.targetFile || milestone.title} (${res.deliverableContent?.length || 0} bytes).`,
                 });
+              } else {
+                // Step returned status === "failed": record diagnostics (if not already recorded) and evaluate circuit breaker
+                if (res.diagnostics) {
+                  milestone.lastVerdict = res.diagnostics;
+                  if (!verdictRecordedDuringStep) {
+                    recordMilestoneFailureSignature(
+                      task,
+                      milestone.id,
+                      res.diagnostics.failure_signature
+                    );
+                  }
+                }
+                this.saveCheckpoint(task);
+                const postStepCheck = evaluateCircuitBreaker(task, milestone.id, {
+                  checkAttemptCap: true,
+                });
+                if (res.circuitBreakerTripped || postStepCheck.tripped) {
+                  const trigger =
+                    res.circuitBreakerTrigger || postStepCheck.trigger || "max_milestone_attempts";
+                  const reason =
+                    postStepCheck.reason ||
+                    res.reason ||
+                    `Circuit breaker tripped on milestone ${milestone.id}.`;
+                  this.transitionTaskAndThreadToBlocked({
+                    task,
+                    milestone,
+                    trigger,
+                    reason,
+                    verdict: res.diagnostics || milestone.lastVerdict,
+                    repoRoot: effectiveRepoRoot,
+                    threadsDirectory: options?.threadsDirectory,
+                  });
+                  return task;
+                }
               }
             } else {
               throw new Error("No stepExecutor provided; refusing to fake completion.");
             }
           } catch (err: unknown) {
+            crashCountInRun++;
             const errName = err instanceof Error ? err.name : undefined;
             const errMsg = err instanceof Error ? err.message : String(err);
             const errStack = err instanceof Error ? err.stack : undefined;
@@ -1173,12 +1395,22 @@ export class OvernightSupervisor {
               (milestone.modifiedFiles?.length ?? 0) > 0;
             milestone.status = hasLandedWork ? "in_progress" : "pending";
             if (attempt >= 2) {
-              // Self-healing retry with fresh checkpoint reload
+              // Self-healing retry with fresh checkpoint reload (NEVER reset persistent accounting!)
+              const savedAttempts = { ...(task.milestone_attempts || {}) };
+              const savedBanks = { ...(task.milestone_bank_commits || {}) };
+              const savedResumes = task.task_resume_count ?? 0;
+              const savedSigs = { ...(task.milestone_failure_signatures || {}) };
+              const savedRewrites = { ...(task.milestone_rewritten_files || {}) };
               const reloaded = await this.resumeTaskFromCheckpoint(task.taskId);
               if (reloaded) {
                 const currentJournal = task.journal;
                 task = reloaded;
                 task.journal = currentJournal;
+                task.milestone_attempts = savedAttempts;
+                task.milestone_bank_commits = savedBanks;
+                task.task_resume_count = savedResumes;
+                task.milestone_failure_signatures = savedSigs;
+                task.milestone_rewritten_files = savedRewrites;
                 if (jobRounds > 0 || jobPromptTokens > 0 || jobOutputTokens > 0) {
                   task.tokenEconomics = buildJobTokenRollup({
                     rounds: jobRounds,
@@ -1189,6 +1421,27 @@ export class OvernightSupervisor {
                   task.roundPromptTokens = [...jobRoundPromptTokens];
                 }
               }
+            }
+            this.saveCheckpoint(task);
+            const crashBreaker = evaluateCircuitBreaker(task, milestone.id, {
+              checkAttemptCap: true,
+            });
+            if (crashBreaker.tripped) {
+              this.transitionTaskAndThreadToBlocked({
+                task,
+                milestone,
+                trigger: crashBreaker.trigger || "max_milestone_attempts",
+                reason:
+                  crashBreaker.reason ||
+                  `Circuit breaker tripped on milestone ${milestone.id} after ${getMilestoneAttempts(task, milestone.id)} attempts.`,
+                verdict: milestone.lastVerdict,
+                repoRoot: effectiveRepoRoot,
+                threadsDirectory: options?.threadsDirectory,
+              });
+              return task;
+            }
+            if (crashCountInRun >= 3) {
+              break;
             }
           }
         }

@@ -12,6 +12,7 @@ import { issueApprovalToken } from "../../host-bridge/approvalToken";
 import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
 import { getHostSettings } from "./hostSettings";
 import { evaluateFileRestriction } from "./hostPathRestriction";
+import { detectProtocolLeak, validateFilePayload } from "./subagents/fileMutationGateway";
 
 export interface HostApprovalRequest {
   id: string;
@@ -389,6 +390,39 @@ export async function executeHostTool(
   const restriction = evaluateFileRestriction(getHostSettings(), tool, args);
   if (!restriction.allowed) {
     return { ok: false, error: `Blocked by host file restriction: ${restriction.reason}` };
+  }
+
+  // Shared write-time gate (L1 protocol-leak + L2 extension-bound parser) before host disk writes
+  if (
+    tool === "host_write_file" &&
+    typeof args?.path === "string" &&
+    typeof args?.content === "string"
+  ) {
+    const gateCheck = validateFilePayload(args.path, args.content);
+    if (!gateCheck.valid) {
+      return {
+        ok: false,
+        success: false,
+        bytesWritten: 0,
+        writeGateLayer: gateCheck.layer,
+        error: gateCheck.error || `Write gate rejected host_write_file for ${args.path}`,
+      };
+    }
+  } else if (
+    tool === "host_replace_string" &&
+    typeof args?.path === "string" &&
+    typeof args?.newString === "string"
+  ) {
+    const leakCheck = detectProtocolLeak(args.path, args.newString);
+    if (!leakCheck.valid) {
+      return {
+        ok: false,
+        success: false,
+        bytesWritten: 0,
+        writeGateLayer: leakCheck.layer,
+        error: leakCheck.error || `Write gate rejected host_replace_string for ${args.path}`,
+      };
+    }
   }
 
   const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";

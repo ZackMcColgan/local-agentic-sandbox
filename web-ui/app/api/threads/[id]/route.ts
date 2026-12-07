@@ -18,7 +18,9 @@ import {
   OvernightSupervisor,
   createProductionStepExecutor,
   cancelTask,
+  isTaskAutoResumeBlocked,
 } from "@/lib/subagents/supervisor";
+import { incrementTaskResumeCount } from "@/lib/subagents/circuitBreaker";
 import {
   clearBuilderActivity,
   getBuilderActivity,
@@ -201,11 +203,18 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
         const currentThread = await getThreadStore().getThread(activeThreadId);
         if (currentThread) {
           currentThread.status =
-            result.status === "failed" || (result.status as string) === "crashed"
-              ? "failed"
-              : result.status === "paused"
-                ? "paused"
-                : "stopped";
+            result.status === "blocked"
+              ? "blocked"
+              : result.status === "failed" || (result.status as string) === "crashed"
+                ? "failed"
+                : result.status === "paused"
+                  ? "paused"
+                  : "stopped";
+          if (result.status === "blocked") {
+            currentThread.autoResumeBlocked = true;
+            currentThread.needsAttention = true;
+            currentThread.liveness = "settled";
+          }
           const lastJournalReason =
             Array.isArray(result.journal) && result.journal.length > 0
               ? [...result.journal]
@@ -355,13 +364,15 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
         !activeExecutionSet.has(task.taskId)
       ) {
         task.status =
-          thread.status === "failed"
-            ? "failed"
-            : thread.status === "paused"
-              ? "paused"
-              : thread.status === "completed"
-                ? "completed"
-                : "stopped";
+          thread.status === "blocked"
+            ? "blocked"
+            : thread.status === "failed"
+              ? "failed"
+              : thread.status === "paused"
+                ? "paused"
+                : thread.status === "completed"
+                  ? "completed"
+                  : "stopped";
         task.parkedReason =
           task.parkedReason ||
           thread.stalledReason ||
@@ -551,8 +562,24 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       if (thread.taskId) {
         const task = await supervisor.resumeTaskFromCheckpoint(thread.taskId);
         if (task) {
+          if (
+            (isTaskAutoResumeBlocked(task) || thread.status === "blocked") &&
+            body.forceUnblock !== true
+          ) {
+            return NextResponse.json(
+              {
+                error:
+                  task.parkedReason ||
+                  "Task is blocked by circuit breaker; auto-resume is hard-blocked.",
+                status: "blocked",
+                task,
+              },
+              { status: 409 }
+            );
+          }
           task.status = "active";
           task.updatedAt = new Date().toISOString();
+          incrementTaskResumeCount(task);
           task.journal.push({
             timestamp: new Date().toISOString(),
             role: "supervisor",

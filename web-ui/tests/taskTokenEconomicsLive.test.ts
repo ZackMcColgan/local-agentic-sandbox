@@ -321,7 +321,7 @@ describe("Live task token economics persistence (production WorkerPool wiring)",
         repoRoot: tmpRepo,
       });
 
-      assert.equal(result.status, "parked");
+      assert.equal(result.status, "blocked");
       assert.ok(totalCalls >= 3, "builder must have invoked the model before getting stuck");
 
       const persistedThread = await store.getThread(thread.id);

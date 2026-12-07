@@ -515,11 +515,18 @@ export async function POST(req: Request) {
             const currentThread = await threadStore.getThread(activeThreadId);
             if (currentThread) {
               currentThread.status =
-                result.status === "failed" || (result.status as string) === "crashed"
-                  ? "failed"
-                  : result.status === "paused"
-                    ? "paused"
-                    : "stopped";
+                result.status === "blocked"
+                  ? "blocked"
+                  : result.status === "failed" || (result.status as string) === "crashed"
+                    ? "failed"
+                    : result.status === "paused"
+                      ? "paused"
+                      : "stopped";
+              if (result.status === "blocked") {
+                currentThread.autoResumeBlocked = true;
+                currentThread.needsAttention = true;
+                currentThread.liveness = "settled";
+              }
               const lastJournalReason =
                 Array.isArray(result.journal) && result.journal.length > 0
                   ? [...result.journal]

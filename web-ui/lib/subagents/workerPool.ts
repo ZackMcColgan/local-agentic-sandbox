@@ -19,6 +19,20 @@ import {
   type PatchFileResult,
   type PatchFileOptions,
 } from "./patchCore";
+import {
+  gatewayCreateFile,
+  gatewayPatchFile,
+  gatewayRewriteFile,
+  validateFilePayload,
+  detectProtocolLeak,
+  parseByExtension,
+  WriteGateError,
+} from "./fileMutationGateway";
+import {
+  buildStructuredDiagnosticVerdict,
+  formatDiagnosticVerdictForBuilder,
+  type StructuredDiagnosticVerdict,
+} from "./diagnosticVerdict";
 import type { BuilderActivityPhase } from "./builderActivity";
 import {
   getCurrentSlotLease,
@@ -54,6 +68,16 @@ export {
   normalizeErrorSignature,
   recordTestBaseline,
   compareAndRevertIfWorse,
+  gatewayCreateFile,
+  gatewayPatchFile,
+  gatewayRewriteFile,
+  validateFilePayload,
+  detectProtocolLeak,
+  parseByExtension,
+  WriteGateError,
+  buildStructuredDiagnosticVerdict,
+  formatDiagnosticVerdictForBuilder,
+  type StructuredDiagnosticVerdict,
 };
 
 export interface ModelRosterConfig {
@@ -140,6 +164,7 @@ export interface CriticReview {
   synthetic?: boolean;
   model?: string;
   verdict?: "approved" | "needs_fix";
+  diagnostics?: StructuredDiagnosticVerdict;
   evidence?: EvidenceItem[];
   assertions?: ContractAssertionResult[];
 }
@@ -279,7 +304,7 @@ export class BuilderWorker {
   async patchFile(
     targetRelPath: string,
     patches: Array<PatchItem>,
-    options?: { repoRoot?: string; maxPatchChars?: number } | string
+    options?: ({ repoRoot?: string } & PatchFileOptions) | string
   ): Promise<PatchFileResult> {
     const repoRoot =
       typeof options === "string"
@@ -289,9 +314,16 @@ export class BuilderWorker {
           (fs.existsSync(path.join(process.cwd(), "deploy"))
             ? process.cwd()
             : path.resolve(process.cwd(), ".."));
-    const patchOpts =
-      typeof options === "object" && options?.maxPatchChars !== undefined
-        ? { maxPatchChars: options.maxPatchChars }
+    const patchOpts: PatchFileOptions | undefined =
+      typeof options === "object" && options !== null
+        ? {
+            maxPatchChars: options.maxPatchChars,
+            repairMode: options.repairMode,
+            failureClass: options.failureClass,
+            iteration: options.iteration,
+            allowEnvelopeKeys: options.allowEnvelopeKeys,
+            whitelistedJsonFiles: options.whitelistedJsonFiles,
+          }
         : undefined;
     return await workspacePatchFile(repoRoot, targetRelPath, patches, patchOpts);
   }
@@ -325,34 +357,80 @@ export class BuilderWorker {
     fullPath: string,
     previousContent: string,
     repoRoot: string,
-    onPatchError?: (errMsg: string) => void
+    onPatchError?: (errMsg: string) => void,
+    patchOpts?: {
+      repairMode?: boolean;
+      failureClass?: string;
+      iteration?: number;
+      rewrittenFiles?: Set<string>;
+    }
   ): Promise<string | null> {
     if (!previousContent || !fs.existsSync(fullPath)) return null;
-    let parsedPatches: PatchItem[] | null = null;
+    let parsedObj: Record<string, unknown> | null = null;
     try {
       const potentialJson = stripCodeFence(rawText).trim();
       if (potentialJson.startsWith("{") && potentialJson.endsWith("}")) {
-        const parsed = JSON.parse(potentialJson);
-        if (parsed && Array.isArray(parsed.patches) && parsed.patches.length > 0) {
-          parsedPatches = parsed.patches;
+        const parsed: unknown = JSON.parse(potentialJson);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          parsedObj = parsed as Record<string, unknown>;
         }
       }
     } catch {
+      onPatchError?.(
+        `Model response for ${targetRelPath} was not valid JSON patch envelope ({ "patches": [...] }).`
+      );
       return null;
     }
 
-    if (parsedPatches) {
+    if (!parsedObj) {
+      onPatchError?.(
+        `Model response for ${targetRelPath} was not a JSON object with "patches" or "rewrite_file".`
+      );
+      return null;
+    }
+
+    // Explicit rewrite_file(reason) support (at most once per file per milestone)
+    if (
+      parsedObj.rewrite_file &&
+      typeof parsedObj.rewrite_file === "object" &&
+      !Array.isArray(parsedObj.rewrite_file)
+    ) {
+      const rw = parsedObj.rewrite_file as { reason?: unknown; content?: unknown };
+      const reason = typeof rw.reason === "string" ? rw.reason : "";
+      const content = typeof rw.content === "string" ? rw.content : "";
       try {
-        await this.patchFile(targetRelPath, parsedPatches, { repoRoot });
+        gatewayRewriteFile(repoRoot, targetRelPath, content, reason, {
+          rewrittenFiles: patchOpts?.rewrittenFiles,
+        });
+        return fs.readFileSync(fullPath, "utf8");
+      } catch (rwErr: unknown) {
+        const errMsg = rwErr instanceof Error ? rwErr.message : String(rwErr);
+        onPatchError?.(errMsg);
+        console.warn(`[builder] Explicit rewrite_file rejected for ${targetRelPath}: ${errMsg}`);
+        return null;
+      }
+    }
+
+    if (Array.isArray(parsedObj.patches) && parsedObj.patches.length > 0) {
+      try {
+        await this.patchFile(targetRelPath, parsedObj.patches as PatchItem[], {
+          repoRoot,
+          repairMode: patchOpts?.repairMode,
+          failureClass: patchOpts?.failureClass,
+          iteration: patchOpts?.iteration,
+        });
         return fs.readFileSync(fullPath, "utf8");
       } catch (patchErr: unknown) {
         const errMsg = patchErr instanceof Error ? patchErr.message : String(patchErr);
         onPatchError?.(errMsg);
-        console.warn(
-          `[builder] Surgical patch failed for ${targetRelPath}: ${errMsg}. Falling back to full content or retry.`
-        );
+        console.warn(`[builder] Surgical patch rejected for ${targetRelPath}: ${errMsg}`);
+        return null;
       }
     }
+
+    onPatchError?.(
+      `Patch payload for ${targetRelPath} must contain a non-empty "patches" array or explicit "rewrite_file".`
+    );
     return null;
   }
 
@@ -366,6 +444,11 @@ export class BuilderWorker {
     repoRoot: string;
     criticFeedback: string[];
     priorContext?: string;
+    repairPromptContext?: string;
+    repairMode?: boolean;
+    failureClass?: string;
+    iteration?: number;
+    rewrittenFiles?: Set<string>;
     signal?: AbortSignal;
     onThinkingChunk?: (chunk: string, totalThinking: string) => void;
     onUsage?: WorkerUsageCallback;
@@ -381,7 +464,6 @@ export class BuilderWorker {
     let totalLoadDuration = 0;
     let lastThinking: string | undefined;
     let lastError = "";
-    let lastText = "";
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       params.onActivity?.({
@@ -393,6 +475,9 @@ export class BuilderWorker {
       const retryNote = lastError
         ? `\nPREVIOUS PATCH ATTEMPT FAILED (${lastError}). Fix the search string or syntax and return valid JSON patches.\n`
         : "";
+      const repairInstructions = params.repairMode
+        ? `\nREPAIR TURN RULES (iteration ${params.iteration ?? 2}):\n- Emit a SINGLE surgical hunk (1 item in "patches") targeting ONLY the root cause.\n- Do NOT replace >40% of an existing valid file (>=40 lines, unless syntax_error).\n- Only if a genuine full replacement is unavoidable, emit {"rewrite_file": {"reason": "...", "content": "..."}} (allowed at most once per file per milestone).\n`
+        : "";
       const prompt = `You are an expert autonomous code builder working on milestone [${params.milestone.id}]: ${params.milestone.title}.
 Your task: apply surgical search-and-replace patches to the existing file "${params.targetRelPath}".
 Task Requirements:
@@ -400,7 +485,7 @@ ${params.milestone.description}
 Acceptance Criteria:
 ${params.milestone.acceptanceCriteria?.map((c) => `- [${c.id}]: ${c.assertion}`).join("\n")}
 ${params.criticFeedback.length > 0 ? `\nCRITIC REJECTION FEEDBACK TO RESOLVE IN THIS ITERATION:\n${params.criticFeedback.join("\n")}` : ""}
-${params.priorContext || ""}${retryNote}
+${params.repairPromptContext || ""}${params.priorContext || ""}${repairInstructions}${retryNote}
 Existing file content:
 ${params.previousContent.replace(`\n${FORCED_FLAW_MARKER}`, "").slice(0, 6000)}
 
@@ -424,7 +509,6 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
       );
       if (result.loadDurationMs) totalLoadDuration += result.loadDurationMs;
       if (result.thinking) lastThinking = result.thinking;
-      lastText = result.text || "";
 
       let patchErrorReason = "";
       const patched = await this.tryApplySurgicalPatches(
@@ -435,6 +519,12 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
         params.repoRoot,
         (errMsg) => {
           patchErrorReason = errMsg;
+        },
+        {
+          repairMode: params.repairMode,
+          failureClass: params.failureClass,
+          iteration: params.iteration,
+          rewrittenFiles: params.rewrittenFiles,
         }
       );
       if (patched !== null) {
@@ -449,27 +539,90 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
       }
     }
 
-    const fenceMatch = lastText.match(/```(?:[a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/);
-    const fallbackContent =
-      fenceMatch && fenceMatch[1].trim().length > 0 ? fenceMatch[1] : lastText;
-    if (fallbackContent.trim().length > 0) {
-      if (params.previousContent.length > 0 && fallbackContent.length > MAX_PATCH_OPERATION_CHARS) {
-        throw new Error(
-          `Patch size limit exceeded for ${params.targetRelPath}: refusing oversized whole-file fallback (${fallbackContent.length} chars > MAX_PATCH_OPERATION_CHARS ${MAX_PATCH_OPERATION_CHARS}). Split into smaller surgical patches.`
-        );
+    // NEVER fall back to writing raw model output or a patch envelope to disk.
+    throw new Error(
+      `[builder] Surgical patch loop exhausted ${maxAttempts} attempts for ${params.targetRelPath} (0 bytes written): ${lastError}`
+    );
+  }
+
+  private async validateAndCorrectCreateContent(params: {
+    milestone: Milestone;
+    targetRelPath: string;
+    initialContent: string;
+    modelToUse: string;
+    signal?: AbortSignal;
+    onUsage?: WorkerUsageCallback;
+    maxAttempts?: number;
+  }): Promise<
+    | { ok: true; content: string }
+    | { ok: false; stuck: true; errorSignature: string; feedback: string[] }
+    | { ok: false; stuck: false; error: string }
+  > {
+    let content = params.initialContent;
+    let check = validateFilePayload(params.targetRelPath, content);
+    let attempts = 1;
+    const maxAttempts = params.maxAttempts ?? 5;
+    const errorSignatures: string[] = [];
+
+    while (!check.valid && attempts < maxAttempts) {
+      console.warn(
+        `[builder] Write gate validation failed for ${params.targetRelPath} (attempt ${attempts}): ${check.error}`
+      );
+      const signature = normalizeErrorSignature(params.targetRelPath, check.error || "");
+      errorSignatures.push(signature);
+
+      const len = errorSignatures.length;
+      if (
+        len >= 3 &&
+        errorSignatures[len - 1] === signature &&
+        errorSignatures[len - 2] === signature &&
+        errorSignatures[len - 3] === signature
+      ) {
+        return {
+          ok: false,
+          stuck: true,
+          errorSignature: signature,
+          feedback: [
+            `Builder stuck: identical error signature (${signature}) repeated 3 consecutive times.`,
+          ],
+        };
       }
-      fs.mkdirSync(path.dirname(params.fullPath), { recursive: true });
-      fs.writeFileSync(params.fullPath, fallbackContent, "utf8");
+
+      attempts++;
+      const generate =
+        this.injectedGenerate || createLlmGenerate({ baseUrl: this.llmUrl, scope: this.scope });
+      const correctionPrompt = `You are an expert autonomous code builder working on milestone [${params.milestone.id}]: ${params.milestone.title}.
+Your previous code generation for "${params.targetRelPath}" failed write-time validation:
+${check.error}
+
+Do NOT output a JSON patch envelope (no {"patches": ...}). Output ONLY the complete, valid raw file content for "${params.targetRelPath}" enclosed in a markdown code fence (\`\`\`typescript ... \`\`\`). Do not include conversational prose or explanation outside the fence.`;
+
+      const retryResult = await this.invokeGenerate(
+        generate,
+        {
+          model: params.modelToUse,
+          prompt: correctionPrompt,
+          keepAlive: this.keepAlive,
+          signal: params.signal,
+          scope: this.scope,
+          reasoningEffort: "balanced",
+          options: { temperature: 0.2, num_predict: 8192 },
+        },
+        params.onUsage
+      );
+      content = stripCodeFence(retryResult.text);
+      check = validateFilePayload(params.targetRelPath, content);
+    }
+
+    if (!check.valid) {
       return {
-        content: fallbackContent,
-        loadDurationMs: totalLoadDuration,
-        thinking: lastThinking,
+        ok: false,
+        stuck: false,
+        error: `AST validation rejected write to ${params.targetRelPath}: ${check.error}`,
       };
     }
 
-    throw new Error(
-      `[builder] Surgical patch loop exhausted ${maxAttempts} attempts for ${params.targetRelPath}: ${lastError}`
-    );
+    return { ok: true, content };
   }
 
   async executeMilestoneWork(
@@ -481,6 +634,11 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
           criticFeedback?: string[];
           iteration?: number;
           targetFile?: string;
+          targetFiles?: string[];
+          repairMode?: boolean;
+          failureClass?: string;
+          repairPromptContext?: string;
+          rewrittenFiles?: Set<string>;
           model?: string;
           gitSha?: string;
           signal?: AbortSignal;
@@ -522,7 +680,13 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
     const modelToUse =
       options?.model || this.model || process.env.BUILDER_MODEL || DEFAULT_PRIMARY_MODEL;
     const criticFeedback = options?.criticFeedback || [];
-    const targets = options?.targetFile ? [options.targetFile] : this.resolveTargets(milestone);
+    const repairMode = options?.repairMode ?? false;
+    const targets =
+      Array.isArray(options?.targetFiles) && options.targetFiles.length > 0
+        ? options.targetFiles
+        : options?.targetFile
+          ? [options.targetFile]
+          : this.resolveTargets(milestone);
 
     // Multi-target sequential execution
     if (targets.length > 1) {
@@ -541,14 +705,16 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
         }
         const fullPath = path.resolve(repoRoot, targetRelPath);
         const previousContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
+        const isExistingFile = Boolean(previousContent && fs.existsSync(fullPath));
         options?.onActivity?.({
-          phase: previousContent ? "patching" : "editing",
-          activity: `${previousContent ? "Patching" : "Generating"} ${targetRelPath}`,
+          phase: isExistingFile ? "patching" : "editing",
+          activity: `${isExistingFile ? "Patching" : "Generating"} ${targetRelPath}`,
           targetFile: targetRelPath,
-          tool: previousContent ? "workspace_patch_file" : "workspace_write_file",
+          tool: isExistingFile ? "workspace_patch_file" : "workspace_write_file",
         });
 
         let newContent: string;
+        let writtenViaGateway = false;
         const synthetic = !this.injectedGenerate && isFastGraphTestMode();
         if (synthetic) {
           newContent = synthesizeForFastGraphTest(
@@ -568,7 +734,8 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
                   .map((p) => `--- ${p.file} ---\n${p.content.slice(0, 2000)}`)
                   .join("\n\n")
               : "";
-          if (previousContent && fs.existsSync(fullPath)) {
+          if (isExistingFile) {
+            // Patch-file path: surgical search/replace via gateway (never falls back to raw write)
             const surgical = await this.runSurgicalEditLoop({
               generate,
               model: modelToUse,
@@ -579,26 +746,32 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
               repoRoot,
               criticFeedback,
               priorContext,
+              repairPromptContext: options?.repairPromptContext,
+              repairMode: repairMode || iteration >= 2,
+              failureClass: options?.failureClass,
+              iteration,
+              rewrittenFiles: options?.rewrittenFiles,
               signal: options?.signal,
               onThinkingChunk: options?.onThinkingChunk,
               onUsage: options?.onUsage,
               onActivity: options?.onActivity,
             });
             newContent = surgical.content;
+            writtenViaGateway = true;
             totalLoadDuration += surgical.loadDurationMs;
             if (surgical.thinking) lastThinking = surgical.thinking;
           } else {
+            // Create-file path: raw source ONLY (never patch envelope)
             const prompt = `You are an expert autonomous code builder working on milestone [${milestone.id}]: ${milestone.title}.
-Your task: generate the exact, complete, production-grade file content for "${targetRelPath}".
+Your task: create the new file "${targetRelPath}" with exact, complete, production-grade raw source code.
 Task Requirements:
 ${milestone.description}
 Acceptance Criteria:
 ${milestone.acceptanceCriteria?.map((c) => `- [${c.id}]: ${c.assertion}`).join("\n")}
 ${criticFeedback.length > 0 ? `\nCRITIC REJECTION FEEDBACK TO RESOLVE IN THIS ITERATION:\n${criticFeedback.join("\n")}` : ""}
-${priorContext}
-${previousContent ? `\nExisting file content to modify:\n${previousContent.replace(`\n${FORCED_FLAW_MARKER}`, "").slice(0, 6000)}` : ""}
+${options?.repairPromptContext || ""}${priorContext}
 
-Provide the complete file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do not include introductory or concluding conversation.`;
+Provide ONLY the complete raw file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do NOT emit a JSON patch envelope (no {"patches": ...}). Do not include introductory or concluding conversation.`;
 
             const result = await this.invokeGenerate(
               generate,
@@ -618,30 +791,39 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
             if (result.loadDurationMs) totalLoadDuration += result.loadDurationMs;
             if (result.thinking) lastThinking = result.thinking;
 
-            const patched = await this.tryApplySurgicalPatches(
-              result.text,
+            const validated = await this.validateAndCorrectCreateContent({
+              milestone,
               targetRelPath,
-              fullPath,
-              previousContent,
-              repoRoot
-            );
-            if (patched !== null) {
-              newContent = patched;
+              initialContent: newContent,
+              modelToUse,
+              signal: options?.signal,
+              onUsage: options?.onUsage,
+            });
+            if (!validated.ok) {
+              if (validated.stuck) {
+                return {
+                  diff: diffs.join("\n\n"),
+                  gitSha: options?.gitSha || getResolvedGitSha(repoRoot),
+                  iterations: iteration,
+                  synthetic: false,
+                  model: modelToUse,
+                  targetFile: targetRelPath,
+                  modifiedFiles,
+                  loadDurationMs: totalLoadDuration || undefined,
+                  stuck: true,
+                  errorSignature: validated.errorSignature,
+                  feedback: validated.feedback,
+                };
+              }
+              throw new Error(validated.error);
             }
+            newContent = validated.content;
           }
         }
 
-        if (!synthetic) {
-          const astCheck = validateCodeAst(targetRelPath, newContent);
-          if (!astCheck.valid) {
-            console.warn(
-              `[builder] AST validation warning for ${targetRelPath}: ${astCheck.error}`
-            );
-          }
+        if (!writtenViaGateway) {
+          gatewayCreateFile(repoRoot, targetRelPath, newContent);
         }
-
-        fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-        fs.writeFileSync(fullPath, newContent, "utf8");
 
         const fileDiff = createUnifiedDiff(
           targetRelPath.replace(/\\/g, "/"),
@@ -678,16 +860,18 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
     const targetRelPath = targets[0] || this.resolveTarget(milestone, options?.targetFile);
     const fullPath = path.resolve(repoRoot, targetRelPath);
     const previousContent = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
+    const isExistingFile = Boolean(previousContent && fs.existsSync(fullPath));
     options?.onActivity?.({
-      phase: previousContent ? "patching" : "editing",
-      activity: `${previousContent ? "Patching" : "Generating"} ${targetRelPath}`,
+      phase: isExistingFile ? "patching" : "editing",
+      activity: `${isExistingFile ? "Patching" : "Generating"} ${targetRelPath}`,
       targetFile: targetRelPath,
-      tool: previousContent ? "workspace_patch_file" : "workspace_write_file",
+      tool: isExistingFile ? "workspace_patch_file" : "workspace_write_file",
     });
 
     // Deterministic fallback is permitted ONLY in FAST_GRAPH_TEST mode with no injected model.
     const synthetic = !this.injectedGenerate && isFastGraphTestMode();
     let newContent: string;
+    let writtenViaGateway = false;
     let loadDurationMs: number | undefined;
     let builderThinking: string | undefined;
 
@@ -707,7 +891,8 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
         this.injectedGenerate || createLlmGenerate({ baseUrl: this.llmUrl, scope: this.scope });
       const isSingleArtifact =
         milestone.taskComplexity === "SINGLE_ARTIFACT" || milestone.skipCriticOnValidSyntax;
-      if (!isSingleArtifact && previousContent && fs.existsSync(fullPath)) {
+      if (!isSingleArtifact && isExistingFile) {
+        // Patch-file path: surgical search/replace via gateway (never falls back to raw write)
         const surgical = await this.runSurgicalEditLoop({
           generate,
           model: modelToUse,
@@ -717,15 +902,22 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
           previousContent,
           repoRoot,
           criticFeedback,
+          repairPromptContext: options?.repairPromptContext,
+          repairMode: repairMode || iteration >= 2,
+          failureClass: options?.failureClass,
+          iteration,
+          rewrittenFiles: options?.rewrittenFiles,
           signal: options?.signal,
           onThinkingChunk: options?.onThinkingChunk,
           onUsage: options?.onUsage,
           onActivity: options?.onActivity,
         });
         newContent = surgical.content;
+        writtenViaGateway = true;
         loadDurationMs = surgical.loadDurationMs || undefined;
         builderThinking = surgical.thinking;
       } else {
+        // Create-file path: raw source ONLY (never patch envelope)
         const prompt = isSingleArtifact
           ? `You are an expert autonomous code builder working on milestone [${milestone.id}]: ${milestone.title}.
 Generate ONLY the requested file. Do NOT create supporting code, project scaffolding, build configs, or API clients. Output the file content directly.
@@ -734,18 +926,19 @@ ${milestone.description}
 Acceptance Criteria:
 ${milestone.acceptanceCriteria?.map((c) => `- [${c.id}]: ${c.assertion}`).join("\n")}
 ${criticFeedback.length > 0 ? `\nCRITIC REJECTION FEEDBACK TO RESOLVE IN THIS ITERATION:\n${criticFeedback.join("\n")}` : ""}
+${options?.repairPromptContext || ""}
 
 Provide the complete file content enclosed in a markdown code fence (e.g. \`\`\`xml or \`\`\`svg or language appropriate for "${targetRelPath}"). Do not include introductory or concluding conversation.`
           : `You are an expert autonomous code builder working on milestone [${milestone.id}]: ${milestone.title}.
-Your task: generate the exact, complete, production-grade file content for "${targetRelPath}".
+Your task: create the file "${targetRelPath}" with exact, complete, production-grade raw source code.
 Task Requirements:
 ${milestone.description}
 Acceptance Criteria:
 ${milestone.acceptanceCriteria?.map((c) => `- [${c.id}]: ${c.assertion}`).join("\n")}
 ${criticFeedback.length > 0 ? `\nCRITIC REJECTION FEEDBACK TO RESOLVE IN THIS ITERATION:\n${criticFeedback.join("\n")}` : ""}
-${previousContent ? `\nExisting file content to modify:\n${previousContent.replace(`\n${FORCED_FLAW_MARKER}`, "").slice(0, 6000)}` : ""}
+${options?.repairPromptContext || ""}
 
-Provide the complete file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do not include introductory or concluding conversation.`;
+Provide ONLY the complete raw file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do NOT emit a JSON patch envelope (no {"patches": ...}). Do not include introductory or concluding conversation.`;
 
         // Throws ModelUnavailableError on any failure — nothing is written in that case.
         const result = await this.invokeGenerate(
@@ -765,42 +958,21 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
         newContent = stripCodeFence(result.text);
         loadDurationMs = result.loadDurationMs;
         builderThinking = result.thinking;
-
-        const patched = await this.tryApplySurgicalPatches(
-          result.text,
-          targetRelPath,
-          fullPath,
-          previousContent,
-          repoRoot
-        );
-        if (patched !== null) {
-          newContent = patched;
-        }
       }
     }
 
-    // Guardrail 1 & 5: Pre-write AST validation & Error-signature stuck detection (build-loop pattern)
-    if (!synthetic) {
-      let astCheck = validateCodeAst(targetRelPath, newContent);
-      let astAttempts = 1;
-      const maxAstRetries = 5;
-      const errorSignatures: string[] = [];
-
-      while (!astCheck.valid && astAttempts < maxAstRetries) {
-        console.warn(
-          `[builder] AST validation failed for ${targetRelPath} (attempt ${astAttempts}): ${astCheck.error}`
-        );
-        const signature = normalizeErrorSignature(targetRelPath, astCheck.error || "");
-        errorSignatures.push(signature);
-
-        // Guardrail 5: If the SAME signature appears 3 times consecutively, break loop and return "stuck"
-        const len = errorSignatures.length;
-        if (
-          len >= 3 &&
-          errorSignatures[len - 1] === signature &&
-          errorSignatures[len - 2] === signature &&
-          errorSignatures[len - 3] === signature
-        ) {
+    // Pre-write validation & error-signature stuck detection for create/non-gateway writes
+    if (!synthetic && !writtenViaGateway) {
+      const validated = await this.validateAndCorrectCreateContent({
+        milestone,
+        targetRelPath,
+        initialContent: newContent,
+        modelToUse,
+        signal: options?.signal,
+        onUsage: options?.onUsage,
+      });
+      if (!validated.ok) {
+        if (validated.stuck) {
           return {
             diff: "",
             gitSha: options?.gitSha || getResolvedGitSha(repoRoot),
@@ -811,55 +983,29 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
             modifiedFiles: [targetRelPath],
             loadDurationMs,
             stuck: true,
-            errorSignature: signature,
-            feedback: [
-              `Builder stuck: identical error signature (${signature}) repeated 3 consecutive times.`,
-            ],
+            errorSignature: validated.errorSignature,
+            feedback: validated.feedback,
           };
         }
-
-        astAttempts++;
-        const generate =
-          this.injectedGenerate || createLlmGenerate({ baseUrl: this.llmUrl, scope: this.scope });
-        const correctionPrompt = `You are an expert autonomous code builder working on milestone [${milestone.id}]: ${milestone.title}.
-Your previous code generation for "${targetRelPath}" failed syntax validation:
-${astCheck.error}
-
-Please fix the syntax error and output the complete, valid file content for "${targetRelPath}" enclosed in a markdown code fence (\`\`\`typescript ... \`\`\`). Do not include conversational prose or explanation outside the fence.`;
-
-        const retryResult = await this.invokeGenerate(
-          generate,
-          {
-            model: modelToUse,
-            prompt: correctionPrompt,
-            keepAlive: this.keepAlive,
-            signal: options?.signal,
-            scope: this.scope,
-            reasoningEffort: "balanced",
-            options: { temperature: 0.2, num_predict: 8192 },
-          },
-          options?.onUsage
-        );
-        newContent = stripCodeFence(retryResult.text);
-        astCheck = validateCodeAst(targetRelPath, newContent);
+        throw new Error(validated.error);
       }
+      newContent = validated.content;
     }
 
     // Test hook: seed a deterministic flaw on iteration 1 so critic rejection -> retry is provable.
+    let contentAdjustedForFlawHook = false;
     if (milestone.forcedFlaw && iteration === 1) {
       newContent += `\n${FORCED_FLAW_MARKER}`;
-    } else {
+      contentAdjustedForFlawHook = true;
+    } else if (newContent.includes(`\n${FORCED_FLAW_MARKER}`)) {
       newContent = newContent.replace(`\n${FORCED_FLAW_MARKER}`, "");
+      contentAdjustedForFlawHook = true;
     }
 
-    // Final AST check: reject write if AST is still invalid
-    const finalAstCheck = validateCodeAst(targetRelPath, newContent);
-    if (!finalAstCheck.valid) {
-      throw new Error(`AST validation rejected write to ${targetRelPath}: ${finalAstCheck.error}`);
+    if (!writtenViaGateway || contentAdjustedForFlawHook) {
+      // Every non-patch write goes through the shared L1+L2+L3 write-time gateway (no direct fs bypass)
+      gatewayCreateFile(repoRoot, targetRelPath, newContent);
     }
-
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, newContent, "utf8");
 
     const singleFileDiff = createUnifiedDiff(
       targetRelPath.replace(/\\/g, "/"),
@@ -943,6 +1089,8 @@ export class CriticWorker {
       filesChanged?: string[];
       testExitCode?: number;
       testOutput?: string;
+      command?: string;
+      repoRoot?: string;
       noChangeReason?: string;
     },
     options?: {
@@ -957,22 +1105,32 @@ export class CriticWorker {
     const modelToUse =
       options?.model || this.model || process.env.CRITIC_MODEL || DEFAULT_PRIMARY_MODEL;
 
-    // Guardrail 3: Ground-truth override, fail-closed (captain-claw R1 pattern)
-    // If test suite exited non-zero, immediately return needs_fix WITHOUT calling the model
+    // Guardrail 3: Ground-truth override, fail-closed
+    // If test suite exited non-zero, immediately return structured needs_fix WITHOUT calling the model
     const testExitCode =
       diffContext.testExitCode ??
       options?.testExitCode ??
       (milestone.testsFailed && milestone.testsFailed > 0 ? 1 : undefined);
     if (testExitCode !== undefined && testExitCode !== 0) {
+      const command =
+        diffContext.command ||
+        (milestone.acceptanceCriteria || []).find((c) => c.command)?.command ||
+        (milestone.testFile ? `npx tsx --test ${milestone.testFile}` : "test");
+      const diagnostics = buildStructuredDiagnosticVerdict({
+        command,
+        exitCode: testExitCode,
+        output: diffContext.testOutput || milestone.lastError || "",
+        repoRoot: diffContext.repoRoot,
+        fallbackFile: diffContext.filesChanged?.[0] || milestone.plannedFiles?.[0],
+      });
       return {
         approved: false,
-        feedback: [
-          `Ground-truth override (captain-claw R1 pattern): Test suite exited non-zero (exit code ${testExitCode}). Tests are ground truth; model cannot override failing tests. Returning needs_fix immediately.`,
-        ],
+        feedback: [formatDiagnosticVerdictForBuilder(diagnostics)],
         abstained: false,
         synthetic: false,
         model: modelToUse,
         verdict: "needs_fix",
+        diagnostics,
       };
     }
 

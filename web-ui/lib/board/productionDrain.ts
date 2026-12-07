@@ -83,6 +83,7 @@ const INTERRUPTED_THREAD_STATUSES = new Set([
   "paused",
   "running",
   "needs_input",
+  "blocked",
 ]);
 
 function getLastAssistantMessage(thread: Thread | null | undefined) {
