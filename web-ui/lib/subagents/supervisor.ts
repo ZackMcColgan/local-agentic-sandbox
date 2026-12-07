@@ -36,8 +36,11 @@ import {
   clearBuilderActivity,
   getBuilderActivity,
   listUncommittedWorktreeFiles,
+  readCommitFileStats,
   recordBuilderActivity,
+  type BankCommitFileStat,
 } from "./builderActivity";
+import type { TurnFileDiff } from "../chatDiffs";
 import { TaskManifest, Milestone, CheckpointState, TaskStatus } from "./types";
 import { getResolvedGitSha } from "./workerPool";
 import { TelemetryTracer } from "../telemetry";
@@ -255,6 +258,18 @@ export class OvernightSupervisor {
 
   getCheckpointFilePath(taskId: string): string {
     return path.join(this.checkpointDirectory, `${taskId}-checkpoint.json`);
+  }
+
+  private persistTaskManifest(task: TaskManifest): void {
+    if (!fs.existsSync(this.checkpointDirectory)) {
+      fs.mkdirSync(this.checkpointDirectory, { recursive: true });
+    }
+    task.updatedAt = new Date().toISOString();
+    atomicWriteFileSync(
+      this.getCheckpointFilePath(task.taskId),
+      JSON.stringify(task, null, 2),
+      0o660
+    );
   }
 
   saveCheckpoint(task: TaskManifest, gitSha?: string): CheckpointState {
@@ -639,10 +654,63 @@ export class OvernightSupervisor {
       : undefined;
     const runStartTime = Date.now();
     let roundsUsed = 0;
-    const jobRoundPromptTokens: number[] = [];
-    let jobPromptTokens = 0;
-    let jobOutputTokens = 0;
-    let jobRounds = 0;
+    const jobRoundPromptTokens: number[] = Array.isArray(task.roundPromptTokens)
+      ? task.roundPromptTokens.filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
+      : [];
+    let jobPromptTokens =
+      typeof task.tokenEconomics?.promptTokens === "number" &&
+      Number.isFinite(task.tokenEconomics.promptTokens) &&
+      task.tokenEconomics.promptTokens > 0
+        ? task.tokenEconomics.promptTokens
+        : sumRoundPromptTokens(jobRoundPromptTokens);
+    let jobOutputTokens =
+      typeof task.tokenEconomics?.outputTokens === "number" &&
+      Number.isFinite(task.tokenEconomics.outputTokens) &&
+      task.tokenEconomics.outputTokens > 0
+        ? task.tokenEconomics.outputTokens
+        : 0;
+    let jobRounds =
+      typeof task.tokenEconomics?.rounds === "number" &&
+      Number.isFinite(task.tokenEconomics.rounds) &&
+      task.tokenEconomics.rounds > 0
+        ? task.tokenEconomics.rounds
+        : jobRoundPromptTokens.length;
+
+    const persistLiveUsage = () => {
+      const rollup = buildJobTokenRollup({
+        rounds: jobRounds,
+        promptTokens: jobPromptTokens,
+        outputTokens: jobOutputTokens,
+        compactions: task.tokenEconomics?.compactions ?? 0,
+      });
+      task.tokenEconomics = rollup;
+      task.roundPromptTokens = [...jobRoundPromptTokens];
+      try {
+        this.persistTaskManifest(task);
+      } catch (mErr: unknown) {
+        console.warn(
+          `[supervisor] Could not persist live token usage on manifest ${task.taskId}:`,
+          mErr instanceof Error ? mErr.message : mErr
+        );
+      }
+      const activeThreadId = task.threadId;
+      if (activeThreadId) {
+        touchActiveTurn(activeThreadId);
+        try {
+          const store = new ThreadStore();
+          store.upsertTaskProgress(activeThreadId, task.taskId, {
+            roundPromptTokens: [...jobRoundPromptTokens],
+            outputTokens: rollup.outputTokens,
+            tokenEconomics: rollup,
+          });
+        } catch (uErr: unknown) {
+          console.warn(
+            `[supervisor] Could not persist live token usage to thread ${activeThreadId}:`,
+            uErr instanceof Error ? uErr.message : uErr
+          );
+        }
+      }
+    };
 
     try {
       while (task.currentMilestoneIndex < task.milestones.length) {
@@ -737,13 +805,20 @@ export class OvernightSupervisor {
                 files: string[];
                 commitSha: string;
                 message: string;
+                fileStats?: BankCommitFileStat[];
               }) => {
                 const nowIso = new Date().toISOString();
+                const resolvedStats =
+                  Array.isArray(info.fileStats) && info.fileStats.length > 0
+                    ? info.fileStats
+                    : readCommitFileStats(effectiveRepoRoot, info.commitSha, info.files);
+                const hasStats = resolvedStats.length > 0;
                 bankWatchdog.recordBank({
                   sha: info.commitSha,
                   files: info.files,
                   message: info.message,
                   timestamp: nowIso,
+                  ...(hasStats ? { fileStats: resolvedStats } : {}),
                 });
                 if (milestone.status === "pending") {
                   milestone.status = "in_progress";
@@ -756,6 +831,7 @@ export class OvernightSupervisor {
                     files: info.files,
                     message: info.message,
                     timestamp: nowIso,
+                    ...(hasStats ? { fileStats: resolvedStats } : {}),
                   });
                 }
                 milestone.commitSha = info.commitSha;
@@ -781,6 +857,7 @@ export class OvernightSupervisor {
                     milestoneId: milestone.id,
                     commitSha: info.commitSha,
                     files: info.files,
+                    ...(hasStats ? { fileStats: resolvedStats } : {}),
                   },
                 });
                 const hb = recordBuilderActivity({
@@ -797,6 +874,29 @@ export class OvernightSupervisor {
                 task.builderActivity = hb;
                 if (taskThreadId) {
                   touchActiveTurn(taskThreadId);
+                  if (hasStats) {
+                    const textDiffs: TurnFileDiff[] = resolvedStats
+                      .filter((s) => !s.binary)
+                      .map((s) => ({
+                        path: s.path,
+                        diff: s.diff || "",
+                        addedLines: s.addedLines,
+                        removedLines: s.removedLines,
+                      }));
+                    if (textDiffs.length > 0) {
+                      try {
+                        const store = new ThreadStore();
+                        store.upsertTaskProgress(taskThreadId, task.taskId, {
+                          diffs: textDiffs,
+                        });
+                      } catch (dErr: unknown) {
+                        console.warn(
+                          `[supervisor] Could not persist banked diffs to thread ${taskThreadId}:`,
+                          dErr instanceof Error ? dErr.message : dErr
+                        );
+                      }
+                    }
+                  }
                 }
                 this.saveCheckpoint(task, info.commitSha);
               };
@@ -827,11 +927,38 @@ export class OvernightSupervisor {
                 this.saveCheckpoint(task);
               };
 
+              let stepUsageObserved = false;
+
               const execCtx: StepExecutorContext = {
                 ...(hasExplicitOrIsolatedRepo || !isTestEnv ? { repoRoot: effectiveRepoRoot } : {}),
                 bankIntervalMs: effectiveBankIntervalMs,
                 recordBank: persistBankRecord,
                 recordBlocker: persistBlockerRecord,
+                onUsage: (usage) => {
+                  const p =
+                    typeof usage.promptTokens === "number" &&
+                    Number.isFinite(usage.promptTokens) &&
+                    usage.promptTokens > 0
+                      ? usage.promptTokens
+                      : 0;
+                  const o =
+                    typeof usage.outputTokens === "number" &&
+                    Number.isFinite(usage.outputTokens) &&
+                    usage.outputTokens > 0
+                      ? usage.outputTokens
+                      : 0;
+                  if (p <= 0 && o <= 0) return;
+                  stepUsageObserved = true;
+                  jobRounds += 1;
+                  if (p > 0) jobRoundPromptTokens.push(p);
+                  jobPromptTokens += p;
+                  jobOutputTokens += o;
+                  milestone.tokenThroughput = {
+                    promptTokens: (milestone.tokenThroughput?.promptTokens || 0) + p,
+                    completionTokens: (milestone.tokenThroughput?.completionTokens || 0) + o,
+                  };
+                  persistLiveUsage();
+                },
                 recordActivity: (act) => {
                   const hb = recordBuilderActivity({
                     taskId: task.taskId,
@@ -893,7 +1020,7 @@ export class OvernightSupervisor {
               } finally {
                 clearInterval(watchdogTimer);
               }
-              {
+              if (!stepUsageObserved) {
                 const stepRoundsArr = Array.isArray(res.roundPromptTokens)
                   ? res.roundPromptTokens.filter(
                       (n) => typeof n === "number" && Number.isFinite(n) && n > 0
@@ -933,6 +1060,7 @@ export class OvernightSupervisor {
                     completionTokens:
                       (milestone.tokenThroughput?.completionTokens || 0) + stepOutput,
                   };
+                  persistLiveUsage();
                 }
               }
               if (isPaused()) {
@@ -1051,6 +1179,15 @@ export class OvernightSupervisor {
                 const currentJournal = task.journal;
                 task = reloaded;
                 task.journal = currentJournal;
+                if (jobRounds > 0 || jobPromptTokens > 0 || jobOutputTokens > 0) {
+                  task.tokenEconomics = buildJobTokenRollup({
+                    rounds: jobRounds,
+                    promptTokens: jobPromptTokens,
+                    outputTokens: jobOutputTokens,
+                    compactions: task.tokenEconomics?.compactions ?? 0,
+                  });
+                  task.roundPromptTokens = [...jobRoundPromptTokens];
+                }
               }
             }
           }
@@ -1416,46 +1553,6 @@ export class OvernightSupervisor {
             title: `Task Completed: ${task.taskId}`,
             body: `All ${task.milestones.length} milestones completed: ${task.goal?.slice(0, 100)}`,
           }).catch(() => {});
-        }
-
-        if (jobRounds > 0 || jobPromptTokens > 0 || jobOutputTokens > 0) {
-          const rollup = buildJobTokenRollup({
-            rounds: jobRounds,
-            promptTokens: jobPromptTokens,
-            outputTokens: jobOutputTokens,
-            compactions: 0,
-          });
-          const taskExt = task as TaskManifest & {
-            tokenEconomics?: typeof rollup;
-            threadId?: string;
-          };
-          taskExt.tokenEconomics = rollup;
-          const activeThreadId = taskExt.threadId;
-          if (activeThreadId) {
-            try {
-              const store = new ThreadStore();
-              const existingThread = await store.getThread(activeThreadId);
-              if (existingThread) {
-                existingThread.messages = existingThread.messages || [];
-                existingThread.messages.push({
-                  id: `msg-${task.taskId}-usage`,
-                  role: "assistant",
-                  content: "",
-                  taskId: task.taskId,
-                  timestamp: new Date().toISOString(),
-                  outputTokens: rollup.outputTokens,
-                  roundPromptTokens: [...jobRoundPromptTokens],
-                  tokenEconomics: rollup,
-                });
-                store.saveThread(existingThread);
-              }
-            } catch (uErr: unknown) {
-              console.warn(
-                `[supervisor] Could not persist token rollup to thread ${activeThreadId}:`,
-                uErr instanceof Error ? uErr.message : uErr
-              );
-            }
-          }
         }
 
         this.saveCheckpoint(task);

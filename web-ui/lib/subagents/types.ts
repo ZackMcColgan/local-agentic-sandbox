@@ -119,6 +119,7 @@ export interface AmbiguityFlag {
 import type { CompletionStamp, VerificationGap } from "../finishVerification";
 import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivity";
 import type { ResumeStateCapsule } from "../threads/types";
+import type { JobTokenRollup } from "../tokenEconomics";
 
 export interface CheckpointState {
   completionStamp?: CompletionStamp;
@@ -204,6 +205,8 @@ export interface TaskManifest {
   reviewUrl?: string;
   builderActivity?: BuilderActivityHeartbeat;
   resumeStateCapsule?: ResumeStateCapsule;
+  tokenEconomics?: JobTokenRollup;
+  roundPromptTokens?: number[];
 }
 
 export interface MorningReport {

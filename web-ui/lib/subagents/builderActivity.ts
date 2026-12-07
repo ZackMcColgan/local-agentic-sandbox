@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { execFileSync } from "child_process";
+import { MAX_DIFF_LINES_CAP } from "../chatDiffs";
 
 /**
  * Maximum elapsed builder activity interval before an in-progress milestone
@@ -20,11 +21,20 @@ export type BuilderActivityPhase =
   | "blocked"
   | "idle";
 
+export interface BankCommitFileStat {
+  path: string;
+  addedLines: number;
+  removedLines: number;
+  binary?: boolean;
+  diff?: string;
+}
+
 export interface BankCommitRecord {
   sha: string;
   files: string[];
   message: string;
   timestamp: string;
+  fileStats?: BankCommitFileStat[];
 }
 
 export interface BuilderActivityHeartbeat {
@@ -200,6 +210,149 @@ export function listUncommittedWorktreeFiles(repoRoot: string | undefined): stri
       .filter((line) => line.length >= 4)
       .map((line) => line.slice(3).trim().replace(/^"|"$/g, ""))
       .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeGitStatPath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function capUnifiedDiffLines(rawDiff: string, maxLines = MAX_DIFF_LINES_CAP): string | undefined {
+  const normalized = rawDiff.replace(/\r\n/g, "\n").trimEnd();
+  if (!normalized) return undefined;
+  const allLines = normalized.split("\n");
+  const startIdx = allLines.findIndex(
+    (l) => l.startsWith("--- ") || l.startsWith("@@ ") || l.startsWith("diff --git ")
+  );
+  const diffLines = startIdx >= 0 ? allLines.slice(startIdx) : allLines;
+  const headerIdx = diffLines.findIndex((l) => l.startsWith("--- ") || l.startsWith("@@ "));
+  const bodyLines = headerIdx >= 0 ? diffLines.slice(headerIdx) : diffLines;
+  if (bodyLines.length === 0) return undefined;
+  if (bodyLines.length > maxLines) {
+    const omitted = bodyLines.length - maxLines;
+    return [
+      ...bodyLines.slice(0, maxLines),
+      `# ... truncated (${omitted} of ${bodyLines.length} diff lines omitted)`,
+    ].join("\n");
+  }
+  return bodyLines.join("\n");
+}
+
+/**
+ * Deterministically reads per-file git numstat and bounded unified diff (120-line cap)
+ * for a commit. Root-commit safe (`git diff-tree --root`). Never throws; returns [] on error.
+ */
+export function readCommitFileStats(
+  repoRoot: string | undefined,
+  commitSha: string | undefined,
+  filterFiles?: string[]
+): BankCommitFileStat[] {
+  if (!repoRoot || !commitSha || !commitSha.trim()) return [];
+  try {
+    if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+      return [];
+    }
+    const gitEnv = {
+      ...process.env,
+      GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(repoRoot)),
+    };
+    const numstatOut = execFileSync(
+      "git",
+      [
+        "-c",
+        "core.quotepath=false",
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "--numstat",
+        commitSha,
+      ],
+      {
+        cwd: repoRoot,
+        env: gitEnv,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    );
+
+    const parsed: BankCommitFileStat[] = [];
+    for (const rawLine of numstatOut.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (!line) continue;
+      const parts = line.split("\t");
+      if (parts.length < 3) continue;
+      const addedRaw = parts[0].trim();
+      const removedRaw = parts[1].trim();
+      const filePath = normalizeGitStatPath(parts.slice(2).join("\t"));
+      if (!filePath) continue;
+
+      if (addedRaw === "-" || removedRaw === "-") {
+        parsed.push({
+          path: filePath,
+          addedLines: 0,
+          removedLines: 0,
+          binary: true,
+        });
+        continue;
+      }
+
+      const addedLines = Number.parseInt(addedRaw, 10);
+      const removedLines = Number.parseInt(removedRaw, 10);
+      if (!Number.isFinite(addedLines) || !Number.isFinite(removedLines)) continue;
+
+      parsed.push({
+        path: filePath,
+        addedLines,
+        removedLines,
+      });
+    }
+
+    if (parsed.length === 0) return [];
+
+    let selected = parsed;
+    if (Array.isArray(filterFiles) && filterFiles.length > 0) {
+      const filterSet = new Set(filterFiles.map(normalizeGitStatPath).filter(Boolean));
+      const matched = parsed.filter((s) => filterSet.has(normalizeGitStatPath(s.path)));
+      if (matched.length > 0) {
+        selected = matched;
+      }
+    }
+
+    for (const stat of selected) {
+      if (stat.binary) continue;
+      try {
+        const showOut = execFileSync(
+          "git",
+          [
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--format=",
+            "--unified=3",
+            commitSha,
+            "--",
+            stat.path,
+          ],
+          {
+            cwd: repoRoot,
+            env: gitEnv,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }
+        );
+        const bounded = capUnifiedDiffLines(showOut, MAX_DIFF_LINES_CAP);
+        if (bounded) {
+          stat.diff = bounded;
+        }
+      } catch {
+        // Non-fatal: numstat counts remain intact even if unified diff capture fails
+      }
+    }
+
+    return selected;
   } catch {
     return [];
   }

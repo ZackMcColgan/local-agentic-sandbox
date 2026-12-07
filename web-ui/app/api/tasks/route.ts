@@ -14,6 +14,7 @@ import {
 } from "@/lib/subagents/builderActivity";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { parseJsonBody } from "@/lib/apiJson";
+import { buildJobTokenRollup, type JobTokenRollup } from "@/lib/tokenEconomics";
 
 // In-memory task store & active cancellation tokens
 const tasksRegistry = new Map<string, TaskManifest>();
@@ -107,8 +108,27 @@ export async function POST(req: Request) {
     // Generate SPEC.md and decomposed milestones
     let planSpec: Awaited<ReturnType<typeof generatePlanSpec>> | null = null;
     let plannerResolutionError: string | null = null;
+    const plannerRoundPromptTokens: number[] = [];
+    let plannerTokenEconomics: JobTokenRollup | undefined;
     try {
-      planSpec = await generatePlanSpec({ taskId, goal, toolchain, scope: body.scope });
+      planSpec = await generatePlanSpec({
+        taskId,
+        goal,
+        toolchain,
+        scope: body.scope,
+        onUsage: (usage) => {
+          const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
+          const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
+          if (p <= 0 && o <= 0) return;
+          if (p > 0) plannerRoundPromptTokens.push(p);
+          plannerTokenEconomics = buildJobTokenRollup({
+            rounds: (plannerTokenEconomics?.rounds ?? 0) + 1,
+            promptTokens: (plannerTokenEconomics?.promptTokens ?? 0) + p,
+            outputTokens: (plannerTokenEconomics?.outputTokens ?? 0) + o,
+            compactions: 0,
+          });
+        },
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes("could not resolve a valid artifact file target")) {
@@ -162,6 +182,10 @@ export async function POST(req: Request) {
       journal,
       startedAt: nowIso,
       updatedAt: nowIso,
+      ...(plannerTokenEconomics ? { tokenEconomics: plannerTokenEconomics } : {}),
+      ...(plannerRoundPromptTokens.length > 0
+        ? { roundPromptTokens: plannerRoundPromptTokens }
+        : {}),
     };
 
     tasksRegistry.set(taskId, manifest);

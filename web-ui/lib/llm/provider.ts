@@ -98,6 +98,8 @@ export interface LLMGenerateResult {
   model: string;
   loadDurationMs?: number;
   totalDurationMs?: number;
+  promptTokens?: number;
+  outputTokens?: number;
   [key: string]: unknown;
 }
 
@@ -308,6 +310,25 @@ export class OllamaProvider implements LLMProvider {
     let insideThinking = false;
     let loadDurationMs = 0;
     let totalDurationMs = 0;
+    let promptTokens: number | undefined;
+    let outputTokens: number | undefined;
+
+    const captureOllamaUsage = (chunk: { prompt_eval_count?: unknown; eval_count?: unknown }) => {
+      if (
+        typeof chunk.prompt_eval_count === "number" &&
+        Number.isFinite(chunk.prompt_eval_count) &&
+        chunk.prompt_eval_count >= 0
+      ) {
+        promptTokens = chunk.prompt_eval_count;
+      }
+      if (
+        typeof chunk.eval_count === "number" &&
+        Number.isFinite(chunk.eval_count) &&
+        chunk.eval_count >= 0
+      ) {
+        outputTokens = chunk.eval_count;
+      }
+    };
 
     if (res.body && typeof res.body.getReader === "function") {
       const reader = res.body.getReader();
@@ -328,6 +349,7 @@ export class OllamaProvider implements LLMProvider {
               const chunk = JSON.parse(line);
               if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
               if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+              captureOllamaUsage(chunk);
               const part = chunk.response || "";
               accumulatedText += part;
 
@@ -350,6 +372,7 @@ export class OllamaProvider implements LLMProvider {
             const chunk = JSON.parse(buffer);
             if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
             if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+            captureOllamaUsage(chunk);
             const part = chunk.response || "";
             accumulatedText += part;
           } catch (_) {
@@ -368,6 +391,7 @@ export class OllamaProvider implements LLMProvider {
           accumulatedText += chunk.response || "";
           if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
           if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+          captureOllamaUsage(chunk);
         } catch {
           accumulatedText += line;
         }
@@ -385,6 +409,8 @@ export class OllamaProvider implements LLMProvider {
       model: req.model,
       loadDurationMs,
       totalDurationMs,
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
     };
   }
 
@@ -1084,6 +1110,7 @@ export class LlamaCppProvider implements LLMProvider {
       model: req.model,
       messages: normalizeOpenAIMessages([{ role: "user", content: req.prompt }]),
       stream: true,
+      stream_options: { include_usage: true },
       max_tokens: maxTokens,
     };
 
@@ -1136,6 +1163,123 @@ export class LlamaCppProvider implements LLMProvider {
     let accumulatedText = "";
     let thinkingText = "";
     let insideThinking = false;
+    let promptTokens: number | undefined;
+    let outputTokens: number | undefined;
+    let timingsPromptTokens: number | undefined;
+    let timingsOutputTokens: number | undefined;
+
+    const captureLlamaUsage = (parsed: {
+      usage?: { completion_tokens?: unknown; prompt_tokens?: unknown };
+      timings?: { prompt_n?: unknown; predicted_n?: unknown };
+    }) => {
+      if (
+        typeof parsed.usage?.prompt_tokens === "number" &&
+        Number.isFinite(parsed.usage.prompt_tokens) &&
+        parsed.usage.prompt_tokens >= 0
+      ) {
+        promptTokens = parsed.usage.prompt_tokens;
+      }
+      if (
+        typeof parsed.usage?.completion_tokens === "number" &&
+        Number.isFinite(parsed.usage.completion_tokens) &&
+        parsed.usage.completion_tokens >= 0
+      ) {
+        outputTokens = parsed.usage.completion_tokens;
+      }
+      if (
+        typeof parsed.timings?.prompt_n === "number" &&
+        Number.isFinite(parsed.timings.prompt_n) &&
+        parsed.timings.prompt_n >= 0
+      ) {
+        timingsPromptTokens = parsed.timings.prompt_n;
+      }
+      if (
+        typeof parsed.timings?.predicted_n === "number" &&
+        Number.isFinite(parsed.timings.predicted_n) &&
+        parsed.timings.predicted_n >= 0
+      ) {
+        timingsOutputTokens = parsed.timings.predicted_n;
+      }
+    };
+
+    const processLlamaSseLine = (line: string): boolean => {
+      const trimmed = line.trim();
+      if (!trimmed || !trimmed.startsWith("data:")) return false;
+      const dataStr = trimmed.replace(/^data:\s*/, "");
+      if (dataStr === "[DONE]") return true;
+
+      let parsed: {
+        finish_reason?: string;
+        usage?: { completion_tokens?: number; prompt_tokens?: number };
+        timings?: { prompt_n?: number; predicted_n?: number };
+        choices?: Array<{
+          finish_reason?: string;
+          delta?: {
+            reasoning_content?: string;
+            reasoning?: string;
+            content?: string;
+            tool_calls?: Array<{
+              index?: number;
+              id?: string;
+              type?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+        }>;
+      };
+      try {
+        parsed = JSON.parse(dataStr);
+      } catch {
+        return false;
+      }
+
+      captureLlamaUsage(parsed);
+
+      const choice = parsed.choices?.[0];
+      if (!choice) return false;
+
+      const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
+      if (reasoning) {
+        thinkingText += reasoning;
+        req.onThinkingChunk?.(reasoning, thinkingText);
+      }
+
+      const content = choice.delta?.content;
+      if (content) {
+        let remaining = content;
+        while (remaining.length > 0) {
+          if (!insideThinking) {
+            const openIdx = remaining.indexOf("<think>");
+            if (openIdx === -1) {
+              accumulatedText += remaining;
+              remaining = "";
+            } else {
+              if (openIdx > 0) {
+                accumulatedText += remaining.slice(0, openIdx);
+              }
+              insideThinking = true;
+              remaining = remaining.slice(openIdx + "<think>".length);
+            }
+          } else {
+            const closeIdx = remaining.indexOf("</think>");
+            if (closeIdx === -1) {
+              thinkingText += remaining;
+              req.onThinkingChunk?.(remaining, thinkingText);
+              remaining = "";
+            } else {
+              const beforeClose = remaining.slice(0, closeIdx);
+              if (beforeClose) {
+                thinkingText += beforeClose;
+                req.onThinkingChunk?.(beforeClose, thinkingText);
+              }
+              insideThinking = false;
+              remaining = remaining.slice(closeIdx + "</think>".length);
+            }
+          }
+        }
+      }
+      return false;
+    };
 
     if (res.body && typeof res.body.getReader === "function") {
       const reader = res.body.getReader();
@@ -1151,79 +1295,12 @@ export class LlamaCppProvider implements LLMProvider {
           buffer = lines.pop() || "";
 
           for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed || !trimmed.startsWith("data:")) continue;
-            const dataStr = trimmed.replace(/^data:\s*/, "");
-            if (dataStr === "[DONE]") break;
-
-            let parsed: {
-              finish_reason?: string;
-              usage?: { completion_tokens?: number; prompt_tokens?: number };
-              choices?: Array<{
-                finish_reason?: string;
-                delta?: {
-                  reasoning_content?: string;
-                  reasoning?: string;
-                  content?: string;
-                  tool_calls?: Array<{
-                    index?: number;
-                    id?: string;
-                    type?: string;
-                    function?: { name?: string; arguments?: string };
-                  }>;
-                };
-              }>;
-            };
-            try {
-              parsed = JSON.parse(dataStr);
-            } catch {
-              continue;
-            }
-
-            const choice = parsed.choices?.[0];
-            if (!choice) continue;
-
-            const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
-            if (reasoning) {
-              thinkingText += reasoning;
-              req.onThinkingChunk?.(reasoning, thinkingText);
-            }
-
-            const content = choice.delta?.content;
-            if (content) {
-              let remaining = content;
-              while (remaining.length > 0) {
-                if (!insideThinking) {
-                  const openIdx = remaining.indexOf("<think>");
-                  if (openIdx === -1) {
-                    accumulatedText += remaining;
-                    remaining = "";
-                  } else {
-                    if (openIdx > 0) {
-                      accumulatedText += remaining.slice(0, openIdx);
-                    }
-                    insideThinking = true;
-                    remaining = remaining.slice(openIdx + "<think>".length);
-                  }
-                } else {
-                  const closeIdx = remaining.indexOf("</think>");
-                  if (closeIdx === -1) {
-                    thinkingText += remaining;
-                    req.onThinkingChunk?.(remaining, thinkingText);
-                    remaining = "";
-                  } else {
-                    const beforeClose = remaining.slice(0, closeIdx);
-                    if (beforeClose) {
-                      thinkingText += beforeClose;
-                      req.onThinkingChunk?.(beforeClose, thinkingText);
-                    }
-                    insideThinking = false;
-                    remaining = remaining.slice(closeIdx + "</think>".length);
-                  }
-                }
-              }
-            }
+            if (processLlamaSseLine(line)) break;
           }
+        }
+
+        if (buffer.trim()) {
+          processLlamaSseLine(buffer);
         }
       } finally {
         reader.releaseLock?.();
@@ -1232,21 +1309,7 @@ export class LlamaCppProvider implements LLMProvider {
       const rawText = await res.text();
       const lines = rawText.split("\n").filter((l) => l.trim().startsWith("data:"));
       for (const line of lines) {
-        const dataStr = line.replace(/^data:\s*/, "").trim();
-        if (dataStr === "[DONE]") break;
-        try {
-          const parsed = JSON.parse(dataStr);
-          const choice = parsed.choices?.[0];
-          if (choice) {
-            const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
-            if (reasoning) {
-              thinkingText += reasoning;
-              req.onThinkingChunk?.(reasoning, thinkingText);
-            }
-            const content = choice.delta?.content;
-            if (content) accumulatedText += content;
-          }
-        } catch {}
+        if (processLlamaSseLine(line)) break;
       }
     }
 
@@ -1273,11 +1336,16 @@ export class LlamaCppProvider implements LLMProvider {
       throw new Error(`Model "${req.model}" unavailable at ${targetUrl}: empty response`);
     }
 
+    const finalPromptTokens = promptTokens ?? timingsPromptTokens;
+    const finalOutputTokens = outputTokens ?? timingsOutputTokens;
+
     return {
       text,
       thinking: thinkingText.trim() || undefined,
       model: req.model,
       totalDurationMs: Date.now() - startTime,
+      ...(finalPromptTokens !== undefined ? { promptTokens: finalPromptTokens } : {}),
+      ...(finalOutputTokens !== undefined ? { outputTokens: finalOutputTokens } : {}),
     };
   }
 

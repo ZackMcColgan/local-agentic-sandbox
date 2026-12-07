@@ -19,6 +19,7 @@ import {
 } from "@/lib/threads/threadStore";
 import type { BuilderActivityHeartbeat } from "@/lib/subagents/builderActivity";
 import type { StallState } from "@/lib/stallState";
+import type { ContextMeterState } from "@/lib/tokenEconomics";
 import { SimulationScenarioKey } from "@/lib/simulator";
 import {
   ArrowLeft,
@@ -87,6 +88,7 @@ export interface ViewShellProps {
   builderActivity?: BuilderActivityHeartbeat | null;
   threadLiveness?: ThreadLiveness | null;
   stallState?: StallState | null;
+  contextMeter?: ContextMeterState | null;
   threadCompaction?: ThreadCompactionBoundary | null;
   onLocalSseOpenChange?: (open: boolean) => void;
   messages: ChatMessage[];
@@ -189,6 +191,7 @@ export function ViewShell({
   builderActivity,
   threadLiveness,
   stallState,
+  contextMeter,
   threadCompaction,
   onLocalSseOpenChange,
   messages,
@@ -472,6 +475,7 @@ export function ViewShell({
                   builderActivity={builderActivity ?? currentThread?.builderActivity ?? null}
                   threadLiveness={threadLiveness ?? currentThread?.liveness ?? null}
                   stallState={stallState ?? null}
+                  contextMeter={contextMeter ?? null}
                   supervisorState={
                     currentThread
                       ? {

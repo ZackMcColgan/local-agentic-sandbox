@@ -13,6 +13,7 @@ import {
 } from "@/lib/threads/threadStore";
 import type { BuilderActivityHeartbeat } from "@/lib/subagents/builderActivity";
 import { normalizeStallState, type StallState } from "@/lib/stallState";
+import type { ContextMeterState } from "@/lib/tokenEconomics";
 import { pickMostRecentlyActiveThread } from "@/lib/liveActivity";
 import { isLiveStreamingMessage, STREAM_POLL_INTERVAL_MS } from "@/lib/streamSnapshot";
 import { isSseStreamDelivering, shouldPollLiveThread } from "@/lib/streamPollGate";
@@ -197,6 +198,7 @@ export default function Home() {
     useState<BuilderActivityHeartbeat | null>(null);
   const [observedThreadLiveness, setObservedThreadLiveness] = useState<ThreadLiveness | null>(null);
   const [observedStallState, setObservedStallState] = useState<StallState | null>(null);
+  const [observedContextMeter, setObservedContextMeter] = useState<ContextMeterState | null>(null);
   const [observedThreadCompaction, setObservedThreadCompaction] =
     useState<ThreadCompactionBoundary | null>(null);
   const [isLocalSseOpen, setIsLocalSseOpen] = useState<boolean>(false);
@@ -552,6 +554,7 @@ export default function Home() {
       setObservedBuilderActivity(null);
       setObservedThreadLiveness(null);
       setObservedStallState(null);
+      setObservedContextMeter(null);
       pollEtagRef.current = null;
       return;
     }
@@ -562,6 +565,7 @@ export default function Home() {
       setObservedBuilderActivity(null);
       setObservedThreadLiveness(null);
       setObservedStallState(null);
+      setObservedContextMeter(null);
       pollEtagRef.current = null;
       return;
     }
@@ -570,6 +574,7 @@ export default function Home() {
     setObservedBuilderActivity(null);
     setObservedThreadLiveness(null);
     setObservedStallState(null);
+    setObservedContextMeter(null);
     pollEtagRef.current = null;
 
     const loadSelectedThread = async () => {
@@ -602,6 +607,7 @@ export default function Home() {
                 data.task?.stallState
             )
           );
+          setObservedContextMeter(data.contextMeter ?? null);
           if (data.thread) {
             setObservedThreadUpdatedAt(data.thread.updatedAt || null);
             setObservedThreadCompaction(data.thread.compaction || null);
@@ -736,6 +742,9 @@ export default function Home() {
               data?.task?.stallState
           )
         );
+        if (data?.contextMeter !== undefined) {
+          setObservedContextMeter(data.contextMeter ?? null);
+        }
         if (data?.task) {
           setActiveTask(data.task);
         }
@@ -1266,6 +1275,7 @@ export default function Home() {
       }
       threadLiveness={observedThreadLiveness ?? currentThread?.liveness ?? null}
       stallState={observedStallState}
+      contextMeter={observedContextMeter}
       threadCompaction={currentThread?.compaction ?? observedThreadCompaction}
       onLocalSseOpenChange={setIsLocalSseOpen}
       messages={messages}

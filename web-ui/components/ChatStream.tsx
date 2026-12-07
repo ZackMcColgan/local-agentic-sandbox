@@ -27,7 +27,14 @@ import {
 import { ExecutionTraceItem } from "./ExecutionTrace";
 import type { CompletionStamp, VerificationGap } from "@/lib/finishVerification";
 import { copyText } from "../lib/clipboard";
-import { formatContextK, latestRoundPromptTokens } from "../lib/tokenEconomics";
+import {
+  buildContextMeterState,
+  computeThreadTokenEconomics,
+  latestRoundPromptTokens,
+  latestRoundPromptTokensFromArray,
+  type ContextMeterState,
+  type JobTokenRollup,
+} from "../lib/tokenEconomics";
 import { deriveContextSegments, countCompactions } from "../lib/contextSegments";
 import { CHAT_CONTEXT_BUDGET_TOKENS } from "../lib/contextBudget";
 import { COMPACTION_THRESHOLD_RATIO } from "../lib/modelLimits";
@@ -137,6 +144,7 @@ export interface ChatMessage {
   thinkingSegments?: Array<{ round: number; text: string }>;
   roundNarrations?: Array<{ round: number; text: string }>;
   outputTokens?: number;
+  tokenEconomics?: JobTokenRollup;
   compactionActions?: string[];
   status?: "completed" | "incomplete" | "error" | "streaming";
 }
@@ -180,6 +188,7 @@ interface ChatStreamProps {
   builderActivity?: BuilderActivityHeartbeat | null;
   threadLiveness?: ThreadLiveness | null;
   stallState?: StallState | null;
+  contextMeter?: ContextMeterState | null;
   supervisorState?: SupervisorBadgeInput;
   threadStatus?:
     "active" | "running" | "paused" | "stopped" | "completed" | "failed" | "needs_input";
@@ -248,6 +257,7 @@ export function ChatStream({
   builderActivity,
   threadLiveness,
   stallState,
+  contextMeter,
   supervisorState,
   threadHostAccess,
   activeTask,
@@ -702,8 +712,6 @@ export function ChatStream({
   const recordContextTokens = latestRoundPromptTokens(
     messages as unknown as Array<{ roundPromptTokens?: number[] }>
   );
-  const displayContextTokens =
-    recordContextTokens > 0 ? recordContextTokens : contextStats.estimatedTokens;
 
   // CHAT-QUEUE: Client-side message queue during active turns
   const turnActiveRef = useRef<boolean>(false);
@@ -2209,6 +2217,61 @@ export function ChatStream({
   const modelSafe = activeModel || "swift-15-27b-mtp";
   const shortModelLabel = formatShortModelLabel(modelSafe);
   const meterContextWindowTokens = contextStats.contextWindowTokens;
+  const isTaskThread = Boolean(activeTask);
+  const latestTaskRoundTokens =
+    recordContextTokens || latestRoundPromptTokensFromArray(activeTask?.roundPromptTokens);
+  const effectiveContextMeter: ContextMeterState = useMemo(() => {
+    if (contextMeter) {
+      // On chat threads during active local SSE streaming, reflect live SSE updates
+      // immediately while keeping the server-provided window and trigger contract.
+      if (
+        !isTaskThread &&
+        (recordContextTokens > 0 || contextStats.estimatedTokens > 0) &&
+        (recordContextTokens > 0
+          ? recordContextTokens !== contextMeter.usedTokens
+          : contextStats.estimatedTokens !== contextMeter.usedTokens)
+      ) {
+        return buildContextMeterState({
+          kind: "chat",
+          latestRoundPromptTokens: recordContextTokens,
+          estimatedTokens: contextStats.estimatedTokens,
+          windowTokens: contextMeter.windowTokens,
+          triggerTokens: contextMeter.triggerTokens,
+        });
+      }
+      return contextMeter;
+    }
+    return buildContextMeterState({
+      kind: isTaskThread ? "task" : "chat",
+      latestRoundPromptTokens: isTaskThread ? latestTaskRoundTokens : recordContextTokens,
+      estimatedTokens: isTaskThread ? 0 : contextStats.estimatedTokens,
+      windowTokens: meterContextWindowTokens,
+      triggerTokens: isTaskThread ? null : contextTriggerTokens,
+    });
+  }, [
+    contextMeter,
+    isTaskThread,
+    latestTaskRoundTokens,
+    recordContextTokens,
+    contextStats.estimatedTokens,
+    meterContextWindowTokens,
+    contextTriggerTokens,
+  ]);
+  const cumulativeTokenEconomics: JobTokenRollup | null = useMemo(() => {
+    const fromMessages = computeThreadTokenEconomics({ messages });
+    if (fromMessages.rounds > 0 || fromMessages.promptTokens > 0 || fromMessages.outputTokens > 0) {
+      return fromMessages;
+    }
+    if (
+      activeTask?.tokenEconomics &&
+      (activeTask.tokenEconomics.rounds > 0 ||
+        activeTask.tokenEconomics.promptTokens > 0 ||
+        activeTask.tokenEconomics.outputTokens > 0)
+    ) {
+      return activeTask.tokenEconomics;
+    }
+    return null;
+  }, [messages, activeTask?.tokenEconomics]);
 
   const deduplicatedMessages = useMemo(() => deduplicateStreamMessages(messages), [messages]);
 
@@ -2335,11 +2398,15 @@ export function ChatStream({
               setShowContextSheet(false);
               setSheetCompactResult(null);
             }}
-            usedTokens={displayContextTokens}
-            budgetTokens={meterContextWindowTokens}
-            triggerTokens={contextTriggerTokens}
+            usedTokens={effectiveContextMeter.usedTokens}
+            budgetTokens={effectiveContextMeter.windowTokens}
+            triggerTokens={effectiveContextMeter.triggerTokens}
+            contextMeter={effectiveContextMeter}
+            tokenEconomics={cumulativeTokenEconomics}
             segments={contextSegments}
-            lastRoundPromptTokens={recordContextTokens}
+            lastRoundPromptTokens={
+              isTaskThread ? effectiveContextMeter.usedTokens : recordContextTokens
+            }
             compactionCount={contextCompactionCount}
             compaction={threadCompaction}
             isStreaming={isTurnLive}
@@ -2472,15 +2539,15 @@ export function ChatStream({
                 }}
                 aria-label="Open context details"
                 className="flex items-center gap-2 shrink-0 min-h-[44px] px-1 rounded-xl hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
-                title={`Context budget: ${displayContextTokens} / ${meterContextWindowTokens} tokens (${Math.round((displayContextTokens / meterContextWindowTokens) * 100)}%)`}
+                title={`Context budget: ${effectiveContextMeter.usedTokens} / ${effectiveContextMeter.windowTokens} tokens (${effectiveContextMeter.fillPercent}%)`}
               >
                 <div className="flex flex-col gap-1">
                   <span className="font-mono text-[12.3px] leading-none whitespace-nowrap">
                     <span className="font-normal text-slate-700 dark:text-zinc-100">
-                      {formatContextK(displayContextTokens)}
+                      {effectiveContextMeter.usedLabel}
                     </span>{" "}
                     <span className="font-normal text-slate-600 dark:text-zinc-400">
-                      / {Math.round(meterContextWindowTokens / 1000)}K
+                      {`/ ${effectiveContextMeter.windowLabel}`}
                     </span>
                   </span>
                   <div
@@ -2491,16 +2558,20 @@ export function ChatStream({
                       data-testid="context-meter-fill"
                       className="h-full rounded-[3px] transition-all bg-gradient-to-r from-[#10b981] to-[#34d399]"
                       style={{
-                        width: `${Math.min(100, Math.round((displayContextTokens / meterContextWindowTokens) * 100))}%`,
-                        minWidth: displayContextTokens > 0 ? "4px" : "0px",
+                        width: `${effectiveContextMeter.fillPercent}%`,
+                        minWidth: effectiveContextMeter.usedTokens > 0 ? "4px" : "0px",
                       }}
                     />
-                    <span
-                      data-testid="context-meter-tick"
-                      aria-hidden="true"
-                      title={`${Math.round(contextTriggerTokens / 1000)}K compaction trigger`}
-                      className="absolute left-[85%] -top-[3px] w-[2px] h-[11px] bg-[#f87171]"
-                    />
+                    {effectiveContextMeter.tickPercent !== null &&
+                      effectiveContextMeter.triggerTokens !== null && (
+                        <span
+                          data-testid="context-meter-tick"
+                          aria-hidden="true"
+                          title={`${Math.round(effectiveContextMeter.triggerTokens / 1000)}K compaction trigger`}
+                          style={{ left: `${effectiveContextMeter.tickPercent}%` }}
+                          className="absolute -top-[3px] w-[2px] h-[11px] bg-[#f87171]"
+                        />
+                      )}
                   </div>
                 </div>
               </button>

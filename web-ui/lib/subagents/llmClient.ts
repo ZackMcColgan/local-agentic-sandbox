@@ -27,6 +27,8 @@ export interface GenerateResult {
   /** Time Ollama spent loading weights for this call (ms). >~1000ms means a cold load. */
   loadDurationMs?: number;
   totalDurationMs?: number;
+  promptTokens?: number;
+  outputTokens?: number;
   [key: string]: unknown;
 }
 
@@ -202,7 +204,26 @@ export function createLlmGenerate(options?: {
     let insideThinking = false;
     let loadDurationMs = 0;
     let totalDurationMs = 0;
+    let promptTokens: number | undefined;
+    let outputTokens: number | undefined;
     let lastLogTime = Date.now();
+
+    const captureOllamaUsage = (chunk: { prompt_eval_count?: unknown; eval_count?: unknown }) => {
+      if (
+        typeof chunk.prompt_eval_count === "number" &&
+        Number.isFinite(chunk.prompt_eval_count) &&
+        chunk.prompt_eval_count >= 0
+      ) {
+        promptTokens = chunk.prompt_eval_count;
+      }
+      if (
+        typeof chunk.eval_count === "number" &&
+        Number.isFinite(chunk.eval_count) &&
+        chunk.eval_count >= 0
+      ) {
+        outputTokens = chunk.eval_count;
+      }
+    };
 
     try {
       if (res.body && typeof (res.body as ReadableStream<Uint8Array>).getReader === "function") {
@@ -223,6 +244,7 @@ export function createLlmGenerate(options?: {
               const chunk = JSON.parse(line);
               if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
               if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+              captureOllamaUsage(chunk);
               const part = chunk.response || "";
               accumulatedText += part;
 
@@ -276,6 +298,7 @@ export function createLlmGenerate(options?: {
             const chunk = JSON.parse(buffer);
             if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
             if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+            captureOllamaUsage(chunk);
             const part = chunk.response || "";
             accumulatedText += part;
             if (insideThinking && !part.includes("</think>")) {
@@ -299,6 +322,7 @@ export function createLlmGenerate(options?: {
             accumulatedText += chunk.response || "";
             if (chunk.load_duration) loadDurationMs = Math.round(chunk.load_duration / 1e6);
             if (chunk.total_duration) totalDurationMs = Math.round(chunk.total_duration / 1e6);
+            captureOllamaUsage(chunk);
           } catch {
             accumulatedText += line;
           }
@@ -328,6 +352,8 @@ export function createLlmGenerate(options?: {
       model: req.model,
       loadDurationMs,
       totalDurationMs: totalDurationMs || elapsed,
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
     };
   };
 }

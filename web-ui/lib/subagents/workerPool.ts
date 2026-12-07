@@ -8,6 +8,8 @@ import {
   isFastGraphTestMode,
   stripCodeFence,
   type GenerateFn,
+  type GenerateRequest,
+  type GenerateResult,
 } from "./llmClient";
 import { keepAliveFor, type ResidencyPlan } from "./residency";
 import {
@@ -62,11 +64,54 @@ export interface ModelRosterConfig {
   recorder?: string;
 }
 
+export interface WorkerUsageEvent {
+  role: WorkerRole | "planner";
+  promptTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  model?: string;
+}
+
+export type WorkerUsageCallback = (usage: WorkerUsageEvent) => void;
+
+export function extractGenerateUsage(
+  res: GenerateResult | undefined,
+  fallbackDurationMs: number
+): { promptTokens: number; outputTokens: number; durationMs: number } {
+  const promptTokens =
+    typeof res?.promptTokens === "number" &&
+    Number.isFinite(res.promptTokens) &&
+    res.promptTokens > 0
+      ? res.promptTokens
+      : typeof res?.prompt_eval_count === "number" &&
+          Number.isFinite(res.prompt_eval_count) &&
+          res.prompt_eval_count > 0
+        ? res.prompt_eval_count
+        : 0;
+  const outputTokens =
+    typeof res?.outputTokens === "number" &&
+    Number.isFinite(res.outputTokens) &&
+    res.outputTokens > 0
+      ? res.outputTokens
+      : typeof res?.eval_count === "number" && Number.isFinite(res.eval_count) && res.eval_count > 0
+        ? res.eval_count
+        : 0;
+  const durationMs =
+    typeof res?.totalDurationMs === "number" &&
+    Number.isFinite(res.totalDurationMs) &&
+    res.totalDurationMs >= 0
+      ? res.totalDurationMs
+      : Math.max(0, fallbackDurationMs);
+  return { promptTokens, outputTokens, durationMs };
+}
+
 export interface WorkerPoolOptions {
   maxConcurrency?: number;
   modelRoster?: ModelRosterConfig;
   /** Injected model client (tests / alternate backends). Defaults to local LLM per worker. */
   generate?: GenerateFn;
+  /** Per-call usage observer invoked after every worker generate() resolves. */
+  onUsage?: WorkerUsageCallback;
   /** Residency plan supplying keep_alive per model (see residency.ts). */
   residencyPlan?: ResidencyPlan;
   /** Task scope driving per-request context window (e.g. SNIPPET, SCRIPT, PROJECT). */
@@ -128,6 +173,7 @@ export interface WorkerModelOptions {
   llmUrl?: string;
   ollamaUrl?: string;
   generate?: GenerateFn;
+  onUsage?: WorkerUsageCallback;
   keepAlive?: string | number;
   scope?: string;
   workspaceRoot?: string;
@@ -164,6 +210,7 @@ export class BuilderWorker {
   readonly maxIterations: number = 5;
   private readonly model?: string;
   private readonly injectedGenerate?: GenerateFn;
+  private readonly onUsage?: WorkerUsageCallback;
   private readonly llmUrl?: string;
   private readonly keepAlive?: string | number;
   private readonly scope?: string;
@@ -179,10 +226,36 @@ export class BuilderWorker {
   constructor(options?: WorkerModelOptions) {
     this.model = options?.model;
     this.injectedGenerate = options?.generate;
+    this.onUsage = options?.onUsage;
     this.llmUrl = options?.llmUrl || options?.ollamaUrl;
     this.keepAlive = options?.keepAlive;
     this.scope = options?.scope;
     this.workspaceRoot = options?.workspaceRoot;
+  }
+
+  private async invokeGenerate(
+    generate: GenerateFn,
+    req: GenerateRequest,
+    callOnUsage?: WorkerUsageCallback
+  ): Promise<GenerateResult> {
+    const startMs = Date.now();
+    const result = await generate(req);
+    const { promptTokens, outputTokens, durationMs } = extractGenerateUsage(
+      result,
+      Date.now() - startMs
+    );
+    if (promptTokens > 0 || outputTokens > 0) {
+      const event: WorkerUsageEvent = {
+        role: this.role,
+        promptTokens,
+        outputTokens,
+        durationMs,
+        model: result.model || req.model,
+      };
+      if (callOnUsage) callOnUsage(event);
+      if (this.onUsage && this.onUsage !== callOnUsage) this.onUsage(event);
+    }
+    return result;
   }
 
   getScopedToolNames(): string[] {
@@ -295,6 +368,7 @@ export class BuilderWorker {
     priorContext?: string;
     signal?: AbortSignal;
     onThinkingChunk?: (chunk: string, totalThinking: string) => void;
+    onUsage?: WorkerUsageCallback;
     onActivity?: (info: {
       phase: BuilderActivityPhase;
       activity: string;
@@ -334,16 +408,20 @@ Respond ONLY with a JSON object of the form:
 {"patches": [{"search": "exact existing text", "replace": "replacement text"}]}
 Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS} characters). Do not rewrite the entire file.`;
 
-      const result = await params.generate({
-        model: params.model,
-        prompt,
-        keepAlive: this.keepAlive,
-        signal: params.signal,
-        onThinkingChunk: params.onThinkingChunk,
-        scope: this.scope,
-        reasoningEffort: "balanced",
-        options: { temperature: 0.2, num_predict: 4096 },
-      });
+      const result = await this.invokeGenerate(
+        params.generate,
+        {
+          model: params.model,
+          prompt,
+          keepAlive: this.keepAlive,
+          signal: params.signal,
+          onThinkingChunk: params.onThinkingChunk,
+          scope: this.scope,
+          reasoningEffort: "balanced",
+          options: { temperature: 0.2, num_predict: 4096 },
+        },
+        params.onUsage
+      );
       if (result.loadDurationMs) totalLoadDuration += result.loadDurationMs;
       if (result.thinking) lastThinking = result.thinking;
       lastText = result.text || "";
@@ -407,6 +485,7 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
           gitSha?: string;
           signal?: AbortSignal;
           onThinkingChunk?: (chunk: string, totalThinking: string) => void;
+          onUsage?: WorkerUsageCallback;
           onActivity?: (info: {
             phase: BuilderActivityPhase;
             activity: string;
@@ -502,6 +581,7 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
               priorContext,
               signal: options?.signal,
               onThinkingChunk: options?.onThinkingChunk,
+              onUsage: options?.onUsage,
               onActivity: options?.onActivity,
             });
             newContent = surgical.content;
@@ -520,16 +600,20 @@ ${previousContent ? `\nExisting file content to modify:\n${previousContent.repla
 
 Provide the complete file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do not include introductory or concluding conversation.`;
 
-            const result = await generate({
-              model: modelToUse,
-              prompt,
-              keepAlive: this.keepAlive,
-              signal: options?.signal,
-              onThinkingChunk: options?.onThinkingChunk,
-              scope: this.scope,
-              reasoningEffort: "balanced",
-              options: { temperature: 0.2, num_predict: 8192 },
-            });
+            const result = await this.invokeGenerate(
+              generate,
+              {
+                model: modelToUse,
+                prompt,
+                keepAlive: this.keepAlive,
+                signal: options?.signal,
+                onThinkingChunk: options?.onThinkingChunk,
+                scope: this.scope,
+                reasoningEffort: "balanced",
+                options: { temperature: 0.2, num_predict: 8192 },
+              },
+              options?.onUsage
+            );
             newContent = stripCodeFence(result.text);
             if (result.loadDurationMs) totalLoadDuration += result.loadDurationMs;
             if (result.thinking) lastThinking = result.thinking;
@@ -635,6 +719,7 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
           criticFeedback,
           signal: options?.signal,
           onThinkingChunk: options?.onThinkingChunk,
+          onUsage: options?.onUsage,
           onActivity: options?.onActivity,
         });
         newContent = surgical.content;
@@ -663,16 +748,20 @@ ${previousContent ? `\nExisting file content to modify:\n${previousContent.repla
 Provide the complete file content enclosed in a \`\`\` typescript (or appropriate language) code fence. Do not include introductory or concluding conversation.`;
 
         // Throws ModelUnavailableError on any failure — nothing is written in that case.
-        const result = await generate({
-          model: modelToUse,
-          prompt,
-          keepAlive: this.keepAlive,
-          signal: options?.signal,
-          onThinkingChunk: options?.onThinkingChunk,
-          scope: this.scope,
-          reasoningEffort: "balanced",
-          options: { temperature: 0.2, num_predict: 8192 },
-        });
+        const result = await this.invokeGenerate(
+          generate,
+          {
+            model: modelToUse,
+            prompt,
+            keepAlive: this.keepAlive,
+            signal: options?.signal,
+            onThinkingChunk: options?.onThinkingChunk,
+            scope: this.scope,
+            reasoningEffort: "balanced",
+            options: { temperature: 0.2, num_predict: 8192 },
+          },
+          options?.onUsage
+        );
         newContent = stripCodeFence(result.text);
         loadDurationMs = result.loadDurationMs;
         builderThinking = result.thinking;
@@ -738,15 +827,19 @@ ${astCheck.error}
 
 Please fix the syntax error and output the complete, valid file content for "${targetRelPath}" enclosed in a markdown code fence (\`\`\`typescript ... \`\`\`). Do not include conversational prose or explanation outside the fence.`;
 
-        const retryResult = await generate({
-          model: modelToUse,
-          prompt: correctionPrompt,
-          keepAlive: this.keepAlive,
-          signal: options?.signal,
-          scope: this.scope,
-          reasoningEffort: "balanced",
-          options: { temperature: 0.2, num_predict: 8192 },
-        });
+        const retryResult = await this.invokeGenerate(
+          generate,
+          {
+            model: modelToUse,
+            prompt: correctionPrompt,
+            keepAlive: this.keepAlive,
+            signal: options?.signal,
+            scope: this.scope,
+            reasoningEffort: "balanced",
+            options: { temperature: 0.2, num_predict: 8192 },
+          },
+          options?.onUsage
+        );
         newContent = stripCodeFence(retryResult.text);
         astCheck = validateCodeAst(targetRelPath, newContent);
       }
@@ -799,6 +892,7 @@ export class CriticWorker {
   readonly role: WorkerRole = "critic";
   private readonly model?: string;
   private readonly injectedGenerate?: GenerateFn;
+  private readonly onUsage?: WorkerUsageCallback;
   private readonly llmUrl?: string;
   private readonly keepAlive?: string | number;
   private readonly scope?: string;
@@ -807,9 +901,35 @@ export class CriticWorker {
   constructor(options?: WorkerModelOptions) {
     this.model = options?.model;
     this.injectedGenerate = options?.generate;
+    this.onUsage = options?.onUsage;
     this.llmUrl = options?.llmUrl || options?.ollamaUrl;
     this.keepAlive = options?.keepAlive;
     this.scope = options?.scope;
+  }
+
+  private async invokeGenerate(
+    generate: GenerateFn,
+    req: GenerateRequest,
+    callOnUsage?: WorkerUsageCallback
+  ): Promise<GenerateResult> {
+    const startMs = Date.now();
+    const result = await generate(req);
+    const { promptTokens, outputTokens, durationMs } = extractGenerateUsage(
+      result,
+      Date.now() - startMs
+    );
+    if (promptTokens > 0 || outputTokens > 0) {
+      const event: WorkerUsageEvent = {
+        role: this.role,
+        promptTokens,
+        outputTokens,
+        durationMs,
+        model: result.model || req.model,
+      };
+      if (callOnUsage) callOnUsage(event);
+      if (this.onUsage && this.onUsage !== callOnUsage) this.onUsage(event);
+    }
+    return result;
   }
 
   getScopedToolNames(): string[] {
@@ -825,7 +945,12 @@ export class CriticWorker {
       testOutput?: string;
       noChangeReason?: string;
     },
-    options?: { model?: string; signal?: AbortSignal; testExitCode?: number }
+    options?: {
+      model?: string;
+      signal?: AbortSignal;
+      testExitCode?: number;
+      onUsage?: WorkerUsageCallback;
+    }
   ): Promise<CriticReview> {
     const feedback: string[] = [];
     const diff = diffContext.diff;
@@ -1112,16 +1237,20 @@ Respond strictly in JSON:
     let verdictText: string;
     try {
       const useJsonFormat = true;
-      const result = await generate({
-        model: modelToUse,
-        prompt,
-        ...(useJsonFormat ? { format: "json" } : {}),
-        keepAlive: this.keepAlive,
-        signal: options?.signal,
-        scope: this.scope,
-        reasoningEffort: "balanced",
-        options: { temperature: 0.1, num_predict: 2048 },
-      });
+      const result = await this.invokeGenerate(
+        generate,
+        {
+          model: modelToUse,
+          prompt,
+          ...(useJsonFormat ? { format: "json" } : {}),
+          keepAlive: this.keepAlive,
+          signal: options?.signal,
+          scope: this.scope,
+          reasoningEffort: "balanced",
+          options: { temperature: 0.1, num_predict: 2048 },
+        },
+        options?.onUsage
+      );
       verdictText = result.text;
     } catch (err: unknown) {
       console.error(`[CriticWorker] Model evaluation failed for milestone ${milestone.id}:`, err);
@@ -1295,6 +1424,7 @@ export class WorkerPool {
   private readonly semaphore: Semaphore;
   private readonly modelRoster: ModelRosterConfig;
   readonly generate?: GenerateFn;
+  readonly onUsage?: WorkerUsageCallback;
   readonly residencyPlan?: ResidencyPlan;
   readonly scope?: string;
   private readonly scheduler: PrioritySlotScheduler;
@@ -1311,6 +1441,7 @@ export class WorkerPool {
     this.scheduler = options?.scheduler ?? getSharedSlotScheduler();
     this.modelRoster = options?.modelRoster || resolveModelRosterFromEnv();
     this.generate = options?.generate;
+    this.onUsage = options?.onUsage;
     this.residencyPlan = options?.residencyPlan;
     this.scope = options?.scope;
   }
@@ -1345,6 +1476,7 @@ export class WorkerPool {
     return {
       model,
       generate: this.generate,
+      onUsage: this.onUsage,
       keepAlive: this.keepAliveFor(model),
       scope: this.scope,
     };

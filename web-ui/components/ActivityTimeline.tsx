@@ -6,6 +6,7 @@ import {
   buildActivityTimeline,
   coalesceTimelineWriteDiffs,
   extractTraceOutput,
+  hasWriteDiffStats,
   type RoundNarrationSegment,
   type ThinkingSegment,
   type TimelineRow,
@@ -394,14 +395,22 @@ function TimelineRowView({
           </span>
 
           <div className="inline-flex items-center gap-2 shrink-0 font-mono text-[11px]">
-            {row.writeDiff && (
-              <span className="inline-flex items-center gap-1">
+            {row.writeDiff && hasWriteDiffStats(row.writeDiff) && (
+              <span data-testid="timeline-write-stats" className="inline-flex items-center gap-1">
                 <span className="text-emerald-700 dark:text-emerald-400">
-                  +{row.writeDiff.addedLines}
+                  {`+${row.writeDiff.addedLines}`}
                 </span>
                 <span className="text-rose-700 dark:text-rose-400">
-                  −{row.writeDiff.removedLines}
+                  {`−${row.writeDiff.removedLines}`}
                 </span>
+              </span>
+            )}
+            {row.writeDiff?.binary && (
+              <span
+                data-testid="timeline-write-binary"
+                className="text-zinc-600 dark:text-zinc-400"
+              >
+                binary
               </span>
             )}
             {durationLabel && (
@@ -531,6 +540,7 @@ function mergePersistedDiffsIntoRows(
       ...row,
       writeDiff: {
         filePath: row.writeDiff.filePath || match.path,
+        hasStats: true,
         addedLines: match.addedLines,
         removedLines: match.removedLines,
         diffText: match.diff,
