@@ -55,20 +55,25 @@ describe("UI-P1-1 Self-Deploy Wiring & BuildsView Polish", () => {
     );
   });
 
-  it("Test 2: BuildsView.tsx passes onDeployRun={onDeployRun} to <LiveRunBlock />", async () => {
+  it("Test 2: BuildsView.tsx passes onDeployRun={onDeployRun} to unified TaskTimelineControls and retires LiveRunBlock", async () => {
     const buildsFile = path.resolve(findRepoRoot(), "web-ui/components/BuildsView.tsx");
     const content = fs.readFileSync(buildsFile, "utf8");
 
-    // Static source check: LiveRunBlock tag must receive onDeployRun={onDeployRun}
-    const liveRunMatch = content.match(/<LiveRunBlock[\s\S]*?\/>/);
-    assert.ok(liveRunMatch, "<LiveRunBlock /> must be rendered in BuildsView.tsx");
+    // Static source check: LiveRunBlock is retired; unified TaskTimelineControls receives onDeployRun
+    assert.equal(
+      /<LiveRunBlock\b/.test(content),
+      false,
+      "LiveRunBlock must be retired as primary surface in BuildsView.tsx"
+    );
+    const controlsMatch = content.match(/<TaskTimelineControls[\s\S]*?\/>/);
+    assert.ok(controlsMatch, "<TaskTimelineControls /> must be rendered in BuildsView.tsx");
     assert.match(
-      liveRunMatch[0],
+      controlsMatch[0],
       /onDeployRun=\{onDeployRun\}/,
-      "<LiveRunBlock /> must receive onDeployRun={onDeployRun} prop"
+      "<TaskTimelineControls /> must receive onDeployRun={onDeployRun} prop"
     );
 
-    // Component render check: when completed task and onDeployRun are provided, LiveRunBlock renders the rollout button
+    // Component render check: when completed task and onDeployRun are provided, unified controls render the rollout button
     const { BuildsView } = await import("../components/BuildsView.js");
     const sampleTask: TaskManifest = {
       taskId: "task-deploy-test-1",
@@ -110,7 +115,7 @@ describe("UI-P1-1 Self-Deploy Wiring & BuildsView Polish", () => {
     const rolloutBtn = window.document.querySelector('[data-testid="merge-rollout-btn"]');
     assert.ok(
       rolloutBtn,
-      "LiveRunBlock inside BuildsView must render data-testid='merge-rollout-btn' when onDeployRun is passed"
+      "TaskTimelineControls inside BuildsView must render data-testid='merge-rollout-btn' when onDeployRun is passed"
     );
     assert.match(rolloutBtn.textContent || "", /Merge to develop & Rollout/);
   });
