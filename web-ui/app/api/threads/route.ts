@@ -17,6 +17,7 @@ import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
 import type { ChunkBudgetConfig } from "@/lib/jobChunking";
 import { getSharedSlotScheduler, SlotPriority } from "@/lib/slotScheduler";
 import { parseJsonBody } from "@/lib/apiJson";
+import { buildJobTokenRollup } from "@/lib/tokenEconomics";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -293,7 +294,41 @@ export async function POST(req: Request) {
           const planSpec = await Promise.race([
             getSharedSlotScheduler().runWithSlot(
               { priority: SlotPriority.P2_ORCHESTRATOR, label: `planner:${taskId}` },
-              () => generatePlanSpec({ taskId, goal, toolchain, scope, model: effectiveModel })
+              () =>
+                generatePlanSpec({
+                  taskId,
+                  goal,
+                  toolchain,
+                  scope,
+                  model: effectiveModel,
+                  onUsage: (usage) => {
+                    const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
+                    const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
+                    if (p <= 0 && o <= 0) return;
+                    const rounds = (manifest.tokenEconomics?.rounds ?? 0) + 1;
+                    const promptTokens = (manifest.tokenEconomics?.promptTokens ?? 0) + p;
+                    const outputTokens = (manifest.tokenEconomics?.outputTokens ?? 0) + o;
+                    manifest.roundPromptTokens = [
+                      ...(manifest.roundPromptTokens || []),
+                      ...(p > 0 ? [p] : []),
+                    ];
+                    manifest.tokenEconomics = buildJobTokenRollup({
+                      rounds,
+                      promptTokens,
+                      outputTokens,
+                      compactions: manifest.tokenEconomics?.compactions ?? 0,
+                    });
+                    try {
+                      threadStore.upsertTaskProgress(activeThreadId, taskId, {
+                        roundPromptTokens: manifest.roundPromptTokens,
+                        outputTokens: manifest.tokenEconomics.outputTokens,
+                        tokenEconomics: manifest.tokenEconomics,
+                      });
+                    } catch {
+                      // Best-effort planner usage persistence
+                    }
+                  },
+                })
             ),
             abortPromise,
           ]);
