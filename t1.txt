@@ -1,0 +1,88 @@
+TAP version 13
+# Subtest: Async host jobs (start / spool / status / timeout / orphan)
+    # Subtest: start returns a job id immediately while the command still runs
+    ok 1 - start returns a job id immediately while the command still runs
+      ---
+      duration_ms: 4535.5503
+      type: 'test'
+      ...
+    # Subtest: spool offset reads return the right slices
+    ok 2 - spool offset reads return the right slices
+      ---
+      duration_ms: 544.5923
+      type: 'test'
+      ...
+    # Subtest: status polling transitions pending/running to done
+    ok 3 - status polling transitions pending/running to done
+      ---
+      duration_ms: 2356.2329
+      type: 'test'
+      ...
+    # Subtest: job-level timeout kills and stamps a hung job (60-minute class)
+    ok 4 - job-level timeout kills and stamps a hung job (60-minute class)
+      ---
+      duration_ms: 2534.3572
+      type: 'test'
+      ...
+    # Subtest: a job orphaned by a daemon restart reads as interrupted
+    not ok 5 - a job orphaned by a daemon restart reads as interrupted
+      ---
+      duration_ms: 526.6157
+      type: 'test'
+      location: 'C:\\Users\\zackm\\strata-tune\\direct-exp\\wt\\web-ui\\tests\\hostAsyncJobs.test.ts:212:3'
+      failureType: 'testCodeFailure'
+      error: |-
+        Expected values to be strictly equal:
+        + actual - expected
+        
+        + 'cancelled'
+        - 'interrupted'
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 'interrupted'
+      actual: 'cancelled'
+      operator: 'strictEqual'
+      stack: |-
+        TestContext.<anonymous> (C:\Users\zackm\strata-tune\direct-exp\wt\web-ui\tests\hostAsyncJobs.test.ts:233:16)
+        process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+        async Test.run (node:internal/test_runner/test:1054:7)
+        async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)
+      ...
+    # Subtest: the synchronous path still completes a short command inline
+    ok 6 - the synchronous path still completes a short command inline
+      ---
+      duration_ms: 271.7664
+      type: 'test'
+      ...
+    # Subtest: destructive command is classified and approval-gated at START with no execution before approval
+    ok 7 - destructive command is classified and approval-gated at START with no execution before approval
+      ---
+      duration_ms: 18.8747
+      type: 'test'
+      ...
+    # Subtest: unknown job id reads as 404 and jobs require the shared secret
+    ok 8 - unknown job id reads as 404 and jobs require the shared secret
+      ---
+      duration_ms: 16.8338
+      type: 'test'
+      ...
+    1..8
+not ok 1 - Async host jobs (start / spool / status / timeout / orphan)
+  ---
+  duration_ms: 10809.4132
+  type: 'suite'
+  location: 'C:\\Users\\zackm\\strata-tune\\direct-exp\\wt\\web-ui\\tests\\hostAsyncJobs.test.ts:75:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 8
+# suites 1
+# pass 7
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 11196.6324
