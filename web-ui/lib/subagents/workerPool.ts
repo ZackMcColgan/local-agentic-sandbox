@@ -10,7 +10,13 @@ import {
   type GenerateFn,
 } from "./llmClient";
 import { keepAliveFor, type ResidencyPlan } from "./residency";
-import { workspacePatchFile, type PatchItem, type PatchFileResult } from "./patchCore";
+import {
+  MAX_PATCH_OPERATION_CHARS,
+  workspacePatchFile,
+  type PatchItem,
+  type PatchFileResult,
+  type PatchFileOptions,
+} from "./patchCore";
 import type { BuilderActivityPhase } from "./builderActivity";
 import {
   getCurrentSlotLease,
@@ -32,9 +38,11 @@ import {
 } from "./codeValidation";
 import { recordTestBaseline, compareAndRevertIfWorse } from "./testBaseline";
 export {
+  MAX_PATCH_OPERATION_CHARS,
   workspacePatchFile,
   type PatchItem,
   type PatchFileResult,
+  type PatchFileOptions,
   scanWorkspaceRepoMap,
   getResolvedGitSha,
   createUnifiedDiff,
@@ -198,7 +206,7 @@ export class BuilderWorker {
   async patchFile(
     targetRelPath: string,
     patches: Array<PatchItem>,
-    options?: { repoRoot?: string } | string
+    options?: { repoRoot?: string; maxPatchChars?: number } | string
   ): Promise<PatchFileResult> {
     const repoRoot =
       typeof options === "string"
@@ -208,7 +216,11 @@ export class BuilderWorker {
           (fs.existsSync(path.join(process.cwd(), "deploy"))
             ? process.cwd()
             : path.resolve(process.cwd(), ".."));
-    return await workspacePatchFile(repoRoot, targetRelPath, patches);
+    const patchOpts =
+      typeof options === "object" && options?.maxPatchChars !== undefined
+        ? { maxPatchChars: options.maxPatchChars }
+        : undefined;
+    return await workspacePatchFile(repoRoot, targetRelPath, patches, patchOpts);
   }
 
   private resolveTarget(milestone: Milestone, explicit?: string): string {
@@ -239,7 +251,8 @@ export class BuilderWorker {
     targetRelPath: string,
     fullPath: string,
     previousContent: string,
-    repoRoot: string
+    repoRoot: string,
+    onPatchError?: (errMsg: string) => void
   ): Promise<string | null> {
     if (!previousContent || !fs.existsSync(fullPath)) return null;
     let parsedPatches: PatchItem[] | null = null;
@@ -260,8 +273,10 @@ export class BuilderWorker {
         await this.patchFile(targetRelPath, parsedPatches, { repoRoot });
         return fs.readFileSync(fullPath, "utf8");
       } catch (patchErr: unknown) {
+        const errMsg = patchErr instanceof Error ? patchErr.message : String(patchErr);
+        onPatchError?.(errMsg);
         console.warn(
-          `[builder] Surgical patch failed for ${targetRelPath}: ${patchErr instanceof Error ? patchErr.message : String(patchErr)}. Falling back to full content or retry.`
+          `[builder] Surgical patch failed for ${targetRelPath}: ${errMsg}. Falling back to full content or retry.`
         );
       }
     }
@@ -317,7 +332,7 @@ ${params.previousContent.replace(`\n${FORCED_FLAW_MARKER}`, "").slice(0, 6000)}
 
 Respond ONLY with a JSON object of the form:
 {"patches": [{"search": "exact existing text", "replace": "replacement text"}]}
-Do not rewrite the entire file.`;
+Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS} characters). Do not rewrite the entire file.`;
 
       const result = await params.generate({
         model: params.model,
@@ -333,17 +348,23 @@ Do not rewrite the entire file.`;
       if (result.thinking) lastThinking = result.thinking;
       lastText = result.text || "";
 
+      let patchErrorReason = "";
       const patched = await this.tryApplySurgicalPatches(
         result.text,
         params.targetRelPath,
         params.fullPath,
         params.previousContent,
-        params.repoRoot
+        params.repoRoot,
+        (errMsg) => {
+          patchErrorReason = errMsg;
+        }
       );
       if (patched !== null) {
         return { content: patched, loadDurationMs: totalLoadDuration, thinking: lastThinking };
       }
-      lastError = "Output was not valid { patches: [...] } or search string did not match";
+      lastError =
+        patchErrorReason ||
+        "Output was not valid { patches: [...] } or search string did not match";
       const lease = getCurrentSlotLease();
       if (lease?.shouldPreempt()) {
         await lease.yieldIfPreempted();
@@ -354,6 +375,14 @@ Do not rewrite the entire file.`;
     const fallbackContent =
       fenceMatch && fenceMatch[1].trim().length > 0 ? fenceMatch[1] : lastText;
     if (fallbackContent.trim().length > 0) {
+      if (
+        params.previousContent.length > 0 &&
+        fallbackContent.length > MAX_PATCH_OPERATION_CHARS
+      ) {
+        throw new Error(
+          `Patch size limit exceeded for ${params.targetRelPath}: refusing oversized whole-file fallback (${fallbackContent.length} chars > MAX_PATCH_OPERATION_CHARS ${MAX_PATCH_OPERATION_CHARS}). Split into smaller surgical patches.`
+        );
+      }
       fs.mkdirSync(path.dirname(params.fullPath), { recursive: true });
       fs.writeFileSync(params.fullPath, fallbackContent, "utf8");
       return {
@@ -387,6 +416,12 @@ Do not rewrite the entire file.`;
             targetFile?: string;
             tool?: string;
           }) => void;
+          onFileWritten?: (info: {
+            file: string;
+            diff: string;
+            index: number;
+            total: number;
+          }) => Promise<void> | void;
         }
       | number,
     legacyCriticFeedback?: string[],
@@ -422,7 +457,8 @@ Do not rewrite the entire file.`;
       let lastContent = "";
       const priorFileContexts: Array<{ file: string; content: string }> = [];
 
-      for (const targetRelPath of targets) {
+      for (let targetIdx = 0; targetIdx < targets.length; targetIdx++) {
+        const targetRelPath = targets[targetIdx];
         const lease = getCurrentSlotLease();
         if (lease?.shouldPreempt()) {
           await lease.yieldIfPreempted();
@@ -526,12 +562,21 @@ Provide the complete file content enclosed in a \`\`\` typescript (or appropriat
         fs.mkdirSync(path.dirname(fullPath), { recursive: true });
         fs.writeFileSync(fullPath, newContent, "utf8");
 
-        diffs.push(
-          createUnifiedDiff(targetRelPath.replace(/\\/g, "/"), previousContent, newContent)
+        const fileDiff = createUnifiedDiff(
+          targetRelPath.replace(/\\/g, "/"),
+          previousContent,
+          newContent
         );
+        diffs.push(fileDiff);
         modifiedFiles.push(targetRelPath);
         priorFileContexts.push({ file: targetRelPath, content: newContent });
         lastContent = newContent;
+        await options?.onFileWritten?.({
+          file: targetRelPath,
+          diff: fileDiff,
+          index: targetIdx,
+          total: targets.length,
+        });
       }
 
       const gitSha = options?.gitSha || getResolvedGitSha(repoRoot);
@@ -723,14 +768,24 @@ Please fix the syntax error and output the complete, valid file content for "${t
       throw new Error(`AST validation rejected write to ${targetRelPath}: ${finalAstCheck.error}`);
     }
 
-    const gitSha = options?.gitSha || getResolvedGitSha(repoRoot);
-
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     fs.writeFileSync(fullPath, newContent, "utf8");
 
+    const singleFileDiff = createUnifiedDiff(
+      targetRelPath.replace(/\\/g, "/"),
+      previousContent,
+      newContent
+    );
+    await options?.onFileWritten?.({
+      file: targetRelPath,
+      diff: singleFileDiff,
+      index: 0,
+      total: 1,
+    });
+
     return {
-      diff: createUnifiedDiff(targetRelPath.replace(/\\/g, "/"), previousContent, newContent),
-      gitSha,
+      diff: singleFileDiff,
+      gitSha: options?.gitSha || getResolvedGitSha(repoRoot),
       iterations: iteration,
       synthetic,
       model: synthetic ? undefined : modelToUse,
