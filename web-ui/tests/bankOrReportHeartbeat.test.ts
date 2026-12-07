@@ -206,7 +206,9 @@ describe("Fix 1 — Bank-or-report heartbeat in the builder loop", () => {
             };
           }
           return {
-            text: "```typescript\nexport const step = 2;\n```\n",
+            text: JSON.stringify({
+              patches: [{ search: "export const step = 1;", replace: "export const step = 2;" }],
+            }),
             model: req.model,
           };
         }
