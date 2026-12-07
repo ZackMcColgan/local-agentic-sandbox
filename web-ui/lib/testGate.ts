@@ -119,6 +119,45 @@ interface MappingRule {
 }
 
 const MAPPING_RULES: MappingRule[] = [
+  // Loop fix: write-time gate, structured diagnostic verdicts, repair routing, circuit breaker
+  {
+    match: (p) =>
+      p.includes("lib/subagents/fileMutationGateway") ||
+      p.includes("lib/subagents/patchCore") ||
+      p.includes("lib/subagents/codeValidation") ||
+      p.includes("lib/subagents/workerPool") ||
+      p.includes("lib/hostMode") ||
+      p.includes("lib/chat/roundLoop") ||
+      p.includes("writeTimeGateRegression.test.ts"),
+    tests: ["tests/writeTimeGateRegression.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/diagnosticVerdict") ||
+      p.includes("lib/subagents/workerPool") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("diagnosticVerdictContract.test.ts"),
+    tests: ["tests/diagnosticVerdictContract.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/circuitBreaker") ||
+      p.includes("lib/subagents/supervisor") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("lib/threads/inAppSupervisor") ||
+      p.includes("lib/threads/threadStore") ||
+      p.includes("circuitBreakerRegression.test.ts"),
+    tests: ["tests/circuitBreakerRegression.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/diagnosticVerdict") ||
+      p.includes("lib/subagents/fileMutationGateway") ||
+      p.includes("lib/subagents/workerPool") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("repairRoutingRegression.test.ts"),
+    tests: ["tests/repairRoutingRegression.test.ts"],
+  },
   // UI truth-in-display: provider usage, live task token economics, contextMeter contract, bank diff stats
   {
     match: (p) =>
