@@ -2,7 +2,12 @@
 
 import React from "react";
 import { X, Sparkles } from "lucide-react";
-import { formatContextK } from "../lib/tokenEconomics";
+import {
+  buildContextMeterState,
+  formatContextK,
+  type ContextMeterState,
+  type JobTokenRollup,
+} from "../lib/tokenEconomics";
 import { fitSegmentsToTotal, type ContextSegments } from "../lib/contextSegments";
 
 // Board #138 (owner directive, Nov 25 2026): the context sheet. ONE component
@@ -32,8 +37,12 @@ interface ContextSheetProps {
   onClose: () => void;
   usedTokens: number;
   budgetTokens: number;
-  /** Auto-compact trigger marker (85K). */
-  triggerTokens: number;
+  /** Auto-compact trigger marker (null on task threads). */
+  triggerTokens: number | null;
+  /** Optional server-owned context meter contract. */
+  contextMeter?: ContextMeterState | null;
+  /** Cumulative run token economics (rounds, prompt tokens, output tokens). */
+  tokenEconomics?: JobTokenRollup | null;
   segments: ContextSegments;
   /** The last round's actual prompt tokens from the thread record. */
   lastRoundPromptTokens: number;
@@ -76,6 +85,8 @@ export function ContextSheet(props: ContextSheetProps) {
     usedTokens,
     budgetTokens,
     triggerTokens,
+    contextMeter,
+    tokenEconomics,
     segments,
     lastRoundPromptTokens,
     compactionCount,
@@ -87,20 +98,40 @@ export function ContextSheet(props: ContextSheetProps) {
     compactResult,
   } = props;
 
+  const effectiveMeter: ContextMeterState =
+    contextMeter ??
+    buildContextMeterState({
+      kind: triggerTokens === null ? "task" : "chat",
+      latestRoundPromptTokens: usedTokens,
+      windowTokens: budgetTokens,
+      triggerTokens,
+    });
+
+  const effectiveUsedTokens = effectiveMeter.usedTokens;
+  const effectiveWindowTokens = effectiveMeter.windowTokens;
+  const effectiveTriggerTokens = effectiveMeter.triggerTokens;
+  const effectiveTickPercent = effectiveMeter.tickPercent;
+
   // UI-109 + owner ruling (Nov 25 2026): the breakdown must sum to the
   // displayed total in both directions — residual to System when the raw
   // segments under-count (fresh chats), proportional scale-down when they
   // over-count (fitted/elided long threads).
-  const fittedSegments = fitSegmentsToTotal(segments, usedTokens);
+  const fittedSegments = fitSegmentsToTotal(segments, effectiveUsedTokens);
 
-  const percent = budgetTokens > 0 ? Math.round((usedTokens / budgetTokens) * 100) : 0;
-  const freeTokens = Math.max(0, budgetTokens - usedTokens);
+  const percent = effectiveMeter.fillPercent;
+  const freeTokens = Math.max(0, effectiveWindowTokens - effectiveUsedTokens);
   const compactDisabled = isStreaming || isCompacting;
   const compactReason = isStreaming
     ? "A turn is streaming — wait for it to finish."
     : isCompacting
       ? "Compaction in flight."
       : "";
+  const hasRunTotals = Boolean(
+    tokenEconomics &&
+    (tokenEconomics.rounds > 0 ||
+      tokenEconomics.promptTokens > 0 ||
+      tokenEconomics.outputTokens > 0)
+  );
 
   return (
     <div
@@ -131,34 +162,44 @@ export function ContextSheet(props: ContextSheetProps) {
         {/* Row 2: big used / budget readout */}
         <div className="flex items-baseline justify-between">
           <span className="font-mono text-2xl font-semibold text-slate-900 dark:text-zinc-100">
-            {formatContextK(usedTokens)}
+            {effectiveMeter.usedLabel}
           </span>
           <span className="font-mono text-sm text-slate-600 dark:text-zinc-300">
-            {`/ ${Math.round(budgetTokens / 1000)}K · ${percent}% · ${formatContextK(freeTokens)} free`}
+            {`/ ${effectiveMeter.windowLabel} · ${percent}% · ${formatContextK(freeTokens)} free`}
           </span>
         </div>
 
-        {/* Row 3: bar with the rose 85K trigger tick */}
+        {/* Row 3: bar with server-derived trigger tick (omitted when tickPercent is null) */}
         <div
           data-testid="context-sheet-bar"
           className="relative h-[8px] w-full rounded-[4px] bg-slate-200 dark:bg-zinc-800"
         >
           <div
+            data-testid="context-sheet-fill"
             className="h-full rounded-[4px] bg-[#10b981]"
             style={{
               width: `${Math.min(100, percent)}%`,
-              minWidth: usedTokens > 0 ? "4px" : "0px",
+              minWidth: effectiveUsedTokens > 0 ? "4px" : "0px",
             }}
           />
-          <span
-            data-testid="context-sheet-tick"
-            aria-hidden="true"
-            title={`${Math.round(triggerTokens / 1000)}K compaction trigger`}
-            className="absolute left-[85%] -top-[3px] w-[2px] h-[14px] bg-[#f87171]"
-          />
-          <span className="absolute left-[85%] top-[10px] font-mono text-[10px] text-[#f87171]">
-            {Math.round(triggerTokens / 1000)}K
-          </span>
+          {effectiveTickPercent !== null && effectiveTriggerTokens !== null && (
+            <>
+              <span
+                data-testid="context-sheet-tick"
+                aria-hidden="true"
+                title={`${Math.round(effectiveTriggerTokens / 1000)}K compaction trigger`}
+                style={{ left: `${effectiveTickPercent}%` }}
+                className="absolute -top-[3px] w-[2px] h-[14px] bg-[#f87171]"
+              />
+              <span
+                data-testid="context-sheet-tick-label"
+                style={{ left: `${effectiveTickPercent}%` }}
+                className="absolute top-[10px] font-mono text-[10px] text-[#f87171]"
+              >
+                {Math.round(effectiveTriggerTokens / 1000)}K
+              </span>
+            </>
+          )}
         </div>
 
         {/* Rows 4-6: segment bars, one idea per row */}
@@ -166,15 +207,46 @@ export function ContextSheet(props: ContextSheetProps) {
           <SegmentRow
             label="Tool results"
             tokens={fittedSegments.toolResults}
-            budget={budgetTokens}
+            budget={effectiveWindowTokens}
           />
           <SegmentRow
             label="Conversation"
             tokens={fittedSegments.conversation}
-            budget={budgetTokens}
+            budget={effectiveWindowTokens}
           />
-          <SegmentRow label="System" tokens={fittedSegments.system} budget={budgetTokens} />
+          <SegmentRow
+            label="System"
+            tokens={fittedSegments.system}
+            budget={effectiveWindowTokens}
+          />
         </div>
+
+        {/* Cumulative run totals (rounds, prompt tokens, output tokens) */}
+        {hasRunTotals && tokenEconomics && (
+          <div
+            data-testid="context-sheet-run-totals"
+            className="flex flex-wrap items-center gap-2 pt-1"
+          >
+            <span className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300">
+              Rounds{" "}
+              <span className="font-mono text-slate-900 dark:text-zinc-100">
+                {tokenEconomics.rounds}
+              </span>
+            </span>
+            <span className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300">
+              Prompt{" "}
+              <span className="font-mono text-slate-900 dark:text-zinc-100">
+                {formatContextK(tokenEconomics.promptTokens)}
+              </span>
+            </span>
+            <span className="px-3 py-1.5 rounded-full border border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300">
+              Output{" "}
+              <span className="font-mono text-slate-900 dark:text-zinc-100">
+                {formatContextK(tokenEconomics.outputTokens)}
+              </span>
+            </span>
+          </div>
+        )}
 
         {/* Row 7: chips — last round, compactions */}
         <div className="flex items-center gap-2">
