@@ -376,6 +376,7 @@ export function createHostServer(options: HostServerOptions = {}) {
           args?: Record<string, unknown>;
           capability?: GitCapability;
           mergeGrant?: MergeGrant;
+          ownerKey?: string;
         };
         try {
           const rawText = Buffer.concat(chunks).toString("utf8");
@@ -446,7 +447,11 @@ export function createHostServer(options: HostServerOptions = {}) {
         }
 
         const timeoutMs = resolveAsyncTimeoutSeconds(toolArgs) * 1000;
-        const rec = jobStore.create(tool, toolArgs, timeoutMs);
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
+        const rec = jobStore.create(tool, toolArgs, timeoutMs, ownerKey);
 
         // Fire-and-forget: the daemon owns execution independent of this request.
         // The job must never write to this HTTP response (it is already ended).
@@ -463,6 +468,73 @@ export function createHostServer(options: HostServerOptions = {}) {
         res.end(JSON.stringify({ jobId: rec.id, status: rec.status }));
       });
 
+      return;
+    }
+
+    // 6a. POST /jobs/cancel-owner: stop reaping — cancel every in-flight job
+    // owned by one thread/turn key and kill their process trees. Synchronous.
+    if (req.method === "POST" && url.pathname === "/jobs/cancel-owner") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        let ownerKey = "";
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          ownerKey = String(parsed?.ownerKey ?? "");
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON body" }));
+          return;
+        }
+        if (!ownerKey.trim()) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "ownerKey is required" }));
+          return;
+        }
+        const cancelled = jobStore.cancelOwnerJobs(ownerKey.trim());
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ownerKey, cancelled, count: cancelled.length }));
+      });
+      return;
+    }
+
+    // 6b. POST /jobs/:id/cancel: kill the job's ENTIRE process tree, not just
+    // the shell wrapper. Stamp the record cancelled.
+    if (req.method === "POST" && /^\/jobs\/[A-Za-z0-9-]+\/cancel$/.test(url.pathname)) {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const jobId = url.pathname.split("/")[2];
+      const rec = jobStore.get(jobId);
+      if (!rec) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: `Job not found: ${jobId}` }));
+        return;
+      }
+      const cancelledNow = jobStore.cancelJob(jobId);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jobId,
+          cancelled: cancelledNow,
+          status: jobStore.get(jobId)?.status,
+        })
+      );
       return;
     }
 
@@ -491,6 +563,7 @@ export function createHostServer(options: HostServerOptions = {}) {
           jobId: rec.id,
           tool: rec.tool,
           status: rec.status,
+          ownerKey: rec.ownerKey,
           createdAt: rec.createdAt,
           startedAt: rec.startedAt,
           finishedAt: rec.finishedAt,

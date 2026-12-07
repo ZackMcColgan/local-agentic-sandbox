@@ -4,13 +4,15 @@ import crypto from "crypto";
 import { checkCommandDialect } from "./dialectGuard";
 import { killPowerShellProcessTree, spawnWrappedPowerShell } from "./powershellRunner";
 
-export type JobStatus = "pending" | "running" | "done" | "failed" | "interrupted";
+export type JobStatus = "pending" | "running" | "done" | "failed" | "interrupted" | "cancelled";
 
 export interface JobRecord {
   id: string;
   tool: string;
   args: Record<string, unknown>;
   status: JobStatus;
+  /** Owning thread/turn key. Stop of the owning thread cancels all its jobs. */
+  ownerKey?: string;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -104,7 +106,52 @@ export class JobStore {
     if (changed) this.persist();
   }
 
-  create(tool: string, args: Record<string, unknown>, timeoutMs: number): JobRecord {
+  /**
+   * Cancel one job: kill its entire process tree (not just the shell
+   * wrapper) and stamp it cancelled. Returns true when the job existed
+   * and was in flight.
+   */
+  cancelJob(id: string): boolean {
+    const rec = this.records.get(id);
+    if (!rec) return false;
+    if (rec.status !== "pending" && rec.status !== "running") return false;
+    const kill = this.killFns.get(id);
+    if (kill) {
+      try {
+        kill();
+      } catch {}
+    }
+    return true;
+  }
+
+  /**
+   * Stop-reaping: cancel every in-flight job owned by a thread/turn key and
+   * kill their process trees. Synchronous so the host executor is immediately
+   * free when this call returns. Jobs whose process tree has not spawned yet
+   * (or that the executor will never report on) are stamped here. Returns the
+   * cancelled job ids.
+   */
+  cancelOwnerJobs(ownerKey: string): string[] {
+    const active = this.activeForOwner(ownerKey);
+    const cancelled: string[] = [];
+    for (const rec of active) {
+      if (this.cancelJob(rec.id) && !this.killFns.has(rec.id)) {
+        rec.status = "cancelled";
+        rec.finishedAt = Date.now();
+        rec.error = "Job cancelled (thread stopped).";
+        this.persist();
+      }
+      cancelled.push(rec.id);
+    }
+    return cancelled;
+  }
+
+  create(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+    ownerKey?: string
+  ): JobRecord {
     const rec: JobRecord = {
       id: crypto.randomUUID(),
       tool,
@@ -112,10 +159,18 @@ export class JobStore {
       status: "pending",
       createdAt: Date.now(),
       timeoutMs,
+      ...(ownerKey ? { ownerKey } : {}),
     };
     this.records.set(rec.id, rec);
     this.persist();
     return rec;
+  }
+
+  /** Job ids owned by a thread/turn key that are still in flight. */
+  activeForOwner(ownerKey: string): JobRecord[] {
+    return Array.from(this.records.values()).filter(
+      (r) => r.ownerKey === ownerKey && (r.status === "pending" || r.status === "running")
+    );
   }
 
   get(id: string): JobRecord | undefined {
@@ -177,11 +232,16 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
 
     let timedOut = false;
     let killed = false;
+    let cancelled = false;
     const killTree = () => {
       killed = true;
       killPowerShellProcessTree(proc);
     };
-    store.registerKill(rec.id, killTree);
+    const cancelTree = () => {
+      cancelled = true;
+      killTree();
+    };
+    store.registerKill(rec.id, cancelTree);
 
     proc.stdout?.on("data", (d) => store.appendSpool(rec.id, "stdout", d.toString()));
     proc.stderr?.on("data", (d) => store.appendSpool(rec.id, "stderr", d.toString()));
@@ -195,7 +255,22 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
       clearTimeout(timer);
       store.unregisterKill(rec.id);
       const exitCode = code ?? (code === null ? -1 : 0);
-      if (timedOut) {
+      // If the daemon already stamped a terminal status while this process
+      // was being torn down (shutdown interrupted / orphan recovery), keep
+      // that verdict instead of overwriting it from the close callback.
+      const current = store.get(rec.id)?.status;
+      if (current && current !== "pending" && current !== "running") {
+        resolve();
+        return;
+      }
+      if (cancelled) {
+        store.update(rec.id, {
+          status: "cancelled",
+          finishedAt: Date.now(),
+          exitCode,
+          error: "Job cancelled (thread stopped).",
+        });
+      } else if (timedOut) {
         store.update(rec.id, {
           status: "failed",
           finishedAt: Date.now(),
