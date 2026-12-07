@@ -36,8 +36,9 @@ describe("Provider usage extraction on generate()", () => {
       { fetchImpl }
     );
 
+    assert.ok(capturedBody, "request body must be captured");
     assert.deepEqual(
-      capturedBody?.stream_options,
+      (capturedBody as Record<string, unknown>).stream_options,
       { include_usage: true },
       "LlamaCppProvider.generate must request stream_options.include_usage: true"
     );
@@ -65,7 +66,10 @@ describe("Provider usage extraction on generate()", () => {
       { fetchImpl }
     );
 
-    assert.deepEqual(capturedBody?.stream_options, { include_usage: true });
+    assert.ok(capturedBody, "request body must be captured");
+    assert.deepEqual((capturedBody as Record<string, unknown>).stream_options, {
+      include_usage: true,
+    });
     assert.equal(res.text, "hello world");
     assert.equal(res.promptTokens, 2048);
     assert.equal(res.outputTokens, 77);
@@ -153,7 +157,10 @@ describe("Provider usage extraction on generate()", () => {
       });
 
       const res = await generate({ model: "llama-model", prompt: "go" });
-      assert.deepEqual(capturedBody?.stream_options, { include_usage: true });
+      assert.ok(capturedBody, "request body must be captured");
+      assert.deepEqual((capturedBody as Record<string, unknown>).stream_options, {
+        include_usage: true,
+      });
       assert.equal(res.text, "result");
       assert.equal(res.promptTokens, 3210);
       assert.equal(res.outputTokens, 45);
