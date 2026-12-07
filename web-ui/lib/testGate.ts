@@ -406,6 +406,28 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("ThinkingPanel.tsx"),
     tests: ["tests/e2e/inTurnExperience.spec.ts"],
   },
+  // Unified task thread ActivityTimeline & server-driven stall state (2026-12-06)
+  {
+    match: (p) =>
+      p.includes("lib/stallState.ts") ||
+      p.includes("lib/taskTimelineProjection.ts") ||
+      p.includes("components/TaskTimelineControls.tsx") ||
+      p.includes("components/ActivityTimeline.tsx") ||
+      p.includes("components/NowLineBar.tsx") ||
+      p.includes("components/chat/messageRender.tsx") ||
+      p.includes("components/ChatStream.tsx") ||
+      p.includes("lib/turnSpeed.ts") ||
+      p.includes("taskTimelineUnified.test.ts"),
+    tests: ["tests/taskTimelineUnified.test.ts", "tests/turnSpeed.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("taskThreadTimeline.spec.ts") ||
+      p.includes("components/TaskTimelineControls.tsx") ||
+      p.includes("lib/taskTimelineProjection.ts") ||
+      p.includes("lib/stallState.ts"),
+    tests: ["tests/e2e/taskThreadTimeline.spec.ts"],
+  },
   {
     match: (p) =>
       p.includes("invariantNetB4.spec.ts") ||

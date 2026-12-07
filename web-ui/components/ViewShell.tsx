@@ -15,7 +15,10 @@ import {
   Thread,
   type ActiveTurnInfo,
   type ThreadCompactionBoundary,
+  type ThreadLiveness,
 } from "@/lib/threads/threadStore";
+import type { BuilderActivityHeartbeat } from "@/lib/subagents/builderActivity";
+import type { StallState } from "@/lib/stallState";
 import { SimulationScenarioKey } from "@/lib/simulator";
 import {
   ArrowLeft,
@@ -81,6 +84,9 @@ export interface ViewShellProps {
   currentThread: Thread | null;
   activeTurn?: ActiveTurnInfo | null;
   threadUpdatedAt?: string | null;
+  builderActivity?: BuilderActivityHeartbeat | null;
+  threadLiveness?: ThreadLiveness | null;
+  stallState?: StallState | null;
   threadCompaction?: ThreadCompactionBoundary | null;
   onLocalSseOpenChange?: (open: boolean) => void;
   messages: ChatMessage[];
@@ -180,6 +186,9 @@ export function ViewShell({
   currentThread,
   activeTurn,
   threadUpdatedAt,
+  builderActivity,
+  threadLiveness,
+  stallState,
   threadCompaction,
   onLocalSseOpenChange,
   messages,
@@ -460,6 +469,9 @@ export function ViewShell({
                   threadTitle={currentThread?.title || "New session"}
                   activeTurn={activeTurn}
                   threadUpdatedAt={threadUpdatedAt ?? currentThread?.updatedAt ?? null}
+                  builderActivity={builderActivity ?? currentThread?.builderActivity ?? null}
+                  threadLiveness={threadLiveness ?? currentThread?.liveness ?? null}
+                  stallState={stallState ?? null}
                   supervisorState={
                     currentThread
                       ? {

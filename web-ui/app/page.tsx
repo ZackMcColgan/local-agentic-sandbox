@@ -9,7 +9,10 @@ import {
   Thread,
   type ActiveTurnInfo,
   type ThreadCompactionBoundary,
+  type ThreadLiveness,
 } from "@/lib/threads/threadStore";
+import type { BuilderActivityHeartbeat } from "@/lib/subagents/builderActivity";
+import { normalizeStallState, type StallState } from "@/lib/stallState";
 import { pickMostRecentlyActiveThread } from "@/lib/liveActivity";
 import { isLiveStreamingMessage, STREAM_POLL_INTERVAL_MS } from "@/lib/streamSnapshot";
 import { isSseStreamDelivering, shouldPollLiveThread } from "@/lib/streamPollGate";
@@ -190,6 +193,10 @@ export default function Home() {
   ]);
   const [observedActiveTurn, setObservedActiveTurn] = useState<ActiveTurnInfo | null>(null);
   const [observedThreadUpdatedAt, setObservedThreadUpdatedAt] = useState<string | null>(null);
+  const [observedBuilderActivity, setObservedBuilderActivity] =
+    useState<BuilderActivityHeartbeat | null>(null);
+  const [observedThreadLiveness, setObservedThreadLiveness] = useState<ThreadLiveness | null>(null);
+  const [observedStallState, setObservedStallState] = useState<StallState | null>(null);
   const [observedThreadCompaction, setObservedThreadCompaction] =
     useState<ThreadCompactionBoundary | null>(null);
   const [isLocalSseOpen, setIsLocalSseOpen] = useState<boolean>(false);
@@ -542,6 +549,9 @@ export default function Home() {
   useEffect(() => {
     if (!selectedThreadId) {
       setObservedThreadCompaction(null);
+      setObservedBuilderActivity(null);
+      setObservedThreadLiveness(null);
+      setObservedStallState(null);
       pollEtagRef.current = null;
       return;
     }
@@ -549,11 +559,17 @@ export default function Home() {
     if (skipThreadLoadRef.current === selectedThreadId) {
       skipThreadLoadRef.current = null;
       setObservedThreadCompaction(null);
+      setObservedBuilderActivity(null);
+      setObservedThreadLiveness(null);
+      setObservedStallState(null);
       pollEtagRef.current = null;
       return;
     }
 
     setObservedThreadCompaction(null);
+    setObservedBuilderActivity(null);
+    setObservedThreadLiveness(null);
+    setObservedStallState(null);
     pollEtagRef.current = null;
 
     const loadSelectedThread = async () => {
@@ -569,6 +585,23 @@ export default function Home() {
           }
           const data = await res.json();
           setObservedActiveTurn(data.activeTurn || null);
+          const nextHb: BuilderActivityHeartbeat | null =
+            data.builderActivity ||
+            data.task?.builderActivity ||
+            data.thread?.builderActivity ||
+            null;
+          setObservedBuilderActivity(nextHb);
+          setObservedThreadLiveness(data.thread?.liveness ?? null);
+          setObservedStallState(
+            normalizeStallState(
+              data.stall_state ??
+                data.stallState ??
+                data.thread?.stall_state ??
+                data.thread?.stallState ??
+                data.task?.stall_state ??
+                data.task?.stallState
+            )
+          );
           if (data.thread) {
             setObservedThreadUpdatedAt(data.thread.updatedAt || null);
             setObservedThreadCompaction(data.thread.compaction || null);
@@ -600,8 +633,15 @@ export default function Home() {
   // Resilient: re-arms in `finally` with bounded backoff on transient errors,
   // and pauses while hidden or outside the Sessions view.
   const latestAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant");
+  const isActiveTaskLive = Boolean(
+    activeTask &&
+    !activeTask.taskId.startsWith("sim-") &&
+    (activeTask.status === "active" || activeTask.status === "planning")
+  );
   const isThreadLiveStreaming =
-    isLiveStreamingMessage(latestAssistantMessage) || Boolean(observedActiveTurn);
+    isLiveStreamingMessage(latestAssistantMessage) ||
+    Boolean(observedActiveTurn) ||
+    isActiveTaskLive;
 
   // PERF-P4 (#128): track when the last streamed chunk landed. SSE chunks arrive
   // through the shared `messages` state (ChatStream's setMessages), so the
@@ -677,6 +717,31 @@ export default function Home() {
         if (!active) return;
         const nextActiveTurn: ActiveTurnInfo | null = data?.activeTurn || null;
         setObservedActiveTurn(nextActiveTurn);
+        const nextHb: BuilderActivityHeartbeat | null =
+          data?.builderActivity ||
+          data?.task?.builderActivity ||
+          data?.thread?.builderActivity ||
+          null;
+        setObservedBuilderActivity(nextHb);
+        if (data?.thread?.liveness !== undefined) {
+          setObservedThreadLiveness(data.thread.liveness ?? null);
+        }
+        setObservedStallState(
+          normalizeStallState(
+            data?.stall_state ??
+              data?.stallState ??
+              data?.thread?.stall_state ??
+              data?.thread?.stallState ??
+              data?.task?.stall_state ??
+              data?.task?.stallState
+          )
+        );
+        if (data?.task) {
+          setActiveTask(data.task);
+        }
+        const nextTaskLive = Boolean(
+          data?.task && (data.task.status === "active" || data.task.status === "planning")
+        );
         if (data?.thread) {
           if (typeof data.thread.updatedAt === "string") {
             setObservedThreadUpdatedAt(data.thread.updatedAt);
@@ -692,6 +757,10 @@ export default function Home() {
                     updatedAt: data.thread.updatedAt || t.updatedAt,
                     status: data.thread.status || t.status,
                     liveness: data.thread.liveness ?? t.liveness,
+                    builderActivity: nextHb ?? t.builderActivity,
+                    stalledReason: data.thread.stalledReason,
+                    needsAttention: data.thread.needsAttention,
+                    autoResumeCount: data.thread.autoResumeCount,
                     hasStreamingMessage: Array.isArray(data.thread.messages)
                       ? data.thread.messages.some(
                           (m: ChatMessage) => m.role === "assistant" && m.status === "streaming"
@@ -707,9 +776,10 @@ export default function Home() {
           const lastAssistant = [...data.thread.messages]
             .reverse()
             .find((m: ChatMessage) => m.role === "assistant");
-          shouldContinue = isLiveStreamingMessage(lastAssistant) || Boolean(nextActiveTurn);
+          shouldContinue =
+            isLiveStreamingMessage(lastAssistant) || Boolean(nextActiveTurn) || nextTaskLive;
         } else {
-          shouldContinue = Boolean(nextActiveTurn);
+          shouldContinue = Boolean(nextActiveTurn) || nextTaskLive;
         }
         if (!shouldContinue) {
           const hasTraces =
@@ -779,7 +849,18 @@ export default function Home() {
           const data = await res.json();
           if (data.task) {
             setActiveTask(data.task);
-            if (data.task.status !== "active") {
+            const polledHb: BuilderActivityHeartbeat | null =
+              data.builderActivity || data.task.builderActivity || null;
+            if (polledHb) {
+              setObservedBuilderActivity(polledHb);
+            }
+            const polledStall = normalizeStallState(
+              data.stall_state ?? data.stallState ?? data.task.stall_state ?? data.task.stallState
+            );
+            if (polledStall) {
+              setObservedStallState(polledStall);
+            }
+            if (data.task.status !== "active" && data.task.status !== "planning") {
               fetchThreadsRef.current(false);
               const currentThreadId = selectedThreadIdRef.current;
               if (currentThreadId) {
@@ -1177,6 +1258,14 @@ export default function Home() {
       currentThread={currentThread}
       activeTurn={observedActiveTurn}
       threadUpdatedAt={observedThreadUpdatedAt || currentThread?.updatedAt || null}
+      builderActivity={
+        observedBuilderActivity ||
+        activeTask?.builderActivity ||
+        currentThread?.builderActivity ||
+        null
+      }
+      threadLiveness={observedThreadLiveness ?? currentThread?.liveness ?? null}
+      stallState={observedStallState}
       threadCompaction={currentThread?.compaction ?? observedThreadCompaction}
       onLocalSseOpenChange={setIsLocalSseOpen}
       messages={messages}

@@ -216,7 +216,7 @@ describe("Sprint 14 — UI State, Message Dedup, & LiveRunBlock Single-Host Suit
     );
   });
 
-  it("3. For a linked task message, ChatStream suppresses redundant outer deliverable/content rendering when LiveRunBlock is active", async () => {
+  it("3. For a linked task message, ChatStream renders exactly one inline ThinkingPreviewBlock inside ActivityTimeline with no duplicate outer panel", async () => {
     const mockTask: TaskManifest = {
       taskId: "task-host-suppress-456",
       goal: "Generate SVG diagram",
@@ -268,14 +268,20 @@ describe("Sprint 14 — UI State, Message Dedup, & LiveRunBlock Single-Host Suit
       );
     });
 
-    // The task host message should render LiveRunBlock, but suppress the redundant outer ThinkingPanel
-    // and suppress the redundant outer raw code block / outer SVG viewer
-    const outerThinkingPanels = container.querySelectorAll('[data-testid="thinking-panel"]');
-    // Inside LiveRunBlock there may be an internal thinking panel if cleanedThinking exists, but outer thinking panel must be suppressed
+    // Under the unified ActivityTimeline baseline, thinking attaches inline inside ActivityTimeline (at most once, never duplicated outside)
+    const timeline = container.querySelector('[data-testid="activity-timeline"]');
+    assert.ok(timeline, "Task host message must render inside ActivityTimeline");
+    const thinkingPanels = container.querySelectorAll('[data-testid="thinking-panel"]');
+    const inlineThinkingPanels = timeline!.querySelectorAll('[data-testid="thinking-panel"]');
     assert.equal(
-      outerThinkingPanels.length,
-      0,
-      "Outer ThinkingPanel must be suppressed on the task host message when LiveRunBlock is active"
+      thinkingPanels.length,
+      1,
+      "Task host message must render exactly one inline thinking preview block"
+    );
+    assert.equal(
+      inlineThinkingPanels.length,
+      1,
+      "Thinking preview block must live inside ActivityTimeline, not duplicated outside"
     );
   });
 

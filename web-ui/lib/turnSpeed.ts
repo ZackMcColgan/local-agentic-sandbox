@@ -4,7 +4,10 @@
 
 import { formatElapsedDuration } from "./chatUtils";
 import { traceToTimelineRow, type TimelineTraceInput } from "./activityTimeline";
-import { freshnessFor } from "./liveActivity";
+import { resolveServerStallPresentation, type StallState } from "./stallState";
+import type { BuilderActivityHeartbeat } from "./subagents/builderActivity";
+import type { ThreadLiveness } from "./threads/types";
+import type { TaskStatus } from "./subagents/types";
 
 /**
  * Sums positive finite per-round generation durations (ms).
@@ -70,11 +73,16 @@ export interface NowLineInput {
   isStreaming: boolean;
   streamStatus?: string | null;
   status?: "completed" | "incomplete" | "error" | "streaming" | null;
+  taskStatus?: TaskStatus | null;
   isStopped?: boolean;
   hasOutcome?: boolean;
   traces?: TimelineTraceInput[];
   startedAtMs?: number | null;
+  /** Deprecated: kept optional for backward compatibility; stall state is strictly server-driven. */
   lastActivityAtMs?: number | null;
+  stallState?: StallState | null;
+  liveness?: ThreadLiveness | null;
+  builderActivity?: BuilderActivityHeartbeat | null;
   nowMs: number;
   totalDurationMs?: number;
   outputTokens?: number;
@@ -93,6 +101,7 @@ export interface NowLineState {
   tokensLabel: string | null;
   tokPerSecLabel: string | null;
   stallLabel: string | null;
+  warningLabel: string | null;
 }
 
 function deriveObservedStartMs(traces?: TimelineTraceInput[]): number | null {
@@ -123,17 +132,34 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
       tokensLabel: null,
       tokPerSecLabel: null,
       stallLabel: null,
+      warningLabel: null,
     };
   }
+
+  const serverStall = resolveServerStallPresentation({
+    isRunning: input.isStreaming,
+    stallState: input.stallState,
+    liveness: input.liveness,
+    builderActivity: input.builderActivity,
+  });
 
   let outcomeTone: NowLineOutcomeTone = "complete";
   let actionLabel = "Complete";
   if (input.isStreaming) {
     outcomeTone = "active";
-    actionLabel = "Thinking…";
+    actionLabel = input.taskStatus === "planning" ? "Planning…" : "Thinking…";
     const traces = input.traces || [];
     const lastTrace = traces.length > 0 ? traces[traces.length - 1] : null;
-    if (lastTrace) {
+    if (lastTrace && lastTrace.status === "running") {
+      const row = traceToTimelineRow(
+        { ...lastTrace, status: "running" },
+        traces.length - 1,
+        input.nowMs
+      );
+      actionLabel = row.label.endsWith("…") ? row.label : `${row.label}…`;
+    } else if (serverStall.activityLabel) {
+      actionLabel = serverStall.activityLabel;
+    } else if (lastTrace) {
       const row = traceToTimelineRow(
         { ...lastTrace, status: lastTrace.status ?? "running" },
         traces.length - 1,
@@ -144,6 +170,21 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
       const cleaned = input.streamStatus.trim();
       actionLabel = cleaned.endsWith("…") ? cleaned : `${cleaned}…`;
     }
+  } else if (input.taskStatus === "failed" || input.taskStatus === "crashed") {
+    outcomeTone = "error";
+    actionLabel = input.taskStatus === "crashed" ? "Crashed" : "Failed";
+  } else if (input.taskStatus === "paused") {
+    outcomeTone = "stopped";
+    actionLabel = "Paused";
+  } else if (input.taskStatus === "parked") {
+    outcomeTone = "stopped";
+    actionLabel = "Parked";
+  } else if (input.taskStatus === "stopped" || input.taskStatus === "cancelled") {
+    outcomeTone = "stopped";
+    actionLabel = "Stopped";
+  } else if (input.taskStatus === "completed") {
+    outcomeTone = "complete";
+    actionLabel = "Complete";
   } else if (input.isStopped) {
     outcomeTone = "stopped";
     actionLabel = "Stopped";
@@ -190,18 +231,6 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
   const tokPerSecLabel =
     tokPerSec !== null && tokPerSec > 0 ? `${tokPerSec.toFixed(1)} tok/s` : null;
 
-  let stallLabel: string | null = null;
-  if (
-    input.isStreaming &&
-    typeof input.lastActivityAtMs === "number" &&
-    Number.isFinite(input.lastActivityAtMs)
-  ) {
-    const freshness = freshnessFor(input.lastActivityAtMs, input.nowMs);
-    if (freshness.state === "stalled") {
-      stallLabel = `Stalled · no heartbeat ${freshness.secondsAgo}s`;
-    }
-  }
-
   return {
     visible: true,
     isStreaming: input.isStreaming,
@@ -210,6 +239,7 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
     elapsedLabel,
     tokensLabel,
     tokPerSecLabel,
-    stallLabel,
+    stallLabel: serverStall.stallLabel,
+    warningLabel: serverStall.warningLabel,
   };
 }

@@ -20,7 +20,7 @@ import { classifyHostRunnerDisconnect } from "@/lib/liveActivity";
 import { ExecutionTraceItem } from "../ExecutionTrace";
 import { CompletionVerificationBadge } from "../CompletionVerificationBadge";
 import { SvgViewer, SvgFileLink } from "../SvgViewer";
-import { LiveRunBlock } from "../LiveRunBlock";
+import { TaskTimelineControls } from "../TaskTimelineControls";
 import { CodeBlock } from "../ArtifactRenderers";
 import {
   isSvgCode,
@@ -41,6 +41,11 @@ import {
 } from "../../lib/chatUtils";
 import { CanvasDiffCard, CanvasFileOpenButton } from "../ArtifactCanvas";
 import { TaskManifest } from "../../lib/subagents/types";
+import type { BuilderActivityHeartbeat } from "../../lib/subagents/builderActivity";
+import {
+  isTaskThreadPlaceholderContent,
+  projectTaskToTimeline,
+} from "../../lib/taskTimelineProjection";
 import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
@@ -123,6 +128,7 @@ export interface ChatMessageItemProps {
   lastLinkedTaskMsgIndex: number;
   lastAssistantIndex: number;
   activeTask?: TaskManifest | null;
+  builderActivity?: BuilderActivityHeartbeat | null;
   liveTraces?: ExecutionTraceItem[];
   liveTurnTraces: ExecutionTraceItem[];
   isLoading: boolean;
@@ -154,6 +160,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   lastLinkedTaskMsgIndex,
   lastAssistantIndex,
   activeTask,
+  builderActivity,
   liveTraces,
   liveTurnTraces,
   isLoading,
@@ -181,6 +188,57 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const turnTraces = useMemo(
     () => mergeLiveAndSettledTraces(m.traces, isStreamingThis ? liveTurnTraces : undefined),
     [m.traces, isStreamingThis, liveTurnTraces]
+  );
+
+  const taskProjection = useMemo(
+    () =>
+      isTaskHostMessage && activeTask
+        ? projectTaskToTimeline({
+            task: activeTask,
+            builderActivity,
+            liveTraces,
+            messageTraces: turnTraces,
+            messageThought: m.thought,
+            messageThinkingSegments: m.thinkingSegments,
+            messageRoundNarrations: m.roundNarrations,
+            messageDurationMs: m.durationMs,
+            messageOutputTokens: m.outputTokens,
+            messageRoundPromptTokens: m.roundPromptTokens,
+            messageRoundGenerationMs: m.roundGenerationMs,
+          })
+        : null,
+    [
+      isTaskHostMessage,
+      activeTask,
+      builderActivity,
+      liveTraces,
+      turnTraces,
+      m.thought,
+      m.thinkingSegments,
+      m.roundNarrations,
+      m.durationMs,
+      m.outputTokens,
+      m.roundPromptTokens,
+      m.roundGenerationMs,
+    ]
+  );
+
+  const taskStatusBadgeLabel = useMemo(() => {
+    if (!taskProjection) return undefined;
+    const s = taskProjection.statusInfo;
+    if (s.isPlanning) return "Planning";
+    if (s.isRunning) return "Running";
+    if (s.isCompleted) return "Completed";
+    if (s.isParked) return "Parked";
+    if (s.isPaused) return "Paused";
+    if (s.isCrashed) return "Crashed";
+    if (s.isFailed) return "Failed";
+    if (s.isStopped) return "Stopped";
+    return undefined;
+  }, [taskProjection]);
+
+  const hasNonPlaceholderTaskSummary = Boolean(
+    isTaskHostMessage && m.content && !isTaskThreadPlaceholderContent(m.content)
   );
 
   const thinkingDurationMs = m.thinkingDurationMs;
@@ -388,8 +446,43 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             </div>
           )}
 
-          {/* Activity Timeline for ALL non-task-host turns (no detached legacy reasoning view) */}
-          {!isTaskHostMessage &&
+          {/* Activity Timeline for ALL turns — chat and task threads alike (no legacy LiveRunBlock card) */}
+          {isTaskHostMessage && activeTask && taskProjection ? (
+            <div className="w-full space-y-2">
+              {taskProjection.isRunning &&
+                taskProjection.thinkingSegments.length === 0 &&
+                taskProjection.traces.length === 0 && (
+                  <ThinkingPreviewBlock
+                    thought={undefined}
+                    isStreaming={true}
+                    hasContent={hasNonPlaceholderTaskSummary}
+                  />
+                )}
+              <ActivityTimeline
+                traces={taskProjection.traces}
+                thinkingSegments={taskProjection.thinkingSegments}
+                roundNarrations={taskProjection.roundNarrations}
+                roundGenerationMs={m.roundGenerationMs}
+                persistedDiffs={m.diffs}
+                milestones={taskProjection.milestones}
+                milestoneGoal={activeTask.goal}
+                taskStatusLabel={taskStatusBadgeLabel}
+                isStreaming={taskProjection.isRunning}
+                hasContent={hasNonPlaceholderTaskSummary}
+                onOpenCanvasDiff={onOpenCanvasDiff}
+              />
+              <TaskTimelineControls
+                task={activeTask}
+                hasSummaryContent={hasNonPlaceholderTaskSummary}
+                onStopRun={onStopTask}
+                onPauseRun={() => onRunControlAction("pause")}
+                onResumeRun={() => onRunControlAction("resume")}
+                onRestartRun={() => onRunControlAction("restart")}
+                onDeployRun={onDeployRun}
+                isStopping={isStoppingTask}
+              />
+            </div>
+          ) : (
             (() => {
               const showDoneChip = Boolean(
                 !isStreamingThis && completedTurnMsgId === m.id && typeof m.durationMs === "number"
@@ -432,33 +525,19 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   )}
                 </div>
               );
-            })()}
+            })()
+          )}
 
           {/* Inline Completion Verification Badge */}
-          {!isUser && m.completionStamp === "completed-unverified" && (
+          {!isUser && !isTaskHostMessage && m.completionStamp === "completed-unverified" && (
             <div className="mb-2">
               <CompletionVerificationBadge stamp={m.completionStamp} gaps={m.verificationGaps} />
             </div>
           )}
 
-          {/* Inline Live Run Block if this message is the designated task host */}
-          {isTaskHostMessage && activeTask && (
-            <LiveRunBlock
-              task={activeTask}
-              liveTraces={liveTraces}
-              onStopRun={onStopTask}
-              onPauseRun={() => onRunControlAction("pause")}
-              onResumeRun={() => onRunControlAction("resume")}
-              onRestartRun={() => onRunControlAction("restart")}
-              onDeployRun={onDeployRun}
-              isStopping={isStoppingTask}
-            />
-          )}
-
-          {/* Text Markdown Content (Suppress if task host message or disconnected 'Started autonomous...') */}
-          {!isTaskHostMessage &&
-            m.content &&
-            (!m.taskId || !m.content.includes("Started autonomous engineering run.")) &&
+          {/* Text Markdown Content (Suppress launch placeholders on task messages) */}
+          {m.content &&
+            (!m.taskId || !isTaskThreadPlaceholderContent(m.content)) &&
             (() => {
               const hostDisconnect = classifyHostRunnerDisconnect(m.content);
               const rawRenderedContent =
@@ -790,8 +869,11 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
               </div>
             )}
 
-          {/* Stint card on completed turns */}
-          {!isTaskHostMessage &&
+          {/* Stint card on completed/settled turns (chat and task threads alike) */}
+          {isTaskHostMessage && taskProjection && !taskProjection.isRunning ? (
+            <StintCard {...taskProjection.stintInput} />
+          ) : (
+            !isTaskHostMessage &&
             m.id !== "initial-welcome" &&
             m.id !== "welcome" &&
             m.status !== "streaming" &&
@@ -803,7 +885,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                 roundGenerationMs={m.roundGenerationMs}
                 traces={m.traces}
               />
-            )}
+            )
+          )}
 
           {/* Partial output stopped indicator */}
           {m.isStopped && (

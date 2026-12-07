@@ -170,13 +170,13 @@ test.describe("Simulation Mode & State Invariants Suite @chaos", () => {
     await textarea.fill("/simulate build-run 25");
     await textarea.press("Enter");
 
-    // 1. LiveRunBlock appears for the simulated task
-    const liveRun = page
-      .locator(
-        '[data-testid="live-run-block"], div:has-text("Build synthetic microservices telemetry pipeline")'
-      )
-      .first();
+    // 1. Unified ActivityTimeline with integrated milestone checklist appears for the simulated task
+    const liveRun = page.getByTestId("activity-timeline").first();
     await expect(liveRun).toBeVisible();
+    await expect(page.getByTestId("timeline-milestone-checklist").first()).toBeVisible();
+    await expect(
+      page.locator('text="Build synthetic microservices telemetry pipeline"').first()
+    ).toBeVisible();
 
     // 2. Wait for milestones to complete
     await expect(page.locator("text=Completed").first()).toBeVisible({ timeout: 15000 });

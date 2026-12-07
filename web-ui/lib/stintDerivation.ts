@@ -9,9 +9,11 @@ import { computeAverageTokPerSec, sumRoundGenerationMs } from "./turnSpeed";
 export interface StintRecordInput {
   durationMs?: number;
   outputTokens?: number;
+  rounds?: number;
   roundPromptTokens?: number[];
   roundGenerationMs?: number[];
   traces?: TimelineTraceInput[];
+  testSummary?: StintTestsSummary;
   prUrl?: string;
 }
 
@@ -164,7 +166,9 @@ export function deriveStintMetrics(input: StintRecordInput): StintMetrics | null
   const rounds =
     Array.isArray(input.roundPromptTokens) && input.roundPromptTokens.length > 0
       ? input.roundPromptTokens.length
-      : undefined;
+      : typeof input.rounds === "number" && Number.isFinite(input.rounds) && input.rounds > 0
+        ? Math.round(input.rounds)
+        : undefined;
 
   const genMs = sumRoundGenerationMs(input.roundGenerationMs);
 
@@ -201,7 +205,10 @@ export function deriveStintMetrics(input: StintRecordInput): StintMetrics | null
   const files: StintFilesSummary | undefined =
     fileSet.size > 0 ? { count: fileSet.size, addedLines, removedLines } : undefined;
 
-  const tests = extractTestSummary(traces);
+  const tests =
+    input.testSummary && (input.testSummary.passed > 0 || input.testSummary.failed > 0)
+      ? input.testSummary
+      : extractTestSummary(traces);
   const pr = extractPrLink(traces, input.prUrl);
 
   if (

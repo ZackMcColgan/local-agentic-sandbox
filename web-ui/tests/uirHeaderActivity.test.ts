@@ -115,23 +115,44 @@ describe("uir-1 — LiveActivityHeader retired in favor of NowLineBar + Activity
     );
   });
 
-  it("Fix 1: NowLineBar carries the stall signal in place of the retired live-activity panel", () => {
-    const html = renderToString(
+  it("Fix 1: NowLineBar carries server-driven stall signal in place of the retired live-activity panel (zero UI-side stall math)", () => {
+    const stalledHtml = renderToString(
       React.createElement(NowLineBar, {
         hasRunTurn: true,
         isStreaming: true,
         startedAtMs: NOW - 300_000,
-        lastActivityAtMs: NOW - 90_000,
+        liveness: "stalled",
         nowMs: NOW,
         traces: [
           { tool: "workspace_run_command", args: { command: "npm test" }, status: "running" },
         ],
       })
     );
-    assert.ok(html.includes('data-testid="now-line-stalled"'), "now-line carries stalled testid");
     assert.ok(
-      html.includes("Stalled · no heartbeat 90s"),
-      "now-line carries the silent heartbeat duration"
+      stalledHtml.includes('data-testid="now-line-stalled"'),
+      "now-line carries stalled testid when server reports stalled"
+    );
+    assert.ok(
+      stalledHtml.includes("Stalled · no heartbeat"),
+      "now-line carries the server stalled label"
+    );
+
+    const aliveHtml = renderToString(
+      React.createElement(NowLineBar, {
+        hasRunTurn: true,
+        isStreaming: true,
+        startedAtMs: NOW - 300_000,
+        lastActivityAtMs: NOW - 90_000,
+        liveness: "alive",
+        nowMs: NOW,
+        traces: [
+          { tool: "workspace_run_command", args: { command: "npm test" }, status: "running" },
+        ],
+      })
+    );
+    assert.ok(
+      !aliveHtml.includes('data-testid="now-line-stalled"'),
+      "now-line must never fabricate stalled from client timestamps when server reports alive"
     );
   });
 });
