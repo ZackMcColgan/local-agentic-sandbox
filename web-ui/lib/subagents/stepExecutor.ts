@@ -710,12 +710,40 @@ export function createProductionStepExecutor(
           if (fs.existsSync(path.join(activeRepoRoot, ".git"))) {
             const filesToCommit =
               returnedFiles.length > 0 ? returnedFiles : [lastTargetFile];
+            const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
+            let committedOnApproval = false;
             for (const fileToCommit of filesToCommit) {
-              const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
               const bankedSha = bankSingleFile(fileToCommit, commitMsg);
               if (bankedSha) {
                 lastGitSha = bankedSha;
                 bankedThisMilestone.add(fileToCommit);
+                committedOnApproval = true;
+              }
+            }
+            // If all files were already banked as WIP during the milestone, promote HEAD's
+            // commit message cleanly to the conventional milestone completion subject.
+            if (!committedOnApproval && bankedThisMilestone.size > 0 && canMutateGitRepo()) {
+              const gitEnv = {
+                ...process.env,
+                GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(activeRepoRoot)),
+              };
+              try {
+                const headSubject = execFileSync("git", ["log", "-n", "1", "--format=%s"], {
+                  cwd: activeRepoRoot,
+                  env: gitEnv,
+                  encoding: "utf8",
+                  stdio: ["ignore", "pipe", "ignore"],
+                }).trim();
+                if (headSubject.startsWith(`wip(${milestone.id}):`)) {
+                  execFileSync("git", ["commit", "--amend", "-m", commitMsg], {
+                    cwd: activeRepoRoot,
+                    env: gitEnv,
+                    stdio: ["pipe", "pipe", "ignore"],
+                  });
+                  lastGitSha = getResolvedGitSha(activeRepoRoot);
+                }
+              } catch {
+                // Non-fatal: WIP banked commit remains intact on branch
               }
             }
           }
