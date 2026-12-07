@@ -14,7 +14,7 @@ import { configureSqliteHandle, runImmediateTransaction } from "./sqliteConfig";
 const requireModule = createRequire(import.meta.url);
 
 export type RunLedgerStatus =
-  "running" | "paused" | "stopped" | "crashed" | "completed" | "parked" | "failed";
+  "running" | "paused" | "stopped" | "crashed" | "completed" | "parked" | "blocked" | "failed";
 
 export interface LedgerMilestoneItem {
   id: string;
