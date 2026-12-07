@@ -8,6 +8,7 @@ import {
   getActiveTurn,
   clearTurnActive,
   abortActiveTurn,
+  touchActiveTurn,
   resolveThreadsDir,
   type Thread,
   type ThreadMessage,
@@ -18,6 +19,11 @@ import {
   createProductionStepExecutor,
   cancelTask,
 } from "@/lib/subagents/supervisor";
+import {
+  clearBuilderActivity,
+  getBuilderActivity,
+  recordBuilderActivity,
+} from "@/lib/subagents/builderActivity";
 import { WorkerPool } from "@/lib/subagents/workerPool";
 import { TaskManifest } from "@/lib/subagents/types";
 import { unloadAllModels } from "@/lib/subagents/residency";
@@ -68,6 +74,19 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
       ) {
         return;
       }
+      touchActiveTurn(activeThreadId);
+      const activeMilestone = manifest.milestones?.[manifest.currentMilestoneIndex];
+      const cleanedLive = totalThinking.trim().replace(/\r?\n/g, " ");
+      const liveSnippet = cleanedLive.length > 160 ? cleanedLive.slice(-160) : cleanedLive;
+      manifest.builderActivity = recordBuilderActivity({
+        taskId,
+        threadId: activeThreadId,
+        milestoneId: activeMilestone?.id,
+        phase: "thinking",
+        activity: liveSnippet ? `Analyzing: ${liveSnippet.trim()}` : "Analyzing milestone",
+        bankedCommitCount: activeMilestone?.bankedCommits?.length ?? 0,
+        lastBankedAt: activeMilestone?.lastBankedAt,
+      });
       const now = Date.now();
       if (now - lastThinkingUpdate > 3000 || totalThinking.length - lastRecordedLength > 120) {
         lastThinkingUpdate = now;
@@ -308,9 +327,48 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       if (task && ledgerEntry?.status === "crashed" && task.status === "active") {
         task.status = "crashed";
       }
+      // Record truth: when this thread is settled, its task record must not keep claiming "active".
+      const threadIsSettled = thread.status !== "active" && thread.status !== "running";
+      const taskClaimsActive =
+        task &&
+        (task.status === "active" || task.status === "planning" || task.status === "queued");
+      const taskOwnedByThread = !task?.threadId || task.threadId === thread.id;
+      if (
+        task &&
+        threadIsSettled &&
+        taskClaimsActive &&
+        taskOwnedByThread &&
+        !activeExecutionSet.has(task.taskId)
+      ) {
+        task.status =
+          thread.status === "failed"
+            ? "failed"
+            : thread.status === "paused"
+              ? "paused"
+              : thread.status === "completed"
+                ? "completed"
+                : "stopped";
+        task.parkedReason =
+          task.parkedReason || thread.stalledReason || thread.parkedReason || "Linked thread settled";
+        try {
+          supervisor.saveCheckpoint(task);
+        } catch {
+          // Best-effort persistence on read reconciliation
+        }
+      }
     }
 
     const activeTurn = getActiveTurn(id);
+    const liveBuilderActivity =
+      getBuilderActivity(id) ||
+      (thread.taskId && !thread.resumedToThreadId ? getBuilderActivity(thread.taskId) : null) ||
+      task?.builderActivity ||
+      thread.builderActivity ||
+      null;
+    if (liveBuilderActivity) {
+      if (task) task.builderActivity = liveBuilderActivity;
+      thread.builderActivity = liveBuilderActivity;
+    }
     const lastMsg = thread.messages[thread.messages.length - 1];
     const etagSource = [
       thread.updatedAt || "",
@@ -322,6 +380,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       lastMsg?.status || "",
       activeTurn
         ? `${activeTurn.status}:${activeTurn.lastActivityAtMs ?? activeTurn.startedAt}`
+        : "none",
+      liveBuilderActivity
+        ? `${liveBuilderActivity.phase}:${liveBuilderActivity.lastActivityAtMs}`
         : "none",
       task ? `${task.status}:${task.updatedAt || ""}` : "none",
       omitHeavyTraceResults ? "compact" : "full",
@@ -340,7 +401,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const responseThread = omitHeavyTraceResults ? stripHeavyTraceResults(thread) : thread;
 
     return NextResponse.json(
-      { thread: responseThread, task, activeTurn },
+      { thread: responseThread, task, activeTurn, builderActivity: liveBuilderActivity },
       { headers: responseHeaders }
     );
   } catch (err: unknown) {
@@ -370,10 +431,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (body.action === "stop" || body.action === "cancel") {
       clearTurnActive(thread.id);
       abortActiveTurn(thread.id);
+      clearBuilderActivity(thread.id);
       const updatedThread = (await getThreadStore().getThread(id)) || thread;
       if (updatedThread.taskId) {
         cancelTask(updatedThread.taskId);
         activeExecutionSet.delete(updatedThread.taskId);
+        clearBuilderActivity(updatedThread.taskId);
         const task = await supervisor.resumeTaskFromCheckpoint(updatedThread.taskId);
         if (task) {
           supervisor.parkTask(task, "User stopped run");
