@@ -2,7 +2,11 @@
 
 import React from "react";
 import { ArrowLeft, ExternalLink } from "lucide-react";
-import { coalesceTimelineWriteDiffs, type TimelineWriteDiff } from "../lib/activityTimeline";
+import {
+  coalesceTimelineWriteDiffs,
+  hasWriteDiffStats,
+  type TimelineWriteDiff,
+} from "../lib/activityTimeline";
 import { resolveFileOpenUrl } from "../lib/chatUtils";
 
 export interface DiffRenderedLine {
@@ -91,8 +95,15 @@ export function CanvasDiffSheet({
               content as written
             </span>
           )}
-          <span className="text-emerald-700 dark:text-emerald-400">+{currentDiff.addedLines}</span>
-          <span className="text-rose-700 dark:text-rose-400">−{currentDiff.removedLines}</span>
+          {hasWriteDiffStats(currentDiff) && (
+            <>
+              <span className="text-emerald-700 dark:text-emerald-400">
+                +{currentDiff.addedLines}
+              </span>
+              <span className="text-rose-700 dark:text-rose-400">−{currentDiff.removedLines}</span>
+            </>
+          )}
+          {currentDiff.binary && <span className="text-zinc-600 dark:text-zinc-400">binary</span>}
           {openFileHref && (
             <a
               href={openFileHref}
@@ -166,8 +177,11 @@ export function CanvasDiffSheet({
           </div>
         ) : (
           <div className="text-zinc-600 dark:text-zinc-400 py-8 text-center">
-            No unified diff body recorded for this write (+{currentDiff.addedLines} −
-            {currentDiff.removedLines}).
+            {currentDiff.binary
+              ? "Binary file changed — unified diff not shown."
+              : hasWriteDiffStats(currentDiff)
+                ? `No unified diff body recorded for this write (+${currentDiff.addedLines} −${currentDiff.removedLines}).`
+                : "No unified diff body recorded for this write."}
           </div>
         )}
       </div>
