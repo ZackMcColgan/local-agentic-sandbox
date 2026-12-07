@@ -42,20 +42,13 @@ import {
 import { CanvasDiffCard, CanvasFileOpenButton } from "../ArtifactCanvas";
 import { TaskManifest } from "../../lib/subagents/types";
 import type { BuilderActivityHeartbeat } from "../../lib/subagents/builderActivity";
-import {
-  isTaskThreadPlaceholderContent,
-  projectTaskToTimeline,
-} from "../../lib/taskTimelineProjection";
+import { isTaskThreadPlaceholderContent } from "../../lib/taskTimelineProjection";
+import { buildUnifiedTurnStreamModel } from "../../lib/unifiedStream";
 import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
-import {
-  extractWriteDiffFromTrace,
-  mergeLiveAndSettledTraces,
-  resolveTurnTimelinePresentation,
-  type TimelineWriteDiff,
-} from "../../lib/activityTimeline";
+import { extractWriteDiffFromTrace, type TimelineWriteDiff } from "../../lib/activityTimeline";
 import type { ChatMessage } from "../ChatStream";
 
 // UI-014: long user briefs (>320 chars or >6 lines) collapse behind a
@@ -185,83 +178,36 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
     m.status === "streaming" || (isLoading && m.id === activeAssistantMsgId)
   );
 
-  const turnTraces = useMemo(
-    () => mergeLiveAndSettledTraces(m.traces, isStreamingThis ? liveTurnTraces : undefined),
-    [m.traces, isStreamingThis, liveTurnTraces]
-  );
-
-  const taskProjection = useMemo(
+  const streamModel = useMemo(
     () =>
-      isTaskHostMessage && activeTask
-        ? projectTaskToTimeline({
-            task: activeTask,
-            builderActivity,
-            liveTraces,
-            messageTraces: turnTraces,
-            messageThought: m.thought,
-            messageThinkingSegments: m.thinkingSegments,
-            messageRoundNarrations: m.roundNarrations,
-            messageDurationMs: m.durationMs,
-            messageOutputTokens: m.outputTokens,
-            messageRoundPromptTokens: m.roundPromptTokens,
-            messageRoundGenerationMs: m.roundGenerationMs,
-          })
-        : null,
+      buildUnifiedTurnStreamModel({
+        message: m,
+        attachedTask: isTaskHostMessage ? activeTask : null,
+        builderActivity: isTaskHostMessage ? builderActivity : null,
+        liveTraces: isTaskHostMessage ? liveTraces : undefined,
+        liveTurnTraces,
+        isStreamingThis,
+        isLoading,
+        activeAssistantMsgId,
+      }),
     [
+      m,
       isTaskHostMessage,
       activeTask,
       builderActivity,
       liveTraces,
-      turnTraces,
-      m.thought,
-      m.thinkingSegments,
-      m.roundNarrations,
-      m.durationMs,
-      m.outputTokens,
-      m.roundPromptTokens,
-      m.roundGenerationMs,
-    ]
-  );
-
-  const taskStatusBadgeLabel = useMemo(() => {
-    if (!taskProjection) return undefined;
-    const s = taskProjection.statusInfo;
-    if (s.isPlanning) return "Planning";
-    if (s.isRunning) return "Running";
-    if (s.isCompleted) return "Completed";
-    if (s.isParked) return "Parked";
-    if (s.isPaused) return "Paused";
-    if (s.isCrashed) return "Crashed";
-    if (s.isFailed) return "Failed";
-    if (s.isStopped) return "Stopped";
-    return undefined;
-  }, [taskProjection]);
-
-  const hasNonPlaceholderTaskSummary = Boolean(
-    isTaskHostMessage && m.content && !isTaskThreadPlaceholderContent(m.content)
-  );
-
-  const thinkingDurationMs = m.thinkingDurationMs;
-  const timelinePresentation = useMemo(
-    () =>
-      resolveTurnTimelinePresentation({
-        thought: m.thought,
-        thinkingSegments: m.thinkingSegments,
-        roundNarrations: m.roundNarrations,
-        roundGenerationMs: m.roundGenerationMs,
-        thinkingDurationMs,
-        traces: turnTraces,
-        isStreaming: isStreamingThis,
-      }),
-    [
-      m.thought,
-      m.thinkingSegments,
-      m.roundNarrations,
-      m.roundGenerationMs,
-      thinkingDurationMs,
-      turnTraces,
+      liveTurnTraces,
       isStreamingThis,
+      isLoading,
+      activeAssistantMsgId,
     ]
+  );
+
+  const showDoneChip = Boolean(
+    !isTaskHostMessage &&
+    !streamModel.isStreaming &&
+    completedTurnMsgId === m.id &&
+    typeof m.durationMs === "number"
   );
 
   const fileDiffCards = useMemo(() => {
@@ -446,86 +392,57 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             </div>
           )}
 
-          {/* Activity Timeline for ALL turns — chat and task threads alike (no legacy LiveRunBlock card) */}
-          {isTaskHostMessage && activeTask && taskProjection ? (
+          {/* Single unified conversational stream for ALL turns (chat and task threads alike) */}
+          {(streamModel.showStream ||
+            streamModel.showThinkingPlaceholder ||
+            showDoneChip ||
+            Boolean(isTaskHostMessage && activeTask)) && (
             <div className="w-full space-y-2">
-              {taskProjection.isRunning &&
-                taskProjection.thinkingSegments.length === 0 &&
-                taskProjection.traces.length === 0 && (
-                  <ThinkingPreviewBlock
-                    thought={undefined}
-                    isStreaming={true}
-                    hasContent={hasNonPlaceholderTaskSummary}
-                  />
-                )}
-              <ActivityTimeline
-                traces={taskProjection.traces}
-                thinkingSegments={taskProjection.thinkingSegments}
-                roundNarrations={taskProjection.roundNarrations}
-                roundGenerationMs={m.roundGenerationMs}
-                persistedDiffs={m.diffs}
-                milestones={taskProjection.milestones}
-                milestoneGoal={activeTask.goal}
-                taskStatusLabel={taskStatusBadgeLabel}
-                isStreaming={taskProjection.isRunning}
-                hasContent={hasNonPlaceholderTaskSummary}
-                onOpenCanvasDiff={onOpenCanvasDiff}
-              />
-              <TaskTimelineControls
-                task={activeTask}
-                hasSummaryContent={hasNonPlaceholderTaskSummary}
-                onStopRun={onStopTask}
-                onPauseRun={() => onRunControlAction("pause")}
-                onResumeRun={() => onRunControlAction("resume")}
-                onRestartRun={() => onRunControlAction("restart")}
-                onDeployRun={onDeployRun}
-                isStopping={isStoppingTask}
-              />
-            </div>
-          ) : (
-            (() => {
-              const showDoneChip = Boolean(
-                !isStreamingThis && completedTurnMsgId === m.id && typeof m.durationMs === "number"
-              );
-              if (
-                !timelinePresentation.useTimeline &&
-                !timelinePresentation.showStreamingThinkingPlaceholder &&
-                !showDoneChip
-              )
-                return null;
-
-              return (
-                <div className="w-full space-y-2">
-                  {showDoneChip && (
-                    <div
-                      data-testid="turn-done-chip"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300 w-fit"
-                    >
-                      <span>{`✓ DONE · ${turnTraces.length} ${turnTraces.length === 1 ? "trace" : "traces"} · ${formatElapsedDuration(Math.round((m.durationMs as number) / 1000))}`}</span>
-                    </div>
-                  )}
-                  {timelinePresentation.showStreamingThinkingPlaceholder && (
-                    <ThinkingPreviewBlock
-                      thought={undefined}
-                      isStreaming={true}
-                      hasContent={Boolean(m.content && m.content.trim())}
-                    />
-                  )}
-                  {timelinePresentation.useTimeline && (
-                    <ActivityTimeline
-                      traces={turnTraces}
-                      thinkingSegments={timelinePresentation.thinkingSegments}
-                      roundNarrations={m.roundNarrations}
-                      roundGenerationMs={timelinePresentation.roundGenerationMs}
-                      persistedDiffs={m.diffs}
-                      isStreaming={isStreamingThis}
-                      hasContent={Boolean(m.content && m.content.trim())}
-                      onOpenCanvasDiff={onOpenCanvasDiff}
-                    />
-                  )}
+              {showDoneChip && (
+                <div
+                  data-testid="turn-done-chip"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300 w-fit"
+                >
+                  <span>{`✓ DONE · ${streamModel.traces.length} ${streamModel.traces.length === 1 ? "trace" : "traces"} · ${formatElapsedDuration(Math.round((m.durationMs as number) / 1000))}`}</span>
                 </div>
-              );
-            })()
+              )}
+              {streamModel.showThinkingPlaceholder && (
+                <ThinkingPreviewBlock
+                  thought={undefined}
+                  isStreaming={true}
+                  hasContent={streamModel.hasSummaryContent}
+                />
+              )}
+              {streamModel.showStream && (
+                <ActivityTimeline
+                  traces={streamModel.traces}
+                  thinkingSegments={streamModel.thinkingSegments}
+                  roundNarrations={streamModel.roundNarrations}
+                  roundGenerationMs={streamModel.roundGenerationMs}
+                  streamEvents={streamModel.streamEvents}
+                  persistedDiffs={m.diffs}
+                  planProse={streamModel.planProse}
+                  milestones={streamModel.milestones}
+                  milestoneGoal={isTaskHostMessage && activeTask ? activeTask.goal : undefined}
+                  taskStatusLabel={streamModel.taskStatusLabel}
+                  isStreaming={streamModel.isStreaming}
+                  hasContent={streamModel.hasSummaryContent}
+                  onOpenCanvasDiff={onOpenCanvasDiff}
+                />
+              )}
+              {isTaskHostMessage && activeTask && (
+                <TaskTimelineControls
+                  task={activeTask}
+                  hasSummaryContent={streamModel.hasSummaryContent}
+                  onStopRun={onStopTask}
+                  onPauseRun={() => onRunControlAction("pause")}
+                  onResumeRun={() => onRunControlAction("resume")}
+                  onRestartRun={() => onRunControlAction("restart")}
+                  onDeployRun={onDeployRun}
+                  isStopping={isStoppingTask}
+                />
+              )}
+            </div>
           )}
 
           {/* Inline Completion Verification Badge */}
@@ -862,31 +779,15 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             !(
               Array.isArray(m.diffs) &&
               m.diffs.length > 0 &&
-              turnTraces.some((t) => Boolean(extractWriteDiffFromTrace(t)))
+              streamModel.traces.some((t) => Boolean(extractWriteDiffFromTrace(t)))
             ) && (
               <div className="flex flex-col gap-2 pt-1 w-full max-w-xl">
                 <CanvasDiffCard diffs={fileDiffCards} />
               </div>
             )}
 
-          {/* Stint card on completed/settled turns (chat and task threads alike) */}
-          {isTaskHostMessage && taskProjection && !taskProjection.isRunning ? (
-            <StintCard {...taskProjection.stintInput} />
-          ) : (
-            !isTaskHostMessage &&
-            m.id !== "initial-welcome" &&
-            m.id !== "welcome" &&
-            m.status !== "streaming" &&
-            !(isLoading && m.id === activeAssistantMsgId) && (
-              <StintCard
-                durationMs={m.durationMs}
-                outputTokens={m.outputTokens}
-                roundPromptTokens={m.roundPromptTokens}
-                roundGenerationMs={m.roundGenerationMs}
-                traces={m.traces}
-              />
-            )
-          )}
+          {/* Unified closing stint card attachment for all settled turns */}
+          {streamModel.stintInput && <StintCard {...streamModel.stintInput} />}
 
           {/* Partial output stopped indicator */}
           {m.isStopped && (
