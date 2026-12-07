@@ -14,19 +14,29 @@ export {
 import {
   runMilestoneTestRunner,
   createProductionStepExecutor,
+  BUILDER_BANK_INTERVAL_MS,
   type StepExecutorResult,
   type StepExecutor,
+  type StepExecutorContext,
   type ProductionStepExecutorOptions,
   type MilestoneTestRunResult,
 } from "./stepExecutor";
 export {
   runMilestoneTestRunner,
   createProductionStepExecutor,
+  BUILDER_BANK_INTERVAL_MS,
   type StepExecutorResult,
   type StepExecutor,
+  type StepExecutorContext,
   type ProductionStepExecutorOptions,
   type MilestoneTestRunResult,
 };
+import {
+  BankOrReportWatchdog,
+  clearBuilderActivity,
+  listUncommittedWorktreeFiles,
+  recordBuilderActivity,
+} from "./builderActivity";
 import { TaskManifest, Milestone, CheckpointState, TaskStatus } from "./types";
 import { getResolvedGitSha } from "./workerPool";
 import { TelemetryTracer } from "../telemetry";
@@ -92,6 +102,8 @@ export interface StepExecutorOptions {
   chunkBudget?: ChunkBudgetConfig | null;
   repoRoot?: string;
   signal?: AbortSignal;
+  /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
+  bankIntervalMs?: number;
 }
 
 interface GlobalSupervisorState {
@@ -698,13 +710,162 @@ export class OvernightSupervisor {
               const hasExplicitOrIsolatedRepo = Boolean(
                 explicitRepoRoot || task.gitOpsBranchCreated
               );
-              const res = await executor(
-                milestone,
-                attempt,
-                hasExplicitOrIsolatedRepo || !isTestEnv
-                  ? { repoRoot: effectiveRepoRoot }
-                  : undefined
+              const effectiveBankIntervalMs =
+                options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
+              const bankWatchdog = new BankOrReportWatchdog({
+                milestoneId: milestone.id,
+                intervalMs: effectiveBankIntervalMs,
+              });
+
+              const persistBankRecord = (info: {
+                milestoneId: string;
+                files: string[];
+                commitSha: string;
+                message: string;
+              }) => {
+                const nowIso = new Date().toISOString();
+                bankWatchdog.recordBank({
+                  sha: info.commitSha,
+                  files: info.files,
+                  message: info.message,
+                  timestamp: nowIso,
+                });
+                milestone.bankedCommits = milestone.bankedCommits || [];
+                if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
+                  milestone.bankedCommits.push({
+                    sha: info.commitSha,
+                    files: info.files,
+                    message: info.message,
+                    timestamp: nowIso,
+                  });
+                }
+                milestone.commitSha = info.commitSha;
+                milestone.lastBankedAt = nowIso;
+                if (info.files.length > 0) {
+                  const merged = new Set([...(milestone.modifiedFiles || []), ...info.files]);
+                  milestone.modifiedFiles = Array.from(merged);
+                }
+                task.journal.push({
+                  timestamp: nowIso,
+                  role: "builder",
+                  action: "bank",
+                  message: `Banked commit ${info.commitSha.slice(0, 7)} for ${milestone.id}: ${info.files.join(", ") || "worktree"} — ${info.message}`,
+                  data: {
+                    milestoneId: milestone.id,
+                    commitSha: info.commitSha,
+                    files: info.files,
+                  },
+                });
+                const hb = recordBuilderActivity({
+                  taskId: task.taskId,
+                  threadId: taskThreadId,
+                  milestoneId: milestone.id,
+                  phase: "banking",
+                  activity: `Banked ${info.files.join(", ") || "changes"} (${info.commitSha.slice(0, 7)})`,
+                  targetFile: info.files[0],
+                  tool: "git_commit",
+                  bankedCommitCount: milestone.bankedCommits.length,
+                  lastBankedAt: nowIso,
+                });
+                task.builderActivity = hb;
+                if (taskThreadId) {
+                  touchActiveTurn(taskThreadId);
+                }
+                this.saveCheckpoint(task, info.commitSha);
+              };
+
+              const persistBlockerRecord = (info: { milestoneId: string; reason: string }) => {
+                const nowIso = new Date().toISOString();
+                bankWatchdog.recordBlocker(info.reason);
+                milestone.blockers = milestone.blockers || [];
+                milestone.blockers.push({ timestamp: nowIso, reason: info.reason });
+                task.journal.push({
+                  timestamp: nowIso,
+                  role: "builder",
+                  action: "blocker",
+                  message: `Blocker in ${milestone.id}: ${info.reason}`,
+                  data: { milestoneId: milestone.id, reason: info.reason },
+                });
+                const hb = recordBuilderActivity({
+                  taskId: task.taskId,
+                  threadId: taskThreadId,
+                  milestoneId: milestone.id,
+                  phase: "blocked",
+                  activity: `Blocker: ${info.reason.slice(0, 180)}`,
+                });
+                task.builderActivity = hb;
+                if (taskThreadId) {
+                  touchActiveTurn(taskThreadId);
+                }
+                this.saveCheckpoint(task);
+              };
+
+              const execCtx: StepExecutorContext = {
+                ...(hasExplicitOrIsolatedRepo || !isTestEnv ? { repoRoot: effectiveRepoRoot } : {}),
+                bankIntervalMs: effectiveBankIntervalMs,
+                recordBank: persistBankRecord,
+                recordBlocker: persistBlockerRecord,
+                recordActivity: (act) => {
+                  const hb = recordBuilderActivity({
+                    taskId: task.taskId,
+                    threadId: taskThreadId,
+                    milestoneId: act.milestoneId,
+                    phase: act.phase,
+                    activity: act.activity,
+                    targetFile: act.targetFile,
+                    tool: act.tool,
+                    bankedCommitCount: milestone.bankedCommits?.length ?? 0,
+                    lastBankedAt: milestone.lastBankedAt,
+                  });
+                  task.builderActivity = hb;
+                  task.updatedAt = hb.lastActivityAt;
+                  if (taskThreadId) {
+                    touchActiveTurn(taskThreadId);
+                  }
+                },
+                getSteeringDirectives: () => bankWatchdog.consumeSteeringDirectives(),
+              };
+
+              const pollCadenceMs = Math.max(
+                15,
+                Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000)
               );
+              const watchdogTimer = setInterval(() => {
+                const uncommittedFiles = listUncommittedWorktreeFiles(effectiveRepoRoot);
+                const check = bankWatchdog.check(Date.now(), uncommittedFiles);
+                if (check.lapsed && check.steeringMessage) {
+                  const nowIso = new Date().toISOString();
+                  task.journal.push({
+                    timestamp: nowIso,
+                    role: "supervisor",
+                    action: "no-bank",
+                    message: check.steeringMessage,
+                    data: {
+                      milestoneId: milestone.id,
+                      elapsedMs: check.elapsedMs,
+                      intervalMs: check.intervalMs,
+                      noBankCount: check.noBankCount,
+                      uncommittedFiles,
+                      steeringMessage: check.steeringMessage,
+                    },
+                  });
+                  try {
+                    this.saveCheckpoint(task);
+                  } catch {
+                    // Best-effort checkpoint during watchdog tick
+                  }
+                }
+              }, pollCadenceMs);
+              if (typeof watchdogTimer.unref === "function") {
+                watchdogTimer.unref();
+              }
+
+              let res: StepExecutorResult;
+              try {
+                res = await executor(milestone, attempt, execCtx);
+              } finally {
+                clearInterval(watchdogTimer);
+              }
               {
                 const stepRoundsArr = Array.isArray(res.roundPromptTokens)
                   ? res.roundPromptTokens.filter(
@@ -782,6 +943,16 @@ export class OvernightSupervisor {
                     const commitRes = await gitOps.stageAndCommit([res.targetFile], commitMsg);
                     if (commitRes.commitSha) {
                       milestone.commitSha = commitRes.commitSha;
+                      if (
+                        !milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)
+                      ) {
+                        persistBankRecord({
+                          milestoneId: milestone.id,
+                          files: [res.targetFile],
+                          commitSha: commitRes.commitSha,
+                          message: commitMsg,
+                        });
+                      }
                     }
                   } catch (cErr: unknown) {
                     console.warn(
@@ -1262,6 +1433,11 @@ export class OvernightSupervisor {
       }
       return task;
     } finally {
+      const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;
+      clearBuilderActivity(task.taskId);
+      if (taskThreadId) {
+        clearBuilderActivity(taskThreadId);
+      }
       this.deleteAbortController(task.taskId);
     }
   }
