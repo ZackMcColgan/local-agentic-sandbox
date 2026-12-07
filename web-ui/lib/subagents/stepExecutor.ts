@@ -502,6 +502,17 @@ export function createProductionStepExecutor(
                     tool: act.tool,
                   });
                 },
+                onFileWritten: (info) => {
+                  allModifiedFiles.add(info.file);
+                  const bankedSha = bankSingleFile(
+                    info.file,
+                    `wip(${milestone.id}): bank ${info.file} (${info.index + 1}/${info.total}, iter ${iter})`
+                  );
+                  if (bankedSha) {
+                    lastGitSha = bankedSha;
+                    bankedThisMilestone.add(info.file);
+                  }
+                },
               });
             },
           });
