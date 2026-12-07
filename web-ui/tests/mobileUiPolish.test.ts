@@ -144,10 +144,12 @@ test("ChatStream.tsx and page.tsx prevent thread auto-creation race condition fr
     !chatStreamContent.includes("activeTask && i === deduplicatedMessages.length - 1"),
     "ChatStream must not unconditionally mark the last message of any thread as a task host"
   );
+  const unifiedStreamPath = path.resolve(__dirname, "../lib/unifiedStream.ts");
+  const unifiedStreamContent = fs.readFileSync(unifiedStreamPath, "utf-8");
   assert.ok(
-    chatStreamContent.includes("lastLinkedTaskMsgIndex = deduplicatedMessages") &&
-      chatStreamContent.includes("m.taskId ? i : -1"),
-    "ChatStream lastLinkedTaskMsgIndex must only map messages with explicit m.taskId"
+    chatStreamContent.includes("normalizeMessagesForUnifiedStream") &&
+      unifiedStreamContent.includes('m.role === "assistant" && m.taskId'),
+    "Unified stream normalization must only link existing assistant messages with explicit m.taskId"
   );
 
   // 3. page.tsx tracks auto-created threads using skipThreadLoadRef and resets activeTask on thread creation
