@@ -217,12 +217,19 @@ describe("uir-0 — header diet in ChatStream", () => {
     );
   });
 
-  it("context meter track is widened with the 85K redline tick", () => {
+  it("context meter track is widened with the server-computed redline tick (no hardcoded left-[85%])", () => {
     assert.ok(src.includes('data-testid="context-meter-track"'), "meter track testid present");
     assert.ok(src.includes("w-[128px]"), "mobile track widened to 128px");
     assert.ok(src.includes("@lg/chat:w-[240px]"), "desktop track widened to 240px");
     assert.ok(src.includes('data-testid="context-meter-tick"'), "redline tick testid present");
-    assert.ok(src.includes("left-[85%]"), "tick sits at the 85% compaction trigger");
+    assert.ok(
+      !src.includes("left-[85%]"),
+      "tick must not be hardcoded at left-[85%]; must bind to computed tickPercent"
+    );
+    assert.ok(
+      src.includes("effectiveContextMeter.tickPercent"),
+      "tick must bind to effectiveContextMeter.tickPercent"
+    );
   });
 
   it("Chat|Build composer toggle is removed but the /build route stays intact", () => {
