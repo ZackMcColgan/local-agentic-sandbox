@@ -70,6 +70,7 @@ export interface RunCardStatusInfo {
   status: string;
   isPlanning: boolean;
   isRunning: boolean;
+  isBlocked: boolean;
   isParked: boolean;
   isPaused: boolean;
   isCrashed: boolean;
@@ -85,6 +86,7 @@ export function deriveRunCardStatus(
   const status = typeof task.status === "string" ? task.status.trim() : "";
   const isPlanning = status === "planning";
   const isRunning = status === "active" || status === "in_progress" || isPlanning;
+  const isBlocked = status === "blocked";
   const isParked = status === "parked" || (status === "paused" && Boolean(task.parkedReason));
   const isPaused = status === "paused" && !isParked;
   const isCrashed = status === "crashed";
@@ -94,22 +96,25 @@ export function deriveRunCardStatus(
 
   const headerLabel = isRunning
     ? "Live run"
-    : isParked
-      ? "Run parked"
-      : isPaused
-        ? "Run paused"
-        : isFailed || isCrashed
-          ? "Run failed"
-          : isCompleted
-            ? "Run completed"
-            : isStopped
-              ? "Run stopped"
-              : "Run settled";
+    : isBlocked
+      ? "Run blocked"
+      : isParked
+        ? "Run parked"
+        : isPaused
+          ? "Run paused"
+          : isFailed || isCrashed
+            ? "Run failed"
+            : isCompleted
+              ? "Run completed"
+              : isStopped
+                ? "Run stopped"
+                : "Run settled";
 
   return {
     status,
     isPlanning,
     isRunning,
+    isBlocked,
     isParked,
     isPaused,
     isCrashed,
@@ -144,6 +149,7 @@ export function formatRunTimerLabel(statusInfo: RunCardStatusInfo, elapsedSecond
   const formatted = formatElapsedDuration(elapsedSeconds);
   if (statusInfo.isRunning) return `Running for ${formatted}`;
   if (statusInfo.isCompleted) return `Completed in ${formatted}`;
+  if (statusInfo.isBlocked) return `Stopped after ${formatted}`;
   if (statusInfo.isParked) return `Parked after ${formatted}`;
   if (statusInfo.isPaused) return `Paused at ${formatted}`;
   if (statusInfo.isStopped) return `Stopped after ${formatted}`;
