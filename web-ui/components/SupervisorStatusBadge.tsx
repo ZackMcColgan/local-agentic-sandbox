@@ -42,6 +42,19 @@ export function SupervisorStatusBadge({ thread }: SupervisorStatusBadgeProps) {
     );
   }
 
+  if (state.kind === "no_edit_warning") {
+    return (
+      <span
+        data-testid="supervisor-no-edit-warning"
+        title={state.detail}
+        className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-[#000000] px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:text-zinc-300"
+      >
+        <span className="h-2 w-2 rounded-full bg-zinc-500 dark:bg-zinc-400" aria-hidden="true" />
+        <span>{state.label}</span>
+      </span>
+    );
+  }
+
   return (
     <span
       data-testid="supervisor-auto-resumed"
