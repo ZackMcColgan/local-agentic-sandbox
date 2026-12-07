@@ -4,13 +4,7 @@ import crypto from "crypto";
 import { checkCommandDialect } from "./dialectGuard";
 import { killPowerShellProcessTree, spawnWrappedPowerShell } from "./powershellRunner";
 
-export type JobStatus =
-  | "pending"
-  | "running"
-  | "done"
-  | "failed"
-  | "interrupted"
-  | "cancelled";
+export type JobStatus = "pending" | "running" | "done" | "failed" | "interrupted" | "cancelled";
 
 export interface JobRecord {
   id: string;
@@ -175,9 +169,7 @@ export class JobStore {
   /** Job ids owned by a thread/turn key that are still in flight. */
   activeForOwner(ownerKey: string): JobRecord[] {
     return Array.from(this.records.values()).filter(
-      (r) =>
-        r.ownerKey === ownerKey &&
-        (r.status === "pending" || r.status === "running")
+      (r) => r.ownerKey === ownerKey && (r.status === "pending" || r.status === "running")
     );
   }
 
