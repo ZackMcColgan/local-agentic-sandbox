@@ -1,12 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { exec, execFile, execFileSync } from "child_process";
+import { exec, execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
 import fsSync from "fs";
 import path from "path";
 import { z } from "zod";
-import ts from "typescript";
 import { workspacePatchFile } from "./patchCore.js";
+import {
+  mcpGatewayCreateFile,
+  validateFilePayload as mcpValidateFilePayload,
+} from "./fileMutationGateway.js";
 import { resolveRealConfinedPath } from "./pathConfinement.js";
 export { workspacePatchFile, type PatchItem, type PatchFileResult } from "./patchCore.js";
 
@@ -141,84 +144,13 @@ export function validateRegexPattern(pattern: string): { safe: boolean; reason?:
   return { safe: true };
 }
 
-// Helper: Guard against invalid code AST (TypeScript, JavaScript, Python) before file writes (nexus-agent pattern)
+// Helper: Guard against protocol leaks & invalid code AST before file writes
 export function validateCodeAst(
   filePath: string,
   content: string
 ): { valid: boolean; error?: string } {
-  const ext = path.extname(filePath).toLowerCase();
-
-  // 1. TypeScript & JavaScript AST parsing via TypeScript compiler API
-  if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
-    try {
-      const scriptKind =
-        ext === ".tsx"
-          ? ts.ScriptKind.TSX
-          : ext === ".jsx"
-            ? ts.ScriptKind.JSX
-            : ext === ".js" || ext === ".mjs" || ext === ".cjs"
-              ? ts.ScriptKind.JS
-              : ts.ScriptKind.TS;
-
-      const sourceFile = ts.createSourceFile(
-        filePath,
-        content,
-        ts.ScriptTarget.Latest,
-        true,
-        scriptKind
-      );
-
-      const diagnostics =
-        (sourceFile as ts.SourceFile & { parseDiagnostics?: ts.Diagnostic[] }).parseDiagnostics ||
-        [];
-      if (diagnostics.length > 0) {
-        const first = diagnostics[0];
-        const { line, character } = sourceFile.getLineAndCharacterOfPosition(first.start || 0);
-        const message = ts.flattenDiagnosticMessageText(first.messageText, "\n");
-        return {
-          valid: false,
-          error: `Syntax error in ${filePath} [line ${line + 1}, col ${character + 1}]: ${message}`,
-        };
-      }
-      return { valid: true };
-    } catch (err: unknown) {
-      return { valid: false, error: `AST parser failure: ${toErrorInfo(err).message}` };
-    }
-  }
-
-  // 2. Python AST parsing via Python standard library ast module
-  if (ext === ".py") {
-    // Try python3 (Unix) then python (Windows) - python3 often missing on Windows
-    const pythonCmds = ["python3", "python"];
-    for (const cmd of pythonCmds) {
-      try {
-        execFileSync(cmd, ["-c", "import ast, sys; ast.parse(sys.stdin.read())"], {
-          input: content,
-          encoding: "utf8",
-          timeout: 3000,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        return { valid: true };
-      } catch (err: unknown) {
-        // ENOENT = command not found; 9009 / app execution alias stub on Windows = not installed
-        const e = toErrorInfo(err);
-        const stderr = e.stderr ? e.stderr.trim() : e.message || "";
-        if (e.code === "ENOENT" || e.status === 9009 || stderr.includes("Python was not found")) {
-          continue;
-        }
-        return {
-          valid: false,
-          error: `Python SyntaxError in ${filePath}: ${stderr || "Invalid Python syntax"}`,
-        };
-      }
-    }
-    // Neither python3 nor python found - fail open for validation (not for execution)
-    console.warn("[AST] Python not found for syntax validation, skipping Python AST check");
-    return { valid: true };
-  }
-
-  // 3. Non-code files (Markdown, JSON, SVG, drawio XML, config) pass through
-  return { valid: true };
+  const res = mcpValidateFilePayload(filePath, content);
+  return res.valid ? { valid: true } : { valid: false, error: res.error };
 }
 
 export function registerWorkspaceTools(mcp: McpServer) {
@@ -527,34 +459,10 @@ export function registerWorkspaceTools(mcp: McpServer) {
       await ensureWorkspaceInitialized();
 
       try {
-        const safePath = resolveSafePath(filePath);
-
-        // Pre-write AST syntax validation (nexus-agent pattern)
-        const astCheck = validateCodeAst(filePath, content);
-        if (!astCheck.valid) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: JSON.stringify(
-                  {
-                    status: "EXECUTION_ERROR",
-                    error: `AST validation failed before write: ${astCheck.error}`,
-                  },
-                  null,
-                  2
-                ),
-              },
-            ],
-          };
-        }
-
-        if (create_dirs) {
-          const parent = path.dirname(safePath);
-          await fs.mkdir(parent, { recursive: true });
-        }
-
-        await fs.writeFile(safePath, content, "utf8");
+        const writeRes = mcpGatewayCreateFile(WORKSPACE_DIR, filePath, content, {
+          createDirs: create_dirs,
+          stripWorkspacePrefix: true,
+        });
 
         return {
           content: [
@@ -564,7 +472,7 @@ export function registerWorkspaceTools(mcp: McpServer) {
                 {
                   status: "SUCCESS",
                   path: filePath,
-                  bytes_written: Buffer.byteLength(content, "utf8"),
+                  bytes_written: writeRes.bytesWritten,
                   is_diagram:
                     filePath.endsWith(".drawio.svg") ||
                     filePath.endsWith(".drawio") ||
