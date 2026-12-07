@@ -191,10 +191,11 @@ describe("Planner Scope Calibration — Stop Overbuilding Simple Tasks", () => {
         if (
           req.prompt &&
           (req.prompt.includes("CRITIC") ||
+            req.prompt.includes("adversarial code review critic") ||
             req.prompt.includes("grade") ||
             req.prompt.includes("VERDICT"))
         ) {
-          return { text: "VERDICT: APPROVED\nAll tests pass" };
+          return { text: JSON.stringify({ approved: true, feedback: [] }) };
         }
         return { text: "```typescript\nexport const foo = 42;\n```" };
       };
