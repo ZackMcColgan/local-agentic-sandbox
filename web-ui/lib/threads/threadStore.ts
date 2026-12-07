@@ -1,7 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { TaskManifest, TaskScope } from "../subagents/types";
-import { OvernightSupervisor } from "../subagents/supervisor";
+import { OvernightSupervisor, cancelTask } from "../subagents/supervisor";
+import {
+  clearBuilderActivity,
+  getBuilderActivity,
+} from "../subagents/builderActivity";
 import { estimateTokens, CHAT_CONTEXT_BUDGET_TOKENS } from "../contextBudget";
 import { COMPACTION_THRESHOLD_RATIO } from "../modelLimits";
 import {
@@ -17,7 +21,7 @@ import type {
 } from "../conversationCompaction";
 import { computeThreadTokenEconomics, type JobTokenRollup } from "../tokenEconomics";
 import { getHostSettings } from "../hostSettings";
-import { superviseStalledThread } from "./inAppSupervisor";
+import { buildResumeStateCapsule, superviseStalledThread } from "./inAppSupervisor";
 import { listBoardOwnedThreadIds } from "../board/boardStore";
 import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models";
 import type { ChunkBudgetConfig } from "../jobChunking";
@@ -34,6 +38,7 @@ import type {
   ThreadSummary,
   Thread,
   ActiveTurnInfo,
+  ResumeStateCapsule,
 } from "./types";
 
 export type {
@@ -46,6 +51,7 @@ export type {
   ThreadSummary,
   Thread,
   ActiveTurnInfo,
+  ResumeStateCapsule,
 };
 
 export const COMPACTION_TRIGGER_TOKENS = Math.floor(
@@ -66,19 +72,59 @@ import {
 
 export { TURN_STALL_WINDOW_MS, ZOMBIE_TURN_AGE_CAP_MS, isRecordStaleBeyond, isZombiePresence };
 
+function isSettledThreadStatus(status: Thread["status"]): boolean {
+  return (
+    status === "stopped" ||
+    status === "completed" ||
+    status === "failed" ||
+    status === "paused" ||
+    status === "needs_input"
+  );
+}
+
 /**
- * Derives liveness from the record's last-activity timestamp (updatedAt or in-memory
- * heartbeat) against the live-execution state. A live-but-stale turn is NEVER reconciled
- * to completed here; reconciliation stays owned by reconcileThread.
+ * Returns the latest live activity epoch timestamp (ms) across turn heartbeats
+ * and real builder-activity heartbeats for a thread (and its linked task when not superseded).
+ */
+export function getLatestLiveActivityMs(
+  threadId: string,
+  taskId?: string,
+  allowTaskFallback: boolean = true
+): number | undefined {
+  const candidates: number[] = [];
+  const tHb = getActiveTurnHeartbeatMs(threadId);
+  if (typeof tHb === "number" && Number.isFinite(tHb)) candidates.push(tHb);
+  const bHb = getBuilderActivity(threadId)?.lastActivityAtMs;
+  if (typeof bHb === "number" && Number.isFinite(bHb)) candidates.push(bHb);
+  if (allowTaskFallback && taskId) {
+    const taskTurnHb = getActiveTurnHeartbeatMs(taskId);
+    if (typeof taskTurnHb === "number" && Number.isFinite(taskTurnHb)) candidates.push(taskTurnHb);
+    const taskBuilderHb = getBuilderActivity(taskId)?.lastActivityAtMs;
+    if (typeof taskBuilderHb === "number" && Number.isFinite(taskBuilderHb)) {
+      candidates.push(taskBuilderHb);
+    }
+  }
+  return candidates.length > 0 ? Math.max(...candidates) : undefined;
+}
+
+/**
+ * Derives liveness from the record's last-activity timestamp (updatedAt, builderActivity,
+ * or in-memory heartbeat) against the live-execution state. A live-but-stale turn is NEVER
+ * reconciled to completed here; reconciliation stays owned by reconcileThread.
  */
 export function computeTurnLiveness(thread: Thread, now: number = Date.now()): ThreadLiveness {
-  const isLiveOverride = activeExecutionSet.has(thread.id) || Boolean(getActiveTurn(thread.id));
+  const superseded = Boolean(thread.resumedToThreadId);
+  const settled = isSettledThreadStatus(thread.status);
+  const isLiveOverride =
+    activeExecutionSet.has(thread.id) ||
+    Boolean(getActiveTurn(thread.id)) ||
+    (!superseded && !settled && thread.taskId ? activeExecutionSet.has(thread.taskId) : false);
   if (isTurnQueued(thread.id) || thread.queuedForExecution) {
     return isLiveOverride || thread.status === "active" || thread.status === "running"
       ? "alive"
       : "settled";
   }
-  const heartbeatMs = getActiveTurnHeartbeatMs(thread.id);
+  const heartbeatMs = getLatestLiveActivityMs(thread.id, thread.taskId, !superseded && !settled);
   const recordUpdatedMs = Date.parse(thread.updatedAt || thread.createdAt || "");
   if (
     typeof heartbeatMs === "number" &&
@@ -612,6 +658,63 @@ export class ThreadStore {
     }
   }
 
+  private readTaskCheckpointSync(jobId: string): TaskManifest | null {
+    try {
+      const checkpointFile = this.supervisor.getCheckpointFilePath(jobId);
+      if (!fs.existsSync(checkpointFile)) return null;
+      return JSON.parse(fs.readFileSync(checkpointFile, "utf8")) as TaskManifest;
+    } catch {
+      return null;
+    }
+  }
+
+  private settleTaskCheckpointSync(
+    jobId: string,
+    opts: {
+      status: "stopped" | "parked" | "failed";
+      reason: string;
+      capsule?: ResumeStateCapsule;
+      supersededByThreadId?: string;
+      threadId?: string;
+    }
+  ): void {
+    const task = this.readTaskCheckpointSync(jobId);
+    if (!task) return;
+    const isClaimingActive =
+      task.status === "active" || task.status === "planning" || task.status === "queued";
+    const ownsTask = !opts.threadId || !task.threadId || task.threadId === opts.threadId;
+    if (!isClaimingActive && !opts.capsule) return;
+    if (!ownsTask && activeExecutionSet.has(jobId)) return;
+
+    const nowIso = new Date().toISOString();
+    if (isClaimingActive) {
+      task.status = opts.status;
+    }
+    task.parkedReason = opts.reason;
+    task.updatedAt = nowIso;
+    if (opts.capsule) {
+      task.resumeStateCapsule = opts.capsule;
+    }
+    task.journal = task.journal || [];
+    const capsuleNote = opts.capsule
+      ? ` Banked commits: ${opts.capsule.banked.commits.length}, files: ${opts.capsule.banked.files.length}. Next: ${opts.capsule.nextStep}`
+      : "";
+    const resumeNote = opts.supersededByThreadId
+      ? ` Auto-resume handed off to thread ${opts.supersededByThreadId}.`
+      : "";
+    task.journal.push({
+      timestamp: nowIso,
+      role: "supervisor",
+      action: "settle",
+      message: `Task settled (${task.status}): ${opts.reason}.${resumeNote}${capsuleNote}`,
+    });
+    try {
+      this.supervisor.saveCheckpoint(task);
+    } catch {
+      // Best-effort settlement persistence
+    }
+  }
+
   /**
    * Explicit supervisor sweep: inspects all threads and applies honest-end /
    * bounded auto-resume dispositions to stalled turns. Passive reads
@@ -622,10 +725,34 @@ export class ThreadStore {
     const summaries = await this.listThreadSummaries();
     let drainOwnedThreadIds: Set<string> | null = null;
     for (const s of summaries) {
+      if (s.resumedToThreadId) {
+        continue;
+      }
       const isStreaming = s.status === "active" || s.status === "running" || s.hasStreamingMessage;
-      const updatedAtMs = Date.parse(s.updatedAt);
-      const isStale = Number.isFinite(updatedAtMs) && now - updatedAtMs > TURN_STALL_WINDOW_MS;
-      if (!isStreaming || !isStale) {
+      if (!isStreaming) {
+        continue;
+      }
+      // Check live in-memory / Fix 1 builder activity before considering a turn stale.
+      // Slow is not dead: fresh builder activity prevents premature auto-resume.
+      const liveActivityCandidates: number[] = [];
+      const summaryUpdatedMs = Date.parse(s.updatedAt || s.createdAt || "");
+      if (Number.isFinite(summaryUpdatedMs)) liveActivityCandidates.push(summaryUpdatedMs);
+      const memActivityMs = getLatestLiveActivityMs(s.id, s.taskId, true);
+      if (typeof memActivityMs === "number" && memActivityMs <= now) {
+        liveActivityCandidates.push(memActivityMs);
+      }
+      if (s.builderActivity?.lastActivityAtMs && s.builderActivity.lastActivityAtMs <= now) {
+        liveActivityCandidates.push(s.builderActivity.lastActivityAtMs);
+      }
+      const diskTask = s.taskId ? this.readTaskCheckpointSync(s.taskId) : null;
+      if (diskTask?.builderActivity?.lastActivityAtMs && diskTask.builderActivity.lastActivityAtMs <= now) {
+        liveActivityCandidates.push(diskTask.builderActivity.lastActivityAtMs);
+      }
+      const latestActivityMs =
+        liveActivityCandidates.length > 0 ? Math.max(...liveActivityCandidates) : Number.NaN;
+      const isStale =
+        Number.isFinite(latestActivityMs) && now - latestActivityMs > TURN_STALL_WINDOW_MS;
+      if (!isStale) {
         continue;
       }
       // Queued/pre-round-0 threads must not age against the stall window.
@@ -647,11 +774,12 @@ export class ThreadStore {
       if (!thread) {
         continue;
       }
-      if (thread.boardItemId || drainOwnedThreadIds.has(thread.id)) {
+      if (thread.boardItemId || drainOwnedThreadIds.has(thread.id) || thread.resumedToThreadId) {
         continue;
       }
       const outcome = superviseStalledThread(thread, {
         now,
+        lastActivityAtMs: Number.isFinite(latestActivityMs) ? latestActivityMs : undefined,
         isDrainOwnedThread: (id) => Boolean(thread.boardItemId || drainOwnedThreadIds?.has(id)),
         threadAdapter: {
           saveThread: (t) => this.saveThread(t),
@@ -678,6 +806,30 @@ export class ThreadStore {
           markNeedsAttention: () => {
             thread.needsAttention = true;
           },
+          buildStateCapsule: (jobId, t, settleNow) => {
+            const task = this.readTaskCheckpointSync(jobId);
+            return buildResumeStateCapsule({
+              jobId,
+              thread: t,
+              task,
+              now: settleNow,
+            });
+          },
+          abortInFlightTurn: (jobId, threadId) => {
+            abortActiveTurn(threadId);
+            clearTurnActive(threadId);
+            cancelTask(jobId);
+            activeExecutionSet.delete(threadId);
+            activeExecutionSet.delete(jobId);
+            clearBuilderActivity(threadId);
+            clearBuilderActivity(jobId);
+          },
+          settleTaskRecord: (jobId, settleOpts) => {
+            this.settleTaskCheckpointSync(jobId, {
+              ...settleOpts,
+              threadId: thread.id,
+            });
+          },
         },
       });
       if (outcome.action !== "not_stalled" && outcome.action !== "skipped_drain_owned") {
@@ -700,8 +852,14 @@ export class ThreadStore {
     // (not deleted — the set is shared bookkeeping) when the record has
     // been untouched past the same cap.
     const now = Date.now();
+    const superseded = Boolean(thread.resumedToThreadId);
+    const alreadySettled = isSettledThreadStatus(thread.status);
     const presence = getActiveTurn(thread.id);
-    const heartbeatMs = getActiveTurnHeartbeatMs(thread.id);
+    const heartbeatMs = getLatestLiveActivityMs(
+      thread.id,
+      thread.taskId,
+      !superseded && !alreadySettled
+    );
     const diskUpdatedMs = Date.parse(thread.updatedAt || thread.createdAt || "");
     const hasFreshHeartbeat =
       typeof heartbeatMs === "number" &&
@@ -715,7 +873,9 @@ export class ThreadStore {
     }
     let executionLive =
       activeExecutionSet.has(thread.id) ||
-      (thread.taskId ? activeExecutionSet.has(thread.taskId) : false);
+      (!superseded && !alreadySettled && thread.taskId
+        ? activeExecutionSet.has(thread.taskId)
+        : false);
     if (executionLive && isRecordStaleBeyond(effectiveThread, now, ZOMBIE_TURN_AGE_CAP_MS)) {
       executionLive = false;
     }
@@ -741,6 +901,14 @@ export class ThreadStore {
         thread.status = "paused";
       } else {
         thread.status = "stopped";
+        // Record truth: when a thread settles to stopped, its task checkpoint must stop claiming "active".
+        if (thread.taskId && !activeExecutionSet.has(thread.taskId)) {
+          this.settleTaskCheckpointSync(thread.taskId, {
+            status: "stopped",
+            reason: thread.stalledReason || "Linked thread settled without live execution",
+            threadId: thread.id,
+          });
+        }
       }
       if (thread.queuedForExecution) {
         delete thread.queuedForExecution;
@@ -808,6 +976,16 @@ export class ThreadStore {
     } else if (isLive && hasFreshHeartbeat && typeof heartbeatMs === "number") {
       // Apply the in-memory heartbeat timestamp on read without rewriting disk JSON.
       thread.updatedAt = new Date(heartbeatMs).toISOString();
+    }
+
+    // Surface live builder activity on read without mutating disk JSON.
+    const liveBuilderActivity =
+      getBuilderActivity(thread.id) ||
+      (!superseded && !alreadySettled && thread.taskId
+        ? getBuilderActivity(thread.taskId)
+        : null);
+    if (liveBuilderActivity) {
+      thread.builderActivity = liveBuilderActivity;
     }
 
     // TURN-LIVENESS: stamp the derived heartbeat state on the returned record. Derived
@@ -1083,6 +1261,11 @@ export class ThreadStore {
       ...(t.needsAttention !== undefined ? { needsAttention: t.needsAttention } : {}),
       ...(t.stalledReason !== undefined ? { stalledReason: t.stalledReason } : {}),
       ...(t.autoResumeCount !== undefined ? { autoResumeCount: t.autoResumeCount } : {}),
+      ...(t.resumedFromThreadId !== undefined
+        ? { resumedFromThreadId: t.resumedFromThreadId }
+        : {}),
+      ...(t.resumedToThreadId !== undefined ? { resumedToThreadId: t.resumedToThreadId } : {}),
+      ...(t.builderActivity !== undefined ? { builderActivity: t.builderActivity } : {}),
       ...(t.scope !== undefined ? { scope: t.scope } : {}),
       ...(t.hostAccess !== undefined ? { hostAccess: t.hostAccess } : {}),
       traceCount,
@@ -1128,12 +1311,25 @@ export class ThreadStore {
   }
 
   private reconcileSummaryStatus(summary: ThreadSummary): ThreadSummary {
+    const superseded = Boolean(summary.resumedToThreadId);
+    const alreadySettled = isSettledThreadStatus(summary.status);
     const hasActiveTurn = Boolean(getActiveTurn(summary.id));
     const isActivelyRunning =
       activeExecutionSet.has(summary.id) ||
       hasActiveTurn ||
-      (summary.taskId ? activeExecutionSet.has(summary.taskId) : false);
-    const heartbeatMs = getActiveTurnHeartbeatMs(summary.id);
+      (!superseded && !alreadySettled && summary.taskId
+        ? activeExecutionSet.has(summary.taskId)
+        : false);
+    const liveBuilderActivity =
+      getBuilderActivity(summary.id) ||
+      (!superseded && !alreadySettled && summary.taskId
+        ? getBuilderActivity(summary.taskId)
+        : null);
+    const heartbeatMs = getLatestLiveActivityMs(
+      summary.id,
+      summary.taskId,
+      !superseded && !alreadySettled
+    );
     const summaryUpdatedMs = Date.parse(summary.updatedAt || summary.createdAt || "");
     const effectiveUpdatedAt =
       (isActivelyRunning ||
@@ -1144,6 +1340,7 @@ export class ThreadStore {
       (!Number.isFinite(summaryUpdatedMs) || heartbeatMs > summaryUpdatedMs)
         ? new Date(heartbeatMs).toISOString()
         : summary.updatedAt;
+    const effectiveBuilderActivity = liveBuilderActivity || summary.builderActivity;
     const computeSummaryLiveness = (
       status: Thread["status"],
       isLiveOverride: boolean
@@ -1155,6 +1352,7 @@ export class ThreadStore {
           status,
           createdAt: summary.createdAt,
           updatedAt: effectiveUpdatedAt,
+          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
           model: summary.model || "",
           reasoningEffort: summary.reasoningEffort || "low",
           messages: [],
@@ -1163,17 +1361,31 @@ export class ThreadStore {
         isLiveOverride
       );
 
-    if ((isActivelyRunning || summary.hasStreamingMessage) && summary.status !== "running") {
+    if (
+      !superseded &&
+      (isActivelyRunning || summary.hasStreamingMessage) &&
+      summary.status !== "running"
+    ) {
       return {
         ...summary,
         updatedAt: effectiveUpdatedAt,
+        ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
         status: "running",
         liveness: computeSummaryLiveness("running", true),
       };
     }
-    if (summary.status === "running" && !isActivelyRunning && !summary.hasStreamingMessage) {
+    if (
+      summary.status === "running" &&
+      !isActivelyRunning &&
+      !summary.hasStreamingMessage
+    ) {
       if (summary.error) {
-        return { ...summary, status: "failed", liveness: "settled" };
+        return {
+          ...summary,
+          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+          status: "failed",
+          liveness: "settled",
+        };
       }
       if (summary.taskId) {
         try {
@@ -1187,19 +1399,30 @@ export class ThreadStore {
                 data.status === "failed" ||
                 data.status === "completed")
             ) {
-              return { ...summary, status: data.status, liveness: "settled" };
+              return {
+                ...summary,
+                ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+                status: data.status,
+                liveness: "settled",
+              };
             }
           }
         } catch {}
       }
-      return { ...summary, status: "stopped", liveness: "settled" };
+      return {
+        ...summary,
+        ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+        status: "stopped",
+        liveness: "settled",
+      };
     }
     return {
       ...summary,
       updatedAt: effectiveUpdatedAt,
+      ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
       liveness: computeSummaryLiveness(
         summary.status,
-        isActivelyRunning || summary.hasStreamingMessage
+        !superseded && (isActivelyRunning || summary.hasStreamingMessage)
       ),
     };
   }
