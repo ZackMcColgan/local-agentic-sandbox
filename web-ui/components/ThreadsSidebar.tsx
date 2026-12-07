@@ -356,6 +356,7 @@ export function ThreadsSidebar({
                 return "Running";
               if (rawStatus === "active") return "Active";
               if (rawStatus === "paused" || rawStatus === "needs_input") return "Needs Input";
+              if (rawStatus === "blocked") return "Blocked";
               if (rawStatus === "parked") return "Parked";
               if (rawStatus === "stopped") return "Stopped";
               if (rawStatus === "failed") return "Failed";
