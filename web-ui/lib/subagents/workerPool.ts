@@ -28,6 +28,11 @@ import {
   parseByExtension,
   WriteGateError,
 } from "./fileMutationGateway";
+import {
+  buildStructuredDiagnosticVerdict,
+  formatDiagnosticVerdictForBuilder,
+  type StructuredDiagnosticVerdict,
+} from "./diagnosticVerdict";
 import type { BuilderActivityPhase } from "./builderActivity";
 import {
   getCurrentSlotLease,
@@ -70,6 +75,9 @@ export {
   detectProtocolLeak,
   parseByExtension,
   WriteGateError,
+  buildStructuredDiagnosticVerdict,
+  formatDiagnosticVerdictForBuilder,
+  type StructuredDiagnosticVerdict,
 };
 
 export interface ModelRosterConfig {
@@ -156,6 +164,7 @@ export interface CriticReview {
   synthetic?: boolean;
   model?: string;
   verdict?: "approved" | "needs_fix";
+  diagnostics?: StructuredDiagnosticVerdict;
   evidence?: EvidenceItem[];
   assertions?: ContractAssertionResult[];
 }
@@ -1080,6 +1089,8 @@ export class CriticWorker {
       filesChanged?: string[];
       testExitCode?: number;
       testOutput?: string;
+      command?: string;
+      repoRoot?: string;
       noChangeReason?: string;
     },
     options?: {
@@ -1094,22 +1105,32 @@ export class CriticWorker {
     const modelToUse =
       options?.model || this.model || process.env.CRITIC_MODEL || DEFAULT_PRIMARY_MODEL;
 
-    // Guardrail 3: Ground-truth override, fail-closed (captain-claw R1 pattern)
-    // If test suite exited non-zero, immediately return needs_fix WITHOUT calling the model
+    // Guardrail 3: Ground-truth override, fail-closed
+    // If test suite exited non-zero, immediately return structured needs_fix WITHOUT calling the model
     const testExitCode =
       diffContext.testExitCode ??
       options?.testExitCode ??
       (milestone.testsFailed && milestone.testsFailed > 0 ? 1 : undefined);
     if (testExitCode !== undefined && testExitCode !== 0) {
+      const command =
+        diffContext.command ||
+        (milestone.acceptanceCriteria || []).find((c) => c.command)?.command ||
+        (milestone.testFile ? `npx tsx --test ${milestone.testFile}` : "test");
+      const diagnostics = buildStructuredDiagnosticVerdict({
+        command,
+        exitCode: testExitCode,
+        output: diffContext.testOutput || milestone.lastError || "",
+        repoRoot: diffContext.repoRoot,
+        fallbackFile: diffContext.filesChanged?.[0] || milestone.plannedFiles?.[0],
+      });
       return {
         approved: false,
-        feedback: [
-          `Ground-truth override (captain-claw R1 pattern): Test suite exited non-zero (exit code ${testExitCode}). Tests are ground truth; model cannot override failing tests. Returning needs_fix immediately.`,
-        ],
+        feedback: [formatDiagnosticVerdictForBuilder(diagnostics)],
         abstained: false,
         synthetic: false,
         model: modelToUse,
         verdict: "needs_fix",
+        diagnostics,
       };
     }
 
