@@ -1522,8 +1522,29 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("lib/threads/inAppSupervisor") ||
       p.includes("inAppSupervisor.test.ts") ||
-      p.includes("inAppSupervisorWiring.test.ts"),
-    tests: ["tests/inAppSupervisor.test.ts", "tests/inAppSupervisorWiring.test.ts"],
+      p.includes("inAppSupervisorWiring.test.ts") ||
+      p.includes("resumeFidelity.test.ts"),
+    tests: [
+      "tests/inAppSupervisor.test.ts",
+      "tests/inAppSupervisorWiring.test.ts",
+      "tests/resumeFidelity.test.ts",
+    ],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/builderActivity") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("lib/subagents/supervisor") ||
+      p.includes("lib/subagents/patchCore") ||
+      p.includes("host-bridge/replaceString") ||
+      p.includes("bankOrReportHeartbeat.test.ts") ||
+      p.includes("progressSignalsReality.test.ts") ||
+      p.includes("smallPatchDiscipline.test.ts"),
+    tests: [
+      "tests/bankOrReportHeartbeat.test.ts",
+      "tests/progressSignalsReality.test.ts",
+      "tests/smallPatchDiscipline.test.ts",
+    ],
   },
   {
     match: (p) =>
