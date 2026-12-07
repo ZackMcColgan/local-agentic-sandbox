@@ -496,6 +496,12 @@ export function createProductionStepExecutor(
                   emitActivity("thinking", snippet ? `Reasoning: ${snippet}` : `Reasoning on ${milestone.id}`);
                   options?.onThinkingChunk?.(chunk, totalThinking);
                 },
+                onActivity: (act) => {
+                  emitActivity(act.phase, act.activity, {
+                    targetFile: act.targetFile,
+                    tool: act.tool,
+                  });
+                },
               });
             },
           });
