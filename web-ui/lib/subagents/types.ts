@@ -101,6 +101,7 @@ export interface Milestone {
   tokenThroughput?: { promptTokens?: number; completionTokens?: number; tokensPerSecond?: number };
   toolchain?: ToolchainType;
   lastError?: string;
+  lastVerdict?: StructuredDiagnosticVerdict;
 }
 
 export interface AmbiguityFlag {
@@ -120,6 +121,7 @@ import type { CompletionStamp, VerificationGap } from "../finishVerification";
 import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivity";
 import type { ResumeStateCapsule } from "../threads/types";
 import type { JobTokenRollup } from "../tokenEconomics";
+import type { StructuredDiagnosticVerdict } from "./diagnosticVerdict";
 
 export interface CheckpointState {
   completionStamp?: CompletionStamp;
