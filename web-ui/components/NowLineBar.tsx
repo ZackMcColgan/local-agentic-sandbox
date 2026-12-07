@@ -22,13 +22,15 @@ export function NowLineBar(props: NowLineBarProps) {
 
   const dotClass = state.stallLabel
     ? "bg-rose-500"
-    : state.isStreaming
-      ? "bg-emerald-500 animate-pulse"
-      : state.outcomeTone === "error"
-        ? "bg-rose-500"
-        : state.outcomeTone === "stopped" || state.outcomeTone === "incomplete"
-          ? "bg-zinc-400"
-          : "bg-emerald-500";
+    : state.warningLabel
+      ? "bg-zinc-400"
+      : state.isStreaming
+        ? "bg-emerald-500 animate-pulse"
+        : state.outcomeTone === "error"
+          ? "bg-rose-500"
+          : state.outcomeTone === "stopped" || state.outcomeTone === "incomplete"
+            ? "bg-zinc-400"
+            : "bg-emerald-500";
 
   const labelClass = state.isStreaming
     ? "text-emerald-700 dark:text-emerald-400"
@@ -54,6 +56,17 @@ export function NowLineBar(props: NowLineBarProps) {
               className="text-rose-700 dark:text-rose-400 font-semibold shrink-0"
             >
               {state.stallLabel}
+            </span>
+          </>
+        )}
+        {!state.stallLabel && state.warningLabel && (
+          <>
+            <span className="text-zinc-600 dark:text-zinc-400 shrink-0">·</span>
+            <span
+              data-testid="now-line-warning"
+              className="text-zinc-700 dark:text-zinc-300 font-semibold shrink-0"
+            >
+              {state.warningLabel}
             </span>
           </>
         )}
