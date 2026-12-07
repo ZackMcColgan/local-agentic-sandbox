@@ -5,6 +5,8 @@ import { OvernightSupervisor, cancelTask } from "../subagents/supervisor";
 import {
   clearBuilderActivity,
   getBuilderActivity,
+  listUncommittedWorktreeFiles,
+  readRecentWorktreeCommits,
 } from "../subagents/builderActivity";
 import { estimateTokens, CHAT_CONTEXT_BUDGET_TOKENS } from "../contextBudget";
 import { COMPACTION_THRESHOLD_RATIO } from "../modelLimits";
@@ -808,10 +810,14 @@ export class ThreadStore {
           },
           buildStateCapsule: (jobId, t, settleNow) => {
             const task = this.readTaskCheckpointSync(jobId);
+            const worktreePath = (task as (TaskManifest & { worktreePath?: string }) | null)
+              ?.worktreePath;
             return buildResumeStateCapsule({
               jobId,
               thread: t,
               task,
+              recentCommits: readRecentWorktreeCommits(worktreePath),
+              uncommittedFiles: listUncommittedWorktreeFiles(worktreePath),
               now: settleNow,
             });
           },
