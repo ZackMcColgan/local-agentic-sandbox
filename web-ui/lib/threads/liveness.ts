@@ -14,9 +14,24 @@ export const TURN_STALL_WINDOW_MS = STALL_WINDOW_MS;
  */
 export const ZOMBIE_TURN_AGE_CAP_MS = 6 * 60 * 60 * 1000;
 
+function getThreadLastActivityMs(thread: Thread): number {
+  const updatedMs = Date.parse(thread.updatedAt || thread.createdAt || "");
+  const hbMs =
+    typeof thread.builderActivity?.lastActivityAtMs === "number" &&
+    Number.isFinite(thread.builderActivity.lastActivityAtMs)
+      ? thread.builderActivity.lastActivityAtMs
+      : thread.builderActivity?.lastActivityAt
+        ? Date.parse(thread.builderActivity.lastActivityAt)
+        : Number.NaN;
+  if (Number.isFinite(updatedMs) && Number.isFinite(hbMs)) {
+    return Math.max(updatedMs, hbMs);
+  }
+  return Number.isFinite(hbMs) ? hbMs : updatedMs;
+}
+
 /** True when the thread record has not been touched for longer than windowMs. */
 export function isRecordStaleBeyond(thread: Thread, now: number, windowMs: number): boolean {
-  const touchedAt = Date.parse(thread.updatedAt || thread.createdAt || "");
+  const touchedAt = getThreadLastActivityMs(thread);
   if (!Number.isFinite(touchedAt)) return false;
   return now - touchedAt > windowMs;
 }
@@ -54,7 +69,7 @@ export function computeTurnLiveness(
   if (!isLive) return "settled";
   // Queued/pre-round-0 wait must not age against the stall window.
   if (thread.queuedForExecution) return "alive";
-  const touchedAt = Date.parse(thread.updatedAt || thread.createdAt || "");
+  const touchedAt = getThreadLastActivityMs(thread);
   if (!Number.isFinite(touchedAt)) return "stalled";
   return now - touchedAt <= TURN_STALL_WINDOW_MS ? "alive" : "stalled";
 }
