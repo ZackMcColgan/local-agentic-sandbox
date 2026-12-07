@@ -9,7 +9,7 @@
  */
 
 import type { TaskManifest, Milestone } from "./subagents/types";
-import type { BuilderActivityHeartbeat } from "./subagents/builderActivity";
+import type { BankCommitFileStat, BuilderActivityHeartbeat } from "./subagents/builderActivity";
 import type {
   RoundNarrationSegment,
   ThinkingSegment,
@@ -85,21 +85,54 @@ function extractAnalyzingText(message: string): string {
   return message.replace(/^Analyzing:\s*/i, "").trim();
 }
 
+function normalizeStatPathKey(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function findCommitFileStat(
+  fileStats: BankCommitFileStat[] | undefined,
+  filePath: string
+): BankCommitFileStat | undefined {
+  if (!Array.isArray(fileStats) || fileStats.length === 0) return undefined;
+  const targetKey = normalizeStatPathKey(filePath);
+  const exact = fileStats.find((s) => normalizeStatPathKey(s.path) === targetKey);
+  if (exact) return exact;
+  return fileStats.find((s) => {
+    const k = normalizeStatPathKey(s.path);
+    return targetKey.endsWith(`/${k}`) || k.endsWith(`/${targetKey}`);
+  });
+}
+
 function buildMilestoneWriteTraces(m: Milestone, round: number): TimelineTraceInput[] {
   const traces: TimelineTraceInput[] = [];
-  const seenFiles = new Set<string>();
-  const diffText = m.diff || m.diffSummary;
+  const bankedFiles = new Set<string>();
 
   if (Array.isArray(m.bankedCommits) && m.bankedCommits.length > 0) {
     for (const commit of m.bankedCommits) {
       const files = Array.isArray(commit.files) ? commit.files : [];
       for (const filePath of files) {
-        if (!filePath || seenFiles.has(filePath)) continue;
-        seenFiles.add(filePath);
+        if (!filePath) continue;
+        bankedFiles.add(normalizeStatPathKey(filePath));
+        const stat = findCommitFileStat(commit.fileStats, filePath);
+        const result: Record<string, unknown> = {
+          message: commit.message || "Banked commit",
+          ...(commit.sha ? { commitSha: commit.sha } : {}),
+        };
+        if (stat) {
+          if (stat.binary) {
+            result.binary = true;
+          } else {
+            result.addedLines = stat.addedLines;
+            result.removedLines = stat.removedLines;
+            if (stat.diff) {
+              result.diff = stat.diff;
+            }
+          }
+        }
         traces.push({
           tool: "workspace_patch_file",
           args: { path: filePath },
-          result: diffText ? { diff: diffText } : { message: commit.message || "Banked commit" },
+          result,
           timestamp: commit.timestamp || m.completedAt || m.startedAt,
           status: "complete",
           round,
@@ -112,13 +145,16 @@ function buildMilestoneWriteTraces(m: Milestone, round: number): TimelineTraceIn
     ...(Array.isArray(m.modifiedFiles) ? m.modifiedFiles : []),
     ...(m.status === "completed" && Array.isArray(m.plannedFiles) ? m.plannedFiles : []),
   ];
+  const seenFallback = new Set<string>();
   for (const filePath of candidateFiles) {
-    if (!filePath || seenFiles.has(filePath)) continue;
-    seenFiles.add(filePath);
+    if (!filePath) continue;
+    const key = normalizeStatPathKey(filePath);
+    if (bankedFiles.has(key) || seenFallback.has(key)) continue;
+    seenFallback.add(key);
     traces.push({
       tool: "workspace_patch_file",
       args: { path: filePath },
-      result: diffText ? { diff: diffText } : { ok: true },
+      result: { ok: true },
       timestamp: m.completedAt || m.startedAt,
       status: m.status === "completed" ? "complete" : "running",
       round,
