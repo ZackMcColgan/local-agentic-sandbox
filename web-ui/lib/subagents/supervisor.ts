@@ -762,8 +762,16 @@ export class OvernightSupervisor {
                 milestone.commitSha = info.commitSha;
                 milestone.lastBankedAt = nowIso;
                 if (info.files.length > 0) {
-                  const merged = new Set([...(milestone.modifiedFiles || []), ...info.files]);
-                  milestone.modifiedFiles = Array.from(merged);
+                  const filesForManifest = options?.gitOps
+                    ? info.files.filter((f) => fs.existsSync(path.resolve(effectiveRepoRoot, f)))
+                    : info.files;
+                  if (filesForManifest.length > 0) {
+                    const merged = new Set([
+                      ...(milestone.modifiedFiles || []),
+                      ...filesForManifest,
+                    ]);
+                    milestone.modifiedFiles = Array.from(merged);
+                  }
                 }
                 task.journal.push({
                   timestamp: nowIso,
