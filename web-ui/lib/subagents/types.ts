@@ -82,7 +82,11 @@ export interface Milestone {
   plannedFiles?: string[];
   skipCriticOnValidSyntax?: boolean;
   taskComplexity?: TaskComplexity;
+  startedAt?: string;
   completedAt?: string;
+  bankedCommits?: BankCommitRecord[];
+  lastBankedAt?: string;
+  blockers?: Array<{ timestamp: string; reason: string }>;
   /**
    * Provenance: true when any output for this milestone came from the deterministic
    * FAST_GRAPH_TEST fallback instead of a real model. Never true in production.
@@ -113,6 +117,7 @@ export interface AmbiguityFlag {
 }
 
 import type { CompletionStamp, VerificationGap } from "../finishVerification";
+import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivity";
 
 export interface CheckpointState {
   completionStamp?: CompletionStamp;
@@ -196,6 +201,7 @@ export interface TaskManifest {
   projectName?: string;
   projectRoot?: string;
   reviewUrl?: string;
+  builderActivity?: BuilderActivityHeartbeat;
 }
 
 export interface MorningReport {
