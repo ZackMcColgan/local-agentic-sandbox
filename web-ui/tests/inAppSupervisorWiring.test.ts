@@ -141,7 +141,9 @@ describe("inAppSupervisor production wiring (ThreadStore.sweepStalledThreads)", 
       assert.ok(updated.resumedToThreadId, "expected resumedToThreadId to be set");
       assert.equal(dispatched.length, 1);
       assert.equal(dispatched[0].threadId, updated.resumedToThreadId);
-      assert.match(dispatched[0].prompt, /read the job runlog and `git log`/i);
+      assert.match(dispatched[0].prompt, /\[STATE CAPSULE\]/);
+      assert.match(dispatched[0].prompt, /Exact next step:/i);
+      assert.doesNotMatch(dispatched[0].prompt, /read the job runlog and `git log`/i);
     } finally {
       store.stopSupervisorSweep();
       cleanup();
@@ -186,7 +188,9 @@ describe("inAppSupervisor production wiring (ThreadStore.sweepStalledThreads)", 
       assert.ok(Array.isArray(parsed.messages), "expected messages array in /api/chat payload");
       assert.equal(parsed.messages.length, 1);
       assert.equal(parsed.messages[0].role, "user");
-      assert.match(parsed.messages[0].content, /read the job runlog and `git log`/i);
+      assert.match(parsed.messages[0].content, /\[STATE CAPSULE\]/);
+      assert.match(parsed.messages[0].content, /Exact next step:/i);
+      assert.doesNotMatch(parsed.messages[0].content, /read the job runlog and `git log`/i);
     } finally {
       globalThis.fetch = originalFetch;
       store.stopSupervisorSweep();
