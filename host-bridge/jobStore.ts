@@ -127,28 +127,27 @@ export class JobStore {
         kill();
       } catch {}
     }
-    // For jobs that have not spawned yet (or non-powershell tools), the
-    // killFns registration may not exist; stamp cancelled immediately so the
-    // executor settles and no orphan work continues behind this id.
-    if (!this.killFns.has(id)) {
-      rec.status = "cancelled";
-      rec.finishedAt = Date.now();
-      rec.error = "Job cancelled before completion.";
-      this.persist();
-    }
     return true;
   }
 
   /**
    * Stop-reaping: cancel every in-flight job owned by a thread/turn key and
    * kill their process trees. Synchronous so the host executor is immediately
-   * free when this call returns. Returns the cancelled job ids.
+   * free when this call returns. Jobs whose process tree has not spawned yet
+   * (or that the executor will never report on) are stamped here. Returns the
+   * cancelled job ids.
    */
   cancelOwnerJobs(ownerKey: string): string[] {
     const active = this.activeForOwner(ownerKey);
     const cancelled: string[] = [];
     for (const rec of active) {
-      if (this.cancelJob(rec.id)) cancelled.push(rec.id);
+      if (this.cancelJob(rec.id) && !this.killFns.has(rec.id)) {
+        rec.status = "cancelled";
+        rec.finishedAt = Date.now();
+        rec.error = "Job cancelled (thread stopped).";
+        this.persist();
+      }
+      cancelled.push(rec.id);
     }
     return cancelled;
   }
@@ -264,6 +263,14 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
       clearTimeout(timer);
       store.unregisterKill(rec.id);
       const exitCode = code ?? (code === null ? -1 : 0);
+      // If the daemon already stamped a terminal status while this process
+      // was being torn down (shutdown interrupted / orphan recovery), keep
+      // that verdict instead of overwriting it from the close callback.
+      const current = store.get(rec.id)?.status;
+      if (current && current !== "pending" && current !== "running") {
+        resolve();
+        return;
+      }
       if (cancelled) {
         store.update(rec.id, {
           status: "cancelled",
