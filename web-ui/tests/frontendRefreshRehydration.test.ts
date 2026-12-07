@@ -222,7 +222,14 @@ describe("Fix 5 — Frontend Render-on-Refresh Dashboard Rehydration Suite", () 
     });
 
     const initialHtml = container.innerHTML;
-    assert.ok(initialHtml.includes("Live run"), "Live run block header rendered on initial load");
+    assert.ok(
+      initialHtml.includes('data-testid="activity-timeline"'),
+      "Unified ActivityTimeline rendered on initial load"
+    );
+    assert.ok(
+      initialHtml.includes("Milestone checklist"),
+      "Integrated milestone checklist rendered on initial load"
+    );
     assert.ok(
       initialHtml.includes("Superset Architecture Diagram"),
       "Current milestone rendered on initial load"
@@ -255,8 +262,15 @@ describe("Fix 5 — Frontend Render-on-Refresh Dashboard Rehydration Suite", () 
 
     const refreshedHtml = container.innerHTML;
 
-    // Assert Live run block and Stop run restored
-    assert.ok(refreshedHtml.includes("Live run"), "Live run block restored on refresh");
+    // Assert unified ActivityTimeline, milestone checklist, and Stop run restored
+    assert.ok(
+      refreshedHtml.includes('data-testid="activity-timeline"'),
+      "Unified ActivityTimeline restored on refresh"
+    );
+    assert.ok(
+      refreshedHtml.includes("Milestone checklist"),
+      "Integrated milestone checklist restored on refresh"
+    );
     assert.ok(refreshedHtml.includes("Stop run"), "Stop run button restored on refresh");
 
     // Assert Milestones restored
