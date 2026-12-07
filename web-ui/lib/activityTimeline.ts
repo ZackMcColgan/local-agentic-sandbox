@@ -23,10 +23,28 @@ export interface RoundNarrationSegment {
 
 export interface TimelineWriteDiff {
   filePath: string;
-  addedLines: number;
-  removedLines: number;
+  hasStats?: boolean;
+  addedLines?: number;
+  removedLines?: number;
+  binary?: boolean;
   diffText?: string;
   synthesized?: boolean;
+}
+
+/**
+ * Returns true only when a TimelineWriteDiff carries honest numeric line stats
+ * (never binary, never explicitly hasStats: false, and both counts are finite numbers).
+ */
+export function hasWriteDiffStats(diff: TimelineWriteDiff | undefined): boolean {
+  if (!diff) return false;
+  if (diff.binary) return false;
+  if (diff.hasStats === false) return false;
+  return (
+    typeof diff.addedLines === "number" &&
+    Number.isFinite(diff.addedLines) &&
+    typeof diff.removedLines === "number" &&
+    Number.isFinite(diff.removedLines)
+  );
 }
 
 export interface TimelineTraceInput {
@@ -571,32 +589,36 @@ export function extractWriteDiffFromTrace(
 
   let diffText: string | undefined;
   let synthesized = false;
+  let binary = false;
   let addedLines: number | undefined;
   let removedLines: number | undefined;
 
   if (trace.result && typeof trace.result === "object") {
     const obj = trace.result as Record<string, unknown>;
+    if (obj.binary === true) {
+      binary = true;
+    }
     if (typeof obj.diff === "string" && obj.diff.trim()) {
       diffText = obj.diff;
     } else if (typeof obj.unifiedDiff === "string" && obj.unifiedDiff.trim()) {
       diffText = obj.unifiedDiff;
     }
-    if (typeof obj.addedLines === "number" && Number.isFinite(obj.addedLines)) {
+    if (!binary && typeof obj.addedLines === "number" && Number.isFinite(obj.addedLines)) {
       addedLines = obj.addedLines;
     }
-    if (typeof obj.removedLines === "number" && Number.isFinite(obj.removedLines)) {
+    if (!binary && typeof obj.removedLines === "number" && Number.isFinite(obj.removedLines)) {
       removedLines = obj.removedLines;
     }
   }
 
-  if (diffText && (addedLines === undefined || removedLines === undefined)) {
+  if (!binary && diffText && (addedLines === undefined || removedLines === undefined)) {
     const counted = countDiffLines(diffText);
     addedLines = addedLines ?? counted.addedLines;
     removedLines = removedLines ?? counted.removedLines;
   }
 
   // Support host_replace_string (oldString/newString) and patch-style pairs when both old and new strings are provided
-  if (!diffText && trace.args) {
+  if (!binary && !diffText && trace.args) {
     const oldText =
       typeof trace.args.oldString === "string"
         ? trace.args.oldString
@@ -643,7 +665,13 @@ export function extractWriteDiffFromTrace(
         ? trace.args.newContent
         : undefined;
 
-  if (!diffText && fullWrittenContent && !hasReplacementArg && (removedLines ?? 0) === 0) {
+  if (
+    !binary &&
+    !diffText &&
+    fullWrittenContent &&
+    !hasReplacementArg &&
+    (removedLines === undefined || removedLines === 0)
+  ) {
     const lines = fullWrittenContent.split("\n");
     diffText = `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}`;
     synthesized = true;
@@ -651,7 +679,7 @@ export function extractWriteDiffFromTrace(
     removedLines = removedLines ?? 0;
   }
 
-  if (addedLines === undefined && removedLines === undefined) {
+  if (!binary && addedLines === undefined && removedLines === undefined) {
     const content = readStringArg(trace.args, [
       "content",
       "newContent",
@@ -664,10 +692,18 @@ export function extractWriteDiffFromTrace(
     }
   }
 
+  const hasStats =
+    !binary &&
+    typeof addedLines === "number" &&
+    Number.isFinite(addedLines) &&
+    typeof removedLines === "number" &&
+    Number.isFinite(removedLines);
+
   return {
     filePath,
-    addedLines: addedLines ?? 0,
-    removedLines: removedLines ?? 0,
+    hasStats,
+    ...(hasStats ? { addedLines, removedLines } : {}),
+    ...(binary ? { binary: true } : {}),
     ...(diffText ? { diffText } : {}),
     ...(synthesized ? { synthesized: true } : {}),
   };
@@ -675,7 +711,8 @@ export function extractWriteDiffFromTrace(
 
 /**
  * Coalesces repeated TimelineWriteDiff entries for the same normalized file path
- * into one entry with summed +/- and merged/latest diff text.
+ * into one entry with summed +/- and merged/latest diff text. Never coerces
+ * missing stats to 0.
  */
 export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): TimelineWriteDiff[] {
   if (!Array.isArray(diffs) || diffs.length === 0) return [];
@@ -685,7 +722,15 @@ export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): Timeline
     const key = normalizeTimelinePath(diff.filePath);
     const existing = byPath.get(key);
     if (!existing) {
-      byPath.set(key, { ...diff });
+      const statsPresent = hasWriteDiffStats(diff);
+      byPath.set(key, {
+        filePath: diff.filePath,
+        hasStats: statsPresent,
+        ...(statsPresent ? { addedLines: diff.addedLines, removedLines: diff.removedLines } : {}),
+        ...(diff.binary ? { binary: true } : {}),
+        ...(diff.diffText ? { diffText: diff.diffText } : {}),
+        ...(diff.synthesized ? { synthesized: true } : {}),
+      });
       continue;
     }
     const mergedDiffText =
@@ -694,10 +739,21 @@ export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): Timeline
           ? `${existing.diffText}\n${diff.diffText}`
           : diff.diffText
         : diff.diffText || existing.diffText;
+    const mergedBinary = Boolean(existing.binary || diff.binary);
+    const existingHas = hasWriteDiffStats(existing);
+    const nextHas = hasWriteDiffStats(diff);
+    const mergedHasStats = !mergedBinary && (existingHas || nextHas);
     byPath.set(key, {
       filePath: diff.filePath,
-      addedLines: (existing.addedLines || 0) + (diff.addedLines || 0),
-      removedLines: (existing.removedLines || 0) + (diff.removedLines || 0),
+      hasStats: mergedHasStats,
+      ...(mergedHasStats
+        ? {
+            addedLines: (existingHas ? existing.addedLines! : 0) + (nextHas ? diff.addedLines! : 0),
+            removedLines:
+              (existingHas ? existing.removedLines! : 0) + (nextHas ? diff.removedLines! : 0),
+          }
+        : {}),
+      ...(mergedBinary ? { binary: true } : {}),
       ...(mergedDiffText ? { diffText: mergedDiffText } : {}),
       ...(existing.synthesized && diff.synthesized ? { synthesized: true } : {}),
     });
