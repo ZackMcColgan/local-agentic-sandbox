@@ -3,7 +3,11 @@
  * Every metric is derived from recorded data; anything not derivable is omitted.
  */
 
-import { extractWriteDiffFromTrace, type TimelineTraceInput } from "./activityTimeline";
+import {
+  extractWriteDiffFromTrace,
+  hasWriteDiffStats,
+  type TimelineTraceInput,
+} from "./activityTimeline";
 import { computeAverageTokPerSec, sumRoundGenerationMs } from "./turnSpeed";
 
 export interface StintRecordInput {
@@ -19,8 +23,8 @@ export interface StintRecordInput {
 
 export interface StintFilesSummary {
   count: number;
-  addedLines: number;
-  removedLines: number;
+  addedLines?: number;
+  removedLines?: number;
 }
 
 export interface StintTestsSummary {
@@ -193,17 +197,25 @@ export function deriveStintMetrics(input: StintRecordInput): StintMetrics | null
   const fileSet = new Set<string>();
   let addedLines = 0;
   let removedLines = 0;
+  let hasAnyFileStats = false;
   for (const trace of traces) {
     const diff = extractWriteDiffFromTrace(trace);
     if (!diff) continue;
     const norm = diff.filePath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
     const key = /^[A-Za-z]:\//.test(norm) ? norm[0].toLowerCase() + norm.slice(1) : norm;
     fileSet.add(key);
-    addedLines += diff.addedLines;
-    removedLines += diff.removedLines;
+    if (hasWriteDiffStats(diff)) {
+      hasAnyFileStats = true;
+      addedLines += diff.addedLines!;
+      removedLines += diff.removedLines!;
+    }
   }
   const files: StintFilesSummary | undefined =
-    fileSet.size > 0 ? { count: fileSet.size, addedLines, removedLines } : undefined;
+    fileSet.size > 0
+      ? hasAnyFileStats
+        ? { count: fileSet.size, addedLines, removedLines }
+        : { count: fileSet.size }
+      : undefined;
 
   const tests =
     input.testSummary && (input.testSummary.passed > 0 || input.testSummary.failed > 0)
