@@ -229,7 +229,8 @@ export async function GET(req: Request) {
   for (const dt of diskTasks) {
     normalizeMilestoneProgressStates(dt.milestones);
     // Attach fresh live builder activity if available
-    const liveHb = getBuilderActivity(dt.taskId) || (dt.threadId ? getBuilderActivity(dt.threadId) : null);
+    const liveHb =
+      getBuilderActivity(dt.taskId) || (dt.threadId ? getBuilderActivity(dt.threadId) : null);
     if (liveHb) {
       dt.builderActivity = liveHb;
     }
@@ -241,7 +242,11 @@ export async function GET(req: Request) {
       if (dt.threadId) {
         try {
           const linkedThread = await threadStore.getThread(dt.threadId);
-          if (linkedThread && linkedThread.status !== "active" && linkedThread.status !== "running") {
+          if (
+            linkedThread &&
+            linkedThread.status !== "active" &&
+            linkedThread.status !== "running"
+          ) {
             dt.status =
               linkedThread.status === "failed"
                 ? "failed"

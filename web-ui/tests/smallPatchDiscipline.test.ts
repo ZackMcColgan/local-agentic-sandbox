@@ -17,10 +17,7 @@ import {
   MAX_PATCH_OPERATION_CHARS as HOST_MAX_PATCH_OPERATION_CHARS,
   applyReplaceString,
 } from "../../host-bridge/replaceString";
-import {
-  OvernightSupervisor,
-  createProductionStepExecutor,
-} from "../lib/subagents/supervisor";
+import { OvernightSupervisor, createProductionStepExecutor } from "../lib/subagents/supervisor";
 import { WorkerPool, createBuilderWorker } from "../lib/subagents/workerPool";
 import type { Milestone, TaskManifest } from "../lib/subagents/types";
 
@@ -75,7 +72,8 @@ describe("Fix 4 — Enforced small-patch discipline", () => {
     assert.equal(fs.readFileSync(target, "utf8"), original, "file must remain untouched");
 
     await assert.rejects(
-      () => mcpWorkspacePatchFile(dir, "sample.ts", [{ search: original, replace: hugeReplacement }]),
+      () =>
+        mcpWorkspacePatchFile(dir, "sample.ts", [{ search: original, replace: hugeReplacement }]),
       /Patch size limit exceeded.*MAX_PATCH_OPERATION_CHARS/
     );
     assert.equal(fs.readFileSync(target, "utf8"), original, "file must remain untouched");

@@ -747,7 +747,10 @@ export class ThreadStore {
         liveActivityCandidates.push(s.builderActivity.lastActivityAtMs);
       }
       const diskTask = s.taskId ? this.readTaskCheckpointSync(s.taskId) : null;
-      if (diskTask?.builderActivity?.lastActivityAtMs && diskTask.builderActivity.lastActivityAtMs <= now) {
+      if (
+        diskTask?.builderActivity?.lastActivityAtMs &&
+        diskTask.builderActivity.lastActivityAtMs <= now
+      ) {
         liveActivityCandidates.push(diskTask.builderActivity.lastActivityAtMs);
       }
       const latestActivityMs =
@@ -987,9 +990,7 @@ export class ThreadStore {
     // Surface live builder activity on read without mutating disk JSON.
     const liveBuilderActivity =
       getBuilderActivity(thread.id) ||
-      (!superseded && !alreadySettled && thread.taskId
-        ? getBuilderActivity(thread.taskId)
-        : null);
+      (!superseded && !alreadySettled && thread.taskId ? getBuilderActivity(thread.taskId) : null);
     if (liveBuilderActivity) {
       thread.builderActivity = liveBuilderActivity;
     }
@@ -1380,11 +1381,7 @@ export class ThreadStore {
         liveness: computeSummaryLiveness("running", true),
       };
     }
-    if (
-      summary.status === "running" &&
-      !isActivelyRunning &&
-      !summary.hasStreamingMessage
-    ) {
+    if (summary.status === "running" && !isActivelyRunning && !summary.hasStreamingMessage) {
       if (summary.error) {
         return {
           ...summary,

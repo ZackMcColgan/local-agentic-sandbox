@@ -67,10 +67,7 @@ function isTurnStreaming(thread: Thread): boolean {
   return Boolean(thread.messages?.some((m) => m.role === "assistant" && m.status === "streaming"));
 }
 
-function resolveEffectiveLastActivityAtMs(
-  thread: Thread,
-  opts?: StallDetectionOptions
-): number {
+function resolveEffectiveLastActivityAtMs(thread: Thread, opts?: StallDetectionOptions): number {
   const candidates: number[] = [];
   const recordMs = Date.parse(thread.updatedAt || thread.createdAt || "");
   if (Number.isFinite(recordMs)) candidates.push(recordMs);
@@ -214,7 +211,10 @@ export function buildResumeStateCapsule(params: {
   if (task && Array.isArray(task.checkpoints)) {
     for (const cp of task.checkpoints) {
       if (cp.gitHeadSha && cp.gitHeadSha !== "HEAD" && !commitMap.has(cp.gitHeadSha)) {
-        commitMap.set(cp.gitHeadSha, { sha: cp.gitHeadSha, message: `checkpoint ${cp.milestoneId}` });
+        commitMap.set(cp.gitHeadSha, {
+          sha: cp.gitHeadSha,
+          message: `checkpoint ${cp.milestoneId}`,
+        });
       }
     }
   }
@@ -222,7 +222,8 @@ export function buildResumeStateCapsule(params: {
   // Fallback to thread diffs if task manifest did not list files
   for (const msg of thread.messages || []) {
     for (const diff of msg.diffs || []) {
-      const diffPath = (diff as { filePath?: string; path?: string }).filePath ||
+      const diffPath =
+        (diff as { filePath?: string; path?: string }).filePath ||
         (diff as { filePath?: string; path?: string }).path;
       if (diffPath && diffPath.trim()) {
         fileSet.add(diffPath.trim());
@@ -358,9 +359,7 @@ export function buildRegroundingBrief(
           .join("; ")
       : "none";
   const filesSummary =
-    effectiveCapsule.banked.files.length > 0
-      ? effectiveCapsule.banked.files.join(", ")
-      : "none";
+    effectiveCapsule.banked.files.length > 0 ? effectiveCapsule.banked.files.join(", ") : "none";
   const completedSummary =
     effectiveCapsule.banked.completedMilestones.length > 0
       ? effectiveCapsule.banked.completedMilestones.join("; ")

@@ -17,10 +17,7 @@ import {
   detectStalledTurn,
 } from "../lib/threads/inAppSupervisor";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
-import {
-  recordBuilderActivity,
-  clearBuilderActivity,
-} from "../lib/subagents/builderActivity";
+import { recordBuilderActivity, clearBuilderActivity } from "../lib/subagents/builderActivity";
 import { mergeThreadsIntoBoard } from "../lib/board/mergeThreadsIntoBoard";
 import type { TaskManifest } from "../lib/subagents/types";
 
@@ -204,7 +201,13 @@ describe("Fix 2 — Resume fidelity (state capsule, live-activity guard, settled
         reasoningEffort: "high",
         messages: [
           { id: "m1", role: "user", content: "Build it", timestamp: staleIso },
-          { id: "m2", role: "assistant", content: "Working...", status: "streaming", timestamp: staleIso },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "Working...",
+            status: "streaming",
+            timestamp: staleIso,
+          },
         ],
       };
       // Write stale updatedAt directly to disk to simulate long in-flight turn without thread JSON rewrites
@@ -316,7 +319,13 @@ describe("Fix 2 — Resume fidelity (state capsule, live-activity guard, settled
         reasoningEffort: "high",
         messages: [
           { id: "m1", role: "user", content: "Build mod", timestamp: staleIso },
-          { id: "m2", role: "assistant", content: "Working...", status: "streaming", timestamp: staleIso },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "Working...",
+            status: "streaming",
+            timestamp: staleIso,
+          },
         ],
       };
       fs.writeFileSync(path.join(dir, `${threadId}.json`), JSON.stringify(thread, null, 2), "utf8");
@@ -346,7 +355,11 @@ describe("Fix 2 — Resume fidelity (state capsule, live-activity guard, settled
       // 3. Task record on disk stopped claiming "active"
       const diskTask = await supervisor.resumeTaskFromCheckpoint(jobId);
       assert.ok(diskTask);
-      assert.notEqual(diskTask.status, "active", "settled thread's task record must stop claiming active");
+      assert.notEqual(
+        diskTask.status,
+        "active",
+        "settled thread's task record must stop claiming active"
+      );
       assert.equal(diskTask.status, "stopped");
       assert.ok(diskTask.resumeStateCapsule, "task record must store settle-time state capsule");
       assert.ok(

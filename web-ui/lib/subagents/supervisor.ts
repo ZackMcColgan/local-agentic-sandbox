@@ -726,8 +726,7 @@ export class OvernightSupervisor {
               const hasExplicitOrIsolatedRepo = Boolean(
                 explicitRepoRoot || task.gitOpsBranchCreated
               );
-              const effectiveBankIntervalMs =
-                options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
+              const effectiveBankIntervalMs = options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
               const bankWatchdog = new BankOrReportWatchdog({
                 milestoneId: milestone.id,
                 intervalMs: effectiveBankIntervalMs,
@@ -971,9 +970,7 @@ export class OvernightSupervisor {
                     const commitRes = await gitOps.stageAndCommit([res.targetFile], commitMsg);
                     if (commitRes.commitSha) {
                       milestone.commitSha = commitRes.commitSha;
-                      if (
-                        !milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)
-                      ) {
+                      if (!milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)) {
                         persistBankRecord({
                           milestoneId: milestone.id,
                           files: [res.targetFile],

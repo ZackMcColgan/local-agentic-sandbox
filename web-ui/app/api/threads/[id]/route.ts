@@ -353,7 +353,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
                 ? "completed"
                 : "stopped";
         task.parkedReason =
-          task.parkedReason || thread.stalledReason || thread.parkedReason || "Linked thread settled";
+          task.parkedReason ||
+          thread.stalledReason ||
+          thread.parkedReason ||
+          "Linked thread settled";
         try {
           supervisor.saveCheckpoint(task);
         } catch {

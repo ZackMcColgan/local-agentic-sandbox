@@ -448,7 +448,10 @@ export function createProductionStepExecutor(
         console.log(`[executor] calling builder.executeMilestoneWork`);
         emitActivity("editing", `Builder iteration ${iter}/${maxIterations} on ${milestone.id}`);
         const builderStartTime = Date.now();
-        const pollCadenceMs = Math.max(15, Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000));
+        const pollCadenceMs = Math.max(
+          15,
+          Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000)
+        );
         const watchdogInterval = setInterval(() => {
           if (!supervisorOwnsWatchdog) {
             const uncommitted = listUncommittedWorktreeFiles(activeRepoRoot);
@@ -493,7 +496,10 @@ export function createProductionStepExecutor(
                 signal,
                 onThinkingChunk: (chunk, totalThinking) => {
                   const snippet = totalThinking.trim().replace(/\r?\n/g, " ").slice(-160);
-                  emitActivity("thinking", snippet ? `Reasoning: ${snippet}` : `Reasoning on ${milestone.id}`);
+                  emitActivity(
+                    "thinking",
+                    snippet ? `Reasoning: ${snippet}` : `Reasoning on ${milestone.id}`
+                  );
                   options?.onThinkingChunk?.(chunk, totalThinking);
                 },
                 onActivity: (act) => {
@@ -708,8 +714,7 @@ export function createProductionStepExecutor(
             );
           }
           if (fs.existsSync(path.join(activeRepoRoot, ".git"))) {
-            const filesToCommit =
-              returnedFiles.length > 0 ? returnedFiles : [lastTargetFile];
+            const filesToCommit = returnedFiles.length > 0 ? returnedFiles : [lastTargetFile];
             const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
             let committedOnApproval = false;
             for (const fileToCommit of filesToCommit) {

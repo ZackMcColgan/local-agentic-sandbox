@@ -4,15 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, execSync } from "node:child_process";
-import {
-  OvernightSupervisor,
-  createProductionStepExecutor,
-} from "../lib/subagents/supervisor";
+import { OvernightSupervisor, createProductionStepExecutor } from "../lib/subagents/supervisor";
 import { WorkerPool } from "../lib/subagents/workerPool";
-import {
-  clearBuilderActivity,
-  recordBuilderActivity,
-} from "../lib/subagents/builderActivity";
+import { clearBuilderActivity, recordBuilderActivity } from "../lib/subagents/builderActivity";
 import {
   ThreadStore,
   activeExecutionSet,
@@ -129,8 +123,15 @@ describe("Acceptance — Builder Harness Fixup Behavioral Suite", () => {
       bankIntervalMs: 5_000,
     });
 
-    assert.equal(observedMidMilestoneStatus, "in_progress", "M1 must show in_progress once file 1 lands");
-    assert.ok(observedMidMilestoneCommits >= 1, "at least one banked commit must exist mid-milestone");
+    assert.equal(
+      observedMidMilestoneStatus,
+      "in_progress",
+      "M1 must show in_progress once file 1 lands"
+    );
+    assert.ok(
+      observedMidMilestoneCommits >= 1,
+      "at least one banked commit must exist mid-milestone"
+    );
     assert.equal(result.status, "completed");
     assert.equal(result.journal.filter((j) => j.action === "no-bank").length, 0);
     assert.ok(result.journal.filter((j) => j.action === "bank").length >= 2);
@@ -237,7 +238,13 @@ describe("Acceptance — Builder Harness Fixup Behavioral Suite", () => {
         reasoningEffort: "high",
         messages: [
           { id: "m1", role: "user", content: task.goal, timestamp: startIso },
-          { id: "m2", role: "assistant", content: "Working on M1...", status: "streaming", timestamp: startIso },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "Working on M1...",
+            status: "streaming",
+            timestamp: startIso,
+          },
         ],
       };
       fs.writeFileSync(path.join(dir, `${threadId}.json`), JSON.stringify(thread, null, 2), "utf8");
@@ -263,7 +270,9 @@ describe("Acceptance — Builder Harness Fixup Behavioral Suite", () => {
       const settledTask = await supervisor.resumeTaskFromCheckpoint(taskId);
       assert.equal(settledTask?.status, "stopped");
       assert.ok(
-        settledTask?.journal.some((j) => j.action === "settle" && j.message.includes("src/second.ts")),
+        settledTask?.journal.some(
+          (j) => j.action === "settle" && j.message.includes("src/second.ts")
+        ),
         "settled journal must reference banked state and next step"
       );
     } finally {

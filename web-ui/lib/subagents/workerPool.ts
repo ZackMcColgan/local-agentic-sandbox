@@ -375,10 +375,7 @@ Keep the total patch operation small (strictly under ${MAX_PATCH_OPERATION_CHARS
     const fallbackContent =
       fenceMatch && fenceMatch[1].trim().length > 0 ? fenceMatch[1] : lastText;
     if (fallbackContent.trim().length > 0) {
-      if (
-        params.previousContent.length > 0 &&
-        fallbackContent.length > MAX_PATCH_OPERATION_CHARS
-      ) {
+      if (params.previousContent.length > 0 && fallbackContent.length > MAX_PATCH_OPERATION_CHARS) {
         throw new Error(
           `Patch size limit exceeded for ${params.targetRelPath}: refusing oversized whole-file fallback (${fallbackContent.length} chars > MAX_PATCH_OPERATION_CHARS ${MAX_PATCH_OPERATION_CHARS}). Split into smaller surgical patches.`
         );

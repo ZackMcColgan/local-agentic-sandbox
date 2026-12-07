@@ -211,7 +211,13 @@ describe("Fix 3 — Progress signals that reflect reality", () => {
         reasoningEffort: "high",
         messages: [
           { id: "m1", role: "user", content: "Build API", timestamp: staleIso },
-          { id: "m2", role: "assistant", content: "Working", status: "streaming", timestamp: staleIso },
+          {
+            id: "m2",
+            role: "assistant",
+            content: "Working",
+            status: "streaming",
+            timestamp: staleIso,
+          },
         ],
       };
       fs.writeFileSync(path.join(dir, `${threadId}.json`), JSON.stringify(thread, null, 2), "utf8");
@@ -302,7 +308,10 @@ describe("Fix 3 — Progress signals that reflect reality", () => {
   it("normalizeMilestoneProgressStates leaves truly unstarted milestones pending", () => {
     const ms = [
       { status: "pending", modifiedFiles: [] },
-      { status: "pending", bankedCommits: [{ sha: "abc1234", files: ["x.ts"], message: "wip", timestamp: "" }] },
+      {
+        status: "pending",
+        bankedCommits: [{ sha: "abc1234", files: ["x.ts"], message: "wip", timestamp: "" }],
+      },
     ];
     const changed = normalizeMilestoneProgressStates(ms);
     assert.equal(changed, true);

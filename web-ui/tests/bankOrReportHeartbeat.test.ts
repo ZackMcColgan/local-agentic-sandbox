@@ -73,7 +73,12 @@ describe("Fix 1 — Bank-or-report heartbeat in the builder loop", () => {
 
     // Banking resets the interval
     wd.recordBank(
-      { sha: "abc1234", files: ["a.ts"], message: "wip bank", timestamp: new Date(start + 59_500).toISOString() },
+      {
+        sha: "abc1234",
+        files: ["a.ts"],
+        message: "wip bank",
+        timestamp: new Date(start + 59_500).toISOString(),
+      },
       start + 59_500
     );
     assert.equal(wd.check(start + 100_000).lapsed, false);
@@ -188,7 +193,10 @@ describe("Fix 1 — Bank-or-report heartbeat in the builder loop", () => {
         recorder: "test-model",
       },
       generate: async (req) => {
-        const isCritic = req.prompt.includes("code critic") || req.prompt.includes("VERDICT") || req.prompt.includes("approved");
+        const isCritic =
+          req.prompt.includes("code critic") ||
+          req.prompt.includes("VERDICT") ||
+          req.prompt.includes("approved");
         if (!isCritic) {
           builderCall++;
           if (builderCall === 1) {

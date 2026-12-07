@@ -67,15 +67,18 @@ const builderActivityMap: Map<string, BuilderActivityHeartbeat> =
  * (when provided) so liveness, stall detection, and API reads share one truth.
  */
 export function recordBuilderActivity(input: RecordBuilderActivityInput): BuilderActivityHeartbeat {
-  const nowMs = typeof input.nowMs === "number" && Number.isFinite(input.nowMs)
-    ? input.nowMs
-    : Date.now();
+  const nowMs =
+    typeof input.nowMs === "number" && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
   const existing =
     (input.threadId ? builderActivityMap.get(input.threadId) : undefined) ||
     (input.taskId ? builderActivityMap.get(input.taskId) : undefined);
 
   const heartbeat: BuilderActivityHeartbeat = {
-    ...(input.taskId ? { taskId: input.taskId } : existing?.taskId ? { taskId: existing.taskId } : {}),
+    ...(input.taskId
+      ? { taskId: input.taskId }
+      : existing?.taskId
+        ? { taskId: existing.taskId }
+        : {}),
     ...(input.threadId
       ? { threadId: input.threadId }
       : existing?.threadId
