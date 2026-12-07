@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FileDiff } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ExternalLink, FileDiff, Sparkles } from "lucide-react";
 import {
   buildActivityTimeline,
   coalesceTimelineWriteDiffs,
@@ -14,6 +14,7 @@ import {
 } from "../lib/activityTimeline";
 import { formatElapsedDuration, resolveFileOpenUrl } from "../lib/chatUtils";
 import { coalesceTurnDiffs, type TurnFileDiff } from "../lib/chatDiffs";
+import type { TimelineMilestoneItem } from "../lib/taskTimelineProjection";
 
 export interface ThinkingPreviewInput {
   isStreaming: boolean;
@@ -159,6 +160,9 @@ export interface ActivityTimelineProps {
   roundNarrations?: RoundNarrationSegment[];
   roundGenerationMs?: number[];
   persistedDiffs?: TurnFileDiff[];
+  milestones?: TimelineMilestoneItem[];
+  milestoneGoal?: string;
+  taskStatusLabel?: string;
   isStreaming?: boolean;
   hasContent?: boolean;
   onOpenCanvasDiff?: (diff: TimelineWriteDiff, allTurnDiffs: TimelineWriteDiff[]) => void;
@@ -536,12 +540,205 @@ function mergePersistedDiffsIntoRows(
   });
 }
 
+function TimelineMilestoneChecklist({
+  milestones,
+  goal,
+  statusLabel,
+}: {
+  milestones: TimelineMilestoneItem[];
+  goal?: string;
+  statusLabel?: string;
+}) {
+  const total = milestones.length;
+  const completed = milestones.filter((m) => m.status === "completed").length;
+
+  return (
+    <div data-testid="timeline-milestone-checklist" className="relative pl-4">
+      <span
+        aria-hidden="true"
+        className={`absolute left-[-4.5px] top-[11px] h-2 w-2 rounded-full ring-2 ring-white dark:ring-black ${
+          completed === total && total > 0
+            ? "bg-emerald-500"
+            : milestones.some((m) => m.status === "failed" || m.status === "rejected")
+              ? "bg-rose-500"
+              : milestones.some((m) => m.isActive)
+                ? "bg-emerald-500 animate-pulse"
+                : "bg-zinc-400 dark:bg-zinc-600"
+        }`}
+      />
+      <div className="rounded-xl border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-black px-3 py-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+              Milestone checklist
+            </span>
+            {statusLabel && (
+              <span
+                data-testid="timeline-task-status-badge"
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  statusLabel === "Completed"
+                    ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                    : statusLabel === "Failed" || statusLabel === "Crashed"
+                      ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800"
+                      : statusLabel === "Running" || statusLabel === "Planning"
+                        ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                        : "bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border-zinc-300 dark:border-zinc-700"
+                }`}
+              >
+                {statusLabel}
+              </span>
+            )}
+          </div>
+          {total > 0 && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 shrink-0"
+            >
+              {completed}/{total} completed
+            </span>
+          )}
+        </div>
+
+        {goal && (
+          <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-snug break-words">
+            {goal}
+          </p>
+        )}
+
+        {total > 0 && (
+          <progress
+            max={total}
+            value={completed}
+            aria-label="Milestone completion progress"
+            className="w-full h-1.5 accent-emerald-600 dark:accent-emerald-500"
+          />
+        )}
+
+        {total > 0 && (
+          <ol className="space-y-2 pt-0.5">
+            {milestones.map((m) => {
+              const isCompleted = m.status === "completed";
+              const isFailed = m.status === "failed" || m.status === "rejected";
+              const isInProgress =
+                !isCompleted && !isFailed && (m.isActive || m.status === "in_progress");
+              const isCriticPass =
+                m.criticVerdict === "PASS" ||
+                (m.criticVerdict === undefined && (m.criticScore ?? 0) >= 80);
+
+              return (
+                <li
+                  key={m.id}
+                  data-testid="timeline-milestone-row"
+                  data-milestone-status={m.status}
+                  className="flex flex-col gap-1"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      {isCompleted ? (
+                        <span
+                          aria-hidden="true"
+                          className="mt-0.5 h-4 w-4 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0"
+                        >
+                          <Check className="h-2.5 w-2.5 stroke-[3]" />
+                        </span>
+                      ) : isFailed ? (
+                        <span
+                          aria-hidden="true"
+                          className="mt-1 h-2.5 w-2.5 rounded-full bg-rose-500 shrink-0 ml-0.5 mr-1"
+                        />
+                      ) : isInProgress ? (
+                        <span
+                          aria-hidden="true"
+                          className="mt-0.5 h-4 w-4 rounded-full border-2 border-emerald-500 flex items-center justify-center shrink-0"
+                        >
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        </span>
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="mt-0.5 h-4 w-4 rounded-full border-2 border-zinc-400 dark:border-zinc-600 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex flex-col gap-0.5">
+                        <span
+                          className={`text-xs leading-snug break-words ${
+                            isCompleted
+                              ? "font-medium text-zinc-800 dark:text-zinc-200"
+                              : isFailed
+                                ? "font-medium text-rose-700 dark:text-rose-400"
+                                : isInProgress
+                                  ? "font-semibold text-zinc-900 dark:text-zinc-100"
+                                  : "text-zinc-600 dark:text-zinc-400"
+                          }`}
+                        >
+                          {m.title}
+                        </span>
+                        {m.activityNote && isInProgress && (
+                          <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                            {m.activityNote}
+                          </span>
+                        )}
+                        {m.lastError && isFailed && (
+                          <span className="text-[11px] font-mono text-rose-700 dark:text-rose-400 break-words">
+                            {m.lastError}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {m.bankedCommitCount > 0 && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800">
+                          {m.bankedCommitCount} banked
+                        </span>
+                      )}
+                      {isInProgress && (
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
+                          In progress
+                        </span>
+                      )}
+                      {(m.criticVerdict || m.criticScore !== undefined) && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                            isCriticPass
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
+                              : "bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400"
+                          }`}
+                        >
+                          <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>
+                            {m.criticVerdict || (isCriticPass ? "PASS" : "REVIEW")}
+                            {m.criticScore !== undefined ? ` ${m.criticScore}/100` : ""}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {m.criticCritique && (
+                    <p className="pl-6 text-[11px] italic text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      &ldquo;{m.criticCritique}&rdquo;
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export const ActivityTimeline = React.memo(function ActivityTimeline({
   traces,
   thinkingSegments,
   roundNarrations,
   roundGenerationMs,
   persistedDiffs,
+  milestones,
+  milestoneGoal,
+  taskStatusLabel,
   isStreaming = false,
   hasContent = false,
   onOpenCanvasDiff,
@@ -565,13 +762,24 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
     return coalesceTimelineWriteDiffs(rawTurnDiffs);
   }, [rows]);
 
-  if (rows.length === 0) return null;
+  const hasChecklist = Boolean(
+    (Array.isArray(milestones) && milestones.length > 0) || milestoneGoal || taskStatusLabel
+  );
+
+  if (rows.length === 0 && !hasChecklist) return null;
 
   return (
     <div
       data-testid="activity-timeline"
       className="ml-1.5 border-l border-zinc-300 dark:border-zinc-800 space-y-2.5 py-1"
     >
+      {hasChecklist && (
+        <TimelineMilestoneChecklist
+          milestones={milestones || []}
+          goal={milestoneGoal}
+          statusLabel={taskStatusLabel}
+        />
+      )}
       {rows.map((row) =>
         row.kind === "thinking" ? (
           <div key={row.id} className="pl-3">
