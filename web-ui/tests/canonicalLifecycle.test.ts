@@ -136,15 +136,25 @@ describe("Sprint 8 — Canonical Lifecycle Scenario & Real Test Execution", () =
               model: "mock-model",
             };
           } else {
-            fs.writeFileSync(
-              path.join(tmpGit, "logic.ts"),
-              `export const logic = ${m2TestIteration};\n`,
-              "utf8"
-            );
-            const code = `\`\`\`typescript\n// targetFile: logic.ts\nexport const logic = ${m2TestIteration};\n\`\`\``;
+            if (m2TestIteration === 0) {
+              const code = `\`\`\`typescript\n// targetFile: logic.ts\nexport const logic = 0;\n\`\`\``;
+              return {
+                text: code,
+                content: code,
+                model: "mock-model",
+              };
+            }
+            const patchJson = JSON.stringify({
+              patches: [
+                {
+                  search: "export const logic = 0;",
+                  replace: `export const logic = ${m2TestIteration};`,
+                },
+              ],
+            });
             return {
-              text: code,
-              content: code,
+              text: patchJson,
+              content: patchJson,
               model: "mock-model",
             };
           }
