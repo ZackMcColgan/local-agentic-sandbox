@@ -6,8 +6,19 @@
  * summaries and write diff metadata without side effects.
  */
 
+import { extractWriteGateEventFromTrace, type StreamEventItem } from "./streamEvents";
+
 export type TimelineToolKind =
-  "read" | "search" | "write" | "shell" | "web" | "subagent" | "thinking" | "narration" | "other";
+  | "read"
+  | "search"
+  | "write"
+  | "shell"
+  | "web"
+  | "subagent"
+  | "thinking"
+  | "narration"
+  | "event"
+  | "other";
 
 export type TimelineRowStatus = "running" | "success" | "error";
 
@@ -21,6 +32,12 @@ export interface RoundNarrationSegment {
   text: string;
 }
 
+export interface TimelineBankCommit {
+  sha: string;
+  shortSha: string;
+  message?: string;
+}
+
 export interface TimelineWriteDiff {
   filePath: string;
   hasStats?: boolean;
@@ -29,6 +46,7 @@ export interface TimelineWriteDiff {
   binary?: boolean;
   diffText?: string;
   synthesized?: boolean;
+  bankCommit?: TimelineBankCommit;
 }
 
 /**
@@ -45,6 +63,15 @@ export function hasWriteDiffStats(diff: TimelineWriteDiff | undefined): boolean 
     typeof diff.removedLines === "number" &&
     Number.isFinite(diff.removedLines)
   );
+}
+
+/**
+ * Honest absence guard for compact file diff cards: a diff card renders only when
+ * real per-file line stats or binary file metadata exist (never an empty/zero card).
+ */
+export function hasRenderableDiffCard(diff: TimelineWriteDiff | undefined): boolean {
+  if (!diff) return false;
+  return hasWriteDiffStats(diff) || Boolean(diff.binary);
 }
 
 export interface TimelineTraceInput {
@@ -71,6 +98,10 @@ export interface TimelineRow {
   durationMs?: number;
   errorSummary?: string;
   writeDiff?: TimelineWriteDiff;
+  bankCommit?: TimelineBankCommit;
+  streamEvent?: StreamEventItem;
+  isHostJob?: boolean;
+  startedAt?: string;
   children?: TimelineRow[];
   isGroup?: boolean;
   rawTraceIndex?: number;
@@ -163,7 +194,11 @@ export function classifyToolKind(tool: string): TimelineToolKind {
     t.includes("shell") ||
     t.includes("python") ||
     t.includes("exec") ||
-    t.includes("git_")
+    t.includes("git_") ||
+    t.includes("host_job") ||
+    t.startsWith("host_start_job") ||
+    t.startsWith("host_poll_job") ||
+    t.startsWith("host_wait_job")
   ) {
     return "shell";
   }
@@ -592,11 +627,22 @@ export function extractWriteDiffFromTrace(
   let binary = false;
   let addedLines: number | undefined;
   let removedLines: number | undefined;
+  let bankCommit: TimelineBankCommit | undefined;
 
   if (trace.result && typeof trace.result === "object") {
     const obj = trace.result as Record<string, unknown>;
     if (obj.binary === true) {
       binary = true;
+    }
+    if (typeof obj.commitSha === "string" && obj.commitSha.trim()) {
+      const sha = obj.commitSha.trim();
+      bankCommit = {
+        sha,
+        shortSha: sha.slice(0, 7),
+        ...(typeof obj.message === "string" && obj.message.trim()
+          ? { message: obj.message.trim() }
+          : {}),
+      };
     }
     if (typeof obj.diff === "string" && obj.diff.trim()) {
       diffText = obj.diff;
@@ -706,6 +752,7 @@ export function extractWriteDiffFromTrace(
     ...(binary ? { binary: true } : {}),
     ...(diffText ? { diffText } : {}),
     ...(synthesized ? { synthesized: true } : {}),
+    ...(bankCommit ? { bankCommit } : {}),
   };
 }
 
@@ -730,6 +777,7 @@ export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): Timeline
         ...(diff.binary ? { binary: true } : {}),
         ...(diff.diffText ? { diffText: diff.diffText } : {}),
         ...(diff.synthesized ? { synthesized: true } : {}),
+        ...(diff.bankCommit ? { bankCommit: diff.bankCommit } : {}),
       });
       continue;
     }
@@ -743,6 +791,7 @@ export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): Timeline
     const existingHas = hasWriteDiffStats(existing);
     const nextHas = hasWriteDiffStats(diff);
     const mergedHasStats = !mergedBinary && (existingHas || nextHas);
+    const mergedBankCommit = diff.bankCommit ?? existing.bankCommit;
     byPath.set(key, {
       filePath: diff.filePath,
       hasStats: mergedHasStats,
@@ -756,6 +805,7 @@ export function coalesceTimelineWriteDiffs(diffs: TimelineWriteDiff[]): Timeline
       ...(mergedBinary ? { binary: true } : {}),
       ...(mergedDiffText ? { diffText: mergedDiffText } : {}),
       ...(existing.synthesized && diff.synthesized ? { synthesized: true } : {}),
+      ...(mergedBankCommit ? { bankCommit: mergedBankCommit } : {}),
     });
   }
   return Array.from(byPath.values());
@@ -837,6 +887,11 @@ export function traceToTimelineRow(
   }
 
   const writeDiff = extractWriteDiffFromTrace(trace);
+  const bankCommit = writeDiff?.bankCommit;
+  const lowerTool = (trace.tool || "").toLowerCase();
+  const isHostJob =
+    kind === "shell" &&
+    (lowerTool.startsWith("host_") || lowerTool.includes("host_job") || lowerTool.includes("_job"));
   const workingDir =
     kind === "shell"
       ? extractWorkingDirFromCommand(
@@ -856,6 +911,9 @@ export function traceToTimelineRow(
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(errorSummary ? { errorSummary } : {}),
     ...(writeDiff ? { writeDiff } : {}),
+    ...(bankCommit ? { bankCommit } : {}),
+    ...(isHostJob ? { isHostJob: true } : {}),
+    ...(trace.timestamp ? { startedAt: trace.timestamp } : {}),
     rawTraceIndex: index,
     toolName: trace.tool,
     ...(trace.args ? { traceArgs: trace.args } : {}),
@@ -982,6 +1040,7 @@ export function foldTimelineRows(rows: TimelineRow[]): TimelineRow[] {
 export interface BuildActivityTimelineOptions {
   thinkingSegments?: ThinkingSegment[];
   roundNarrations?: RoundNarrationSegment[];
+  streamEvents?: StreamEventItem[];
   isStreaming?: boolean;
   roundGenerationMs?: number[];
 }
@@ -1092,6 +1151,7 @@ function coalesceWriteTimelineRows(rows: TimelineRow[]): TimelineRow[] {
       id: existing.id,
       durationMs: combinedDuration,
       writeDiff: mergedDiff,
+      ...(mergedDiff?.bankCommit ? { bankCommit: mergedDiff.bankCommit } : {}),
       editCount: (existing.editCount ?? 1) + 1,
     };
   }
@@ -1099,9 +1159,24 @@ function coalesceWriteTimelineRows(rows: TimelineRow[]): TimelineRow[] {
   return out;
 }
 
+function streamEventToTimelineRow(event: StreamEventItem): TimelineRow {
+  return {
+    id: event.id,
+    kind: "event",
+    status: event.tone === "error" ? "error" : "success",
+    verb: event.title,
+    target: event.filePath || "",
+    label: event.title,
+    streamEvent: event,
+    round: event.round,
+    ...(event.timestamp ? { startedAt: event.timestamp } : {}),
+  };
+}
+
 /**
  * End-to-end pure transform from raw traces (and optional per-round thinking
- * segments and round narration commentary) to folded, write-coalesced timeline rows.
+ * segments, round narration commentary, and plain-language stream events) to
+ * folded, write-coalesced timeline rows.
  */
 export function buildActivityTimeline(
   traces: TimelineTraceInput[] | undefined,
@@ -1116,14 +1191,42 @@ export function buildActivityTimeline(
     ? options.roundNarrations.filter((n) => n && typeof n.text === "string" && n.text.trim())
     : [];
 
-  if (validSegments.length === 0 && validNarrations.length === 0) {
-    if (safeTraces.length === 0) return [];
-    const rows = safeTraces.map((t, idx) => traceToTimelineRow(t, idx, nowMs));
+  // Collect explicit stream events plus any write-gate rejections emitted inside tool trace results
+  const combinedEvents: StreamEventItem[] = [];
+  const seenEventKeys = new Set<string>();
+  const pushEventDedup = (ev: StreamEventItem) => {
+    const key = `${ev.category}|${ev.title.toLowerCase()}|${ev.summary.toLowerCase()}`;
+    if (seenEventKeys.has(key)) return;
+    seenEventKeys.add(key);
+    combinedEvents.push(ev);
+  };
+  if (Array.isArray(options?.streamEvents)) {
+    for (const ev of options.streamEvents) {
+      if (ev && ev.title && ev.summary) pushEventDedup(ev);
+    }
+  }
+  const writeGateTraceIndices = new Set<number>();
+  safeTraces.forEach((t, idx) => {
+    const ev = extractWriteGateEventFromTrace(t, idx);
+    if (ev) {
+      writeGateTraceIndices.add(idx);
+      pushEventDedup(ev);
+    }
+  });
+
+  const nonGateTraces = safeTraces
+    .map((trace, index) => ({ trace, index }))
+    .filter(({ index }) => !writeGateTraceIndices.has(index));
+
+  if (validSegments.length === 0 && validNarrations.length === 0 && combinedEvents.length === 0) {
+    if (nonGateTraces.length === 0) return [];
+    const rows = nonGateTraces.map(({ trace, index }) => traceToTimelineRow(trace, index, nowMs));
     return coalesceWriteTimelineRows(foldTimelineRows(rows));
   }
 
   const segmentsByRound = new Map<number, ThinkingSegment[]>();
   const narrationsByRound = new Map<number, RoundNarrationSegment[]>();
+  const eventsByRound = new Map<number, StreamEventItem[]>();
   const roundSet = new Set<number>();
   for (const seg of validSegments) {
     const r = typeof seg.round === "number" && Number.isFinite(seg.round) ? seg.round : 1;
@@ -1139,11 +1242,17 @@ export function buildActivityTimeline(
     list.push(nar);
     narrationsByRound.set(r, list);
   }
+  for (const ev of combinedEvents) {
+    const r = typeof ev.round === "number" && Number.isFinite(ev.round) ? ev.round : 1;
+    roundSet.add(r);
+    const list = eventsByRound.get(r) ?? [];
+    list.push(ev);
+    eventsByRound.set(r, list);
+  }
 
   const tracesByRound = new Map<number, Array<{ trace: TimelineTraceInput; index: number }>>();
   let fallbackRound = 1;
-  for (let idx = 0; idx < safeTraces.length; idx++) {
-    const t = safeTraces[idx];
+  for (const { trace: t, index: idx } of nonGateTraces) {
     const r = typeof t.round === "number" && Number.isFinite(t.round) ? t.round : fallbackRound;
     fallbackRound = r;
     roundSet.add(r);
@@ -1162,6 +1271,7 @@ export function buildActivityTimeline(
     const segs = segmentsByRound.get(r) ?? [];
     const nars = narrationsByRound.get(r) ?? [];
     const roundTraces = tracesByRound.get(r) ?? [];
+    const roundEvents = eventsByRound.get(r) ?? [];
     const recordedGenMs =
       r >= 1 &&
       r - 1 < roundGenMs.length &&
@@ -1177,7 +1287,8 @@ export function buildActivityTimeline(
         r === lastRound &&
         sIdx === segs.length - 1 &&
         roundTraces.length === 0 &&
-        nars.length === 0;
+        nars.length === 0 &&
+        roundEvents.length === 0;
       const segDurationMs = sIdx === 0 ? recordedGenMs : undefined;
       const prevRow = result.length > 0 ? result[result.length - 1] : null;
       if (prevRow && prevRow.kind === "thinking") {
@@ -1229,6 +1340,11 @@ export function buildActivityTimeline(
         traceToTimelineRow(trace, index, nowMs)
       );
       result.push(...foldTimelineRows(actionRows));
+    }
+    if (roundEvents.length > 0) {
+      for (const ev of roundEvents) {
+        result.push(streamEventToTimelineRow(ev));
+      }
     }
   }
 
