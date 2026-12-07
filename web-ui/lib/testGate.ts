@@ -490,6 +490,30 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("ThinkingPanel.tsx"),
     tests: ["tests/e2e/inTurnExperience.spec.ts"],
   },
+  // Unified conversational thread stream & plain-language task events (2026-12-07)
+  {
+    match: (p) =>
+      p.includes("lib/streamEvents.ts") ||
+      p.includes("lib/unifiedStream.ts") ||
+      p.includes("lib/activityTimeline.ts") ||
+      p.includes("lib/taskTimelineProjection.ts") ||
+      p.includes("components/ActivityTimeline.tsx") ||
+      p.includes("components/TaskTimelineControls.tsx") ||
+      p.includes("components/chat/messageRender.tsx") ||
+      p.includes("components/ChatStream.tsx") ||
+      p.includes("components/BuildsView.tsx") ||
+      p.includes("unifiedStream.test.ts"),
+    tests: ["tests/unifiedStream.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("unifiedStreamParity.spec.ts") ||
+      p.includes("lib/streamEvents.ts") ||
+      p.includes("lib/unifiedStream.ts") ||
+      p.includes("components/ActivityTimeline.tsx") ||
+      p.includes("components/chat/messageRender.tsx"),
+    tests: ["tests/e2e/unifiedStreamParity.spec.ts"],
+  },
   // Unified task thread ActivityTimeline & server-driven stall state (2026-12-06)
   {
     match: (p) =>
