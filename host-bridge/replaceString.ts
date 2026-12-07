@@ -6,6 +6,12 @@
  * applied — code edits routinely contain $ sequences that must survive
  * byte-for-byte). The web-ui diff preview implements the same semantics.
  */
+/**
+ * Maximum characters permitted in a single replace-string edit operation.
+ * Enforces small surgical patches rather than whole-file blob rewrites.
+ */
+export const MAX_PATCH_OPERATION_CHARS = 8_000;
+
 export interface ReplaceStringResult {
   success: boolean;
   /** New full file content. Present only on success. */
@@ -33,10 +39,19 @@ export function applyReplaceString(
   content: string,
   oldString: string,
   newString: string,
-  replaceAll = false
+  replaceAll = false,
+  maxPatchChars: number = MAX_PATCH_OPERATION_CHARS
 ): ReplaceStringResult {
   if (typeof oldString !== "string" || oldString.length === 0) {
     return { success: false, occurrences: 0, error: "oldString must not be empty" };
+  }
+  const opChars = Math.max(oldString.length, typeof newString === "string" ? newString.length : 0);
+  if (opChars > maxPatchChars) {
+    return {
+      success: false,
+      occurrences: 0,
+      error: `Patch size limit exceeded: operation size (${opChars} chars) exceeds MAX_PATCH_OPERATION_CHARS (${maxPatchChars}). Split into smaller per-file surgical edits.`,
+    };
   }
   const occurrences = countOccurrences(content, oldString);
   if (occurrences === 0) {
