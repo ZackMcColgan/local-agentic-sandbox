@@ -966,6 +966,7 @@ export class OvernightSupervisor {
                 }
                 milestone.bankedCommits = milestone.bankedCommits || [];
                 if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
+                  incrementMilestoneBankCommit(task, milestone.id);
                   milestone.bankedCommits.push({
                     sha: info.commitSha,
                     files: info.files,
@@ -973,7 +974,6 @@ export class OvernightSupervisor {
                     timestamp: nowIso,
                     ...(hasStats ? { fileStats: resolvedStats } : {}),
                   });
-                  incrementMilestoneBankCommit(task, milestone.id);
                 }
                 milestone.commitSha = info.commitSha;
                 milestone.lastBankedAt = nowIso;
