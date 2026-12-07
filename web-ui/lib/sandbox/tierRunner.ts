@@ -174,6 +174,7 @@ export async function executeInSandboxTier(
 
   try {
     const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
     if (env.TSX_TSCONFIG_PATH && !path.isAbsolute(env.TSX_TSCONFIG_PATH)) {
       env.TSX_TSCONFIG_PATH = path.resolve(process.cwd(), env.TSX_TSCONFIG_PATH);
     }
