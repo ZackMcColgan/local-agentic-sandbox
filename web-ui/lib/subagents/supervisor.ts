@@ -36,8 +36,11 @@ import {
   clearBuilderActivity,
   getBuilderActivity,
   listUncommittedWorktreeFiles,
+  readCommitFileStats,
   recordBuilderActivity,
+  type BankCommitFileStat,
 } from "./builderActivity";
+import type { TurnFileDiff } from "../chatDiffs";
 import { TaskManifest, Milestone, CheckpointState, TaskStatus } from "./types";
 import { getResolvedGitSha } from "./workerPool";
 import { TelemetryTracer } from "../telemetry";
@@ -802,13 +805,20 @@ export class OvernightSupervisor {
                 files: string[];
                 commitSha: string;
                 message: string;
+                fileStats?: BankCommitFileStat[];
               }) => {
                 const nowIso = new Date().toISOString();
+                const resolvedStats =
+                  Array.isArray(info.fileStats) && info.fileStats.length > 0
+                    ? info.fileStats
+                    : readCommitFileStats(effectiveRepoRoot, info.commitSha, info.files);
+                const hasStats = resolvedStats.length > 0;
                 bankWatchdog.recordBank({
                   sha: info.commitSha,
                   files: info.files,
                   message: info.message,
                   timestamp: nowIso,
+                  ...(hasStats ? { fileStats: resolvedStats } : {}),
                 });
                 if (milestone.status === "pending") {
                   milestone.status = "in_progress";
@@ -821,6 +831,7 @@ export class OvernightSupervisor {
                     files: info.files,
                     message: info.message,
                     timestamp: nowIso,
+                    ...(hasStats ? { fileStats: resolvedStats } : {}),
                   });
                 }
                 milestone.commitSha = info.commitSha;
@@ -846,6 +857,7 @@ export class OvernightSupervisor {
                     milestoneId: milestone.id,
                     commitSha: info.commitSha,
                     files: info.files,
+                    ...(hasStats ? { fileStats: resolvedStats } : {}),
                   },
                 });
                 const hb = recordBuilderActivity({
@@ -862,6 +874,29 @@ export class OvernightSupervisor {
                 task.builderActivity = hb;
                 if (taskThreadId) {
                   touchActiveTurn(taskThreadId);
+                  if (hasStats) {
+                    const textDiffs: TurnFileDiff[] = resolvedStats
+                      .filter((s) => !s.binary)
+                      .map((s) => ({
+                        path: s.path,
+                        diff: s.diff || "",
+                        addedLines: s.addedLines,
+                        removedLines: s.removedLines,
+                      }));
+                    if (textDiffs.length > 0) {
+                      try {
+                        const store = new ThreadStore();
+                        store.upsertTaskProgress(taskThreadId, task.taskId, {
+                          diffs: textDiffs,
+                        });
+                      } catch (dErr: unknown) {
+                        console.warn(
+                          `[supervisor] Could not persist banked diffs to thread ${taskThreadId}:`,
+                          dErr instanceof Error ? dErr.message : dErr
+                        );
+                      }
+                    }
+                  }
                 }
                 this.saveCheckpoint(task, info.commitSha);
               };
