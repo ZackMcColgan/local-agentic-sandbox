@@ -22,6 +22,7 @@ import {
 import {
   clearBuilderActivity,
   getBuilderActivity,
+  normalizeMilestoneProgressStates,
   recordBuilderActivity,
 } from "@/lib/subagents/builderActivity";
 import { WorkerPool } from "@/lib/subagents/workerPool";
@@ -323,6 +324,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     let task = null;
     if (thread.taskId) {
       task = await supervisor.resumeTaskFromCheckpoint(thread.taskId);
+      if (task) {
+        normalizeMilestoneProgressStates(task.milestones);
+      }
       const ledgerEntry = getSharedRunLedger().getRun(thread.taskId);
       if (task && ledgerEntry?.status === "crashed" && task.status === "active") {
         task.status = "crashed";
