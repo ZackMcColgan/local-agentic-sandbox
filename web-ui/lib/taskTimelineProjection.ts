@@ -515,10 +515,9 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
     if (!msg) continue;
     if (plannerProseTexts.has(msg)) continue;
     if (isPromotedJournalEntry(entry)) continue;
-    const cleaned = sanitizePlainLanguageReason(msg, milestoneTitles);
-    if (!cleaned || seenNarrationTexts.has(cleaned)) continue;
-    seenNarrationTexts.add(cleaned);
-    roundNarrations.push({ round: resolveJournalRound(entry), text: cleaned });
+    if (seenNarrationTexts.has(msg)) continue;
+    seenNarrationTexts.add(msg);
+    roundNarrations.push({ round: resolveJournalRound(entry), text: msg });
   }
 
   // 3. Traces: milestone writes + live builder activity + message/live traces
