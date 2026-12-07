@@ -202,6 +202,41 @@ export function listUncommittedWorktreeFiles(repoRoot: string | undefined): stri
   }
 }
 
+/**
+ * Safely reads up to 5 recent git commits from a worktree.
+ * Never throws; returns [] if repoRoot is not a git repo or git fails.
+ */
+export function readRecentWorktreeCommits(
+  repoRoot: string | undefined
+): Array<{ sha: string; message?: string }> {
+  if (!repoRoot) return [];
+  try {
+    if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+      return [];
+    }
+    const out = execFileSync("git", ["log", "-n", "5", "--format=%H%x1f%s"], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(repoRoot)),
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [sha, ...rest] = line.split("\x1f");
+        return { sha: sha.trim(), message: rest.join(" ").trim() || undefined };
+      })
+      .filter((c) => Boolean(c.sha));
+  } catch {
+    return [];
+  }
+}
+
 export interface BankWatchdogCheckResult {
   lapsed: boolean;
   elapsedMs: number;
