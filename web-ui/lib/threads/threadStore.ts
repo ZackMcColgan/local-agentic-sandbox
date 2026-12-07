@@ -26,6 +26,7 @@ import type {
 import { computeThreadTokenEconomics, type JobTokenRollup } from "../tokenEconomics";
 import { getHostSettings } from "../hostSettings";
 import { buildResumeStateCapsule, superviseStalledThread } from "./inAppSupervisor";
+import { incrementTaskResumeCount, isTaskAutoResumeBlocked } from "../subagents/circuitBreaker";
 import { listBoardOwnedThreadIds } from "../board/boardStore";
 import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models";
 import type { ChunkBudgetConfig } from "../jobChunking";
@@ -82,7 +83,8 @@ function isSettledThreadStatus(status: Thread["status"]): boolean {
     status === "completed" ||
     status === "failed" ||
     status === "paused" ||
-    status === "needs_input"
+    status === "needs_input" ||
+    status === "blocked"
   );
 }
 
@@ -817,7 +819,20 @@ export class ThreadStore {
             }
           },
           getAutoResumeCount: () => thread.autoResumeCount ?? 0,
-          incrementAutoResumeCount: () => (thread.autoResumeCount ?? 0) + 1,
+          incrementAutoResumeCount: (jobId) => {
+            const task = this.readTaskCheckpointSync(jobId);
+            if (task) {
+              incrementTaskResumeCount(task);
+              try {
+                this.supervisor.saveCheckpoint(task);
+              } catch {
+                // Best-effort resume count persistence
+              }
+            }
+            return (thread.autoResumeCount ?? 0) + 1;
+          },
+          isAutoResumeBlocked: (jobId) =>
+            isTaskAutoResumeBlocked(this.readTaskCheckpointSync(jobId)),
           markNeedsAttention: () => {
             thread.needsAttention = true;
           },
@@ -1046,15 +1061,17 @@ export class ThreadStore {
           const isActivelyRunning = activeExecutionSet.has(task.taskId);
           const honestStatus = isActivelyRunning
             ? "active"
-            : task.status === "paused"
-              ? "paused"
-              : task.status === "parked"
-                ? "parked"
-                : task.status === "failed"
-                  ? "failed"
-                  : task.status === "completed"
-                    ? "completed"
-                    : "stopped";
+            : task.status === "blocked"
+              ? "blocked"
+              : task.status === "paused"
+                ? "paused"
+                : task.status === "parked"
+                  ? "parked"
+                  : task.status === "failed"
+                    ? "failed"
+                    : task.status === "completed"
+                      ? "completed"
+                      : "stopped";
 
           const newThread: Thread = {
             id: `thread-${task.taskId}`,
@@ -1409,6 +1426,7 @@ export class ThreadStore {
               data &&
               (data.status === "paused" ||
                 data.status === "parked" ||
+                data.status === "blocked" ||
                 data.status === "failed" ||
                 data.status === "completed")
             ) {
