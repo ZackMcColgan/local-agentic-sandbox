@@ -21,6 +21,7 @@ import {
   resolveRepairTargetFiles,
   type StructuredDiagnosticVerdict,
 } from "./diagnosticVerdict";
+import type { CircuitBreakerTrigger } from "./circuitBreaker";
 import {
   BUILDER_BANK_INTERVAL_MS,
   BankOrReportWatchdog,
@@ -48,6 +49,8 @@ export interface StepExecutorResult {
   outputTokens?: number;
   roundPromptTokens?: number[];
   diagnostics?: StructuredDiagnosticVerdict;
+  circuitBreakerTripped?: boolean;
+  circuitBreakerTrigger?: CircuitBreakerTrigger;
 }
 
 export interface StepExecutorContext {
@@ -70,6 +73,25 @@ export interface StepExecutorContext {
   }) => void;
   onUsage?: (info: WorkerUsageEvent & { milestoneId: string }) => void;
   getSteeringDirectives?: () => string[];
+  consumeMilestoneAttempt?: (milestoneId: string) => {
+    allowed: boolean;
+    cumulativeAttempts: number;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  recordFailureVerdict?: (info: { milestoneId: string; verdict: StructuredDiagnosticVerdict }) => {
+    tripped: boolean;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  canBankCommit?: (milestoneId: string) => {
+    allowed: boolean;
+    bankCommits: number;
+    reason?: string;
+    trigger?: CircuitBreakerTrigger;
+  };
+  getRewrittenFiles?: (milestoneId: string) => Set<string>;
+  onFileRewritten?: (milestoneId: string, file: string) => void;
 }
 
 export type StepExecutor = (
@@ -357,8 +379,17 @@ export function createProductionStepExecutor(
       return fs.existsSync(path.join(activeRepoRoot, ".git"));
     };
 
+    let bankCapTrippedReason: string | undefined;
+
     const bankSingleFile = (targetFile: string, commitMsg: string): string | null => {
       if (!targetFile || !targetFile.trim() || !canMutateGitRepo()) return null;
+      const bankGate = execCtx?.canBankCommit?.(milestone.id);
+      if (bankGate && !bankGate.allowed) {
+        bankCapTrippedReason =
+          bankGate.reason ||
+          `Cumulative bank commit cap reached for milestone ${milestone.id} (${bankGate.bankCommits}).`;
+        return null;
+      }
       const fullPath = path.resolve(activeRepoRoot, targetFile);
       if (!fs.existsSync(fullPath)) return null;
       const gitEnv = {
@@ -460,16 +491,39 @@ export function createProductionStepExecutor(
             repoRoot: activeRepoRoot,
           })
         : undefined;
-      const rewrittenFiles = new Set<string>();
+      const rewrittenFiles = new Set<string>(
+        execCtx?.getRewrittenFiles ? Array.from(execCtx.getRewrittenFiles(milestone.id)) : []
+      );
       const allModifiedFiles = new Set<string>(milestone.modifiedFiles || []);
       const bankedThisMilestone = new Set<string>();
 
       const maxIterations = 5;
 
       for (let iter = 1; iter <= maxIterations; iter++) {
+        if (iter >= 2 && execCtx?.consumeMilestoneAttempt) {
+          const attemptGate = execCtx.consumeMilestoneAttempt(milestone.id);
+          if (!attemptGate.allowed) {
+            return {
+              status: "failed",
+              gitSha: lastGitSha,
+              diff: currentDiff,
+              builderIterations,
+              criticRounds,
+              builderModel,
+              circuitBreakerTripped: true,
+              circuitBreakerTrigger: attemptGate.trigger || "max_milestone_attempts",
+              reason:
+                attemptGate.reason ||
+                `Cumulative attempt cap reached for milestone ${milestone.id} (${attemptGate.cumulativeAttempts}).`,
+              ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
+              ...buildUsageFields(),
+            };
+          }
+        }
         builderIterations = iter;
+        const effectiveIteration = Math.max(iter, attempt);
         const isRepairTurn =
-          (iter >= 2 || Boolean(pendingVerdict)) &&
+          (effectiveIteration >= 2 || Boolean(pendingVerdict)) &&
           Array.isArray(repairTargetFiles) &&
           repairTargetFiles.length > 0;
         const repairPromptContext =
@@ -537,6 +591,7 @@ export function createProductionStepExecutor(
         }
 
         let builderRes;
+        const preRewrittenSnapshot = new Set(rewrittenFiles);
         try {
           builderRes = await workerPool.executeJob({
             role: "builder",
@@ -547,7 +602,7 @@ export function createProductionStepExecutor(
                 repoRoot: activeRepoRoot,
                 previousDiff: currentDiff,
                 criticFeedback,
-                iteration: iter,
+                iteration: effectiveIteration,
                 ...(isRepairTurn
                   ? {
                       targetFiles: repairTargetFiles,
@@ -588,6 +643,26 @@ export function createProductionStepExecutor(
           });
         } finally {
           clearInterval(watchdogInterval);
+          for (const rf of rewrittenFiles) {
+            if (!preRewrittenSnapshot.has(rf)) {
+              execCtx?.onFileRewritten?.(milestone.id, rf);
+            }
+          }
+        }
+        if (bankCapTrippedReason) {
+          return {
+            status: "failed",
+            gitSha: lastGitSha,
+            diff: builderRes.diff,
+            builderIterations,
+            criticRounds,
+            builderModel: builderRes.model || builderModel,
+            circuitBreakerTripped: true,
+            circuitBreakerTrigger: "max_bank_commits",
+            reason: bankCapTrippedReason,
+            ...(pendingVerdict ? { diagnostics: pendingVerdict } : {}),
+            ...buildUsageFields(),
+          };
         }
         console.log(`[executor] builder returned, diff length=${builderRes.diff?.length}`);
 
@@ -765,6 +840,63 @@ export function createProductionStepExecutor(
                 lastGitSha = bankedSha;
                 bankedThisMilestone.add(f);
               }
+            }
+            if (bankCapTrippedReason) {
+              return {
+                status: "failed",
+                gitSha: lastGitSha,
+                diff: currentDiff,
+                builderIterations,
+                criticRounds,
+                builderModel: builderRes.model || builderModel,
+                circuitBreakerTripped: true,
+                circuitBreakerTrigger: "max_bank_commits",
+                reason: bankCapTrippedReason,
+                ...(activeVerdict ? { diagnostics: activeVerdict } : {}),
+                ...buildUsageFields(),
+              };
+            }
+            // Evaluate same-failure-signature breaker immediately before starting another iteration
+            if (activeVerdict && execCtx?.recordFailureVerdict) {
+              const breaker = execCtx.recordFailureVerdict({
+                milestoneId: milestone.id,
+                verdict: activeVerdict,
+              });
+              if (breaker.tripped) {
+                return {
+                  status: "failed",
+                  gitSha: lastGitSha,
+                  diff: currentDiff,
+                  builderIterations,
+                  criticRounds,
+                  builderModel: builderRes.model || builderModel,
+                  circuitBreakerTripped: true,
+                  circuitBreakerTrigger: breaker.trigger,
+                  reason:
+                    breaker.reason ||
+                    `Circuit breaker tripped on milestone ${milestone.id} (${activeVerdict.failure_signature}).`,
+                  diagnostics: activeVerdict,
+                  ...buildUsageFields(),
+                };
+              }
+            }
+            const postBankGate = execCtx?.canBankCommit?.(milestone.id);
+            if (postBankGate && !postBankGate.allowed) {
+              return {
+                status: "failed",
+                gitSha: lastGitSha,
+                diff: currentDiff,
+                builderIterations,
+                criticRounds,
+                builderModel: builderRes.model || builderModel,
+                circuitBreakerTripped: true,
+                circuitBreakerTrigger: postBankGate.trigger || "max_bank_commits",
+                reason:
+                  postBankGate.reason ||
+                  `Cumulative bank commit cap reached for milestone ${milestone.id} (${postBankGate.bankCommits}).`,
+                ...(activeVerdict ? { diagnostics: activeVerdict } : {}),
+                ...buildUsageFields(),
+              };
             }
           }
         }
