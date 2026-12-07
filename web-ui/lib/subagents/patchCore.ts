@@ -3,9 +3,30 @@ import fsSync from "fs";
 import path from "path";
 import ts from "typescript";
 
+/**
+ * Maximum total characters permitted in a single edit/patch operation.
+ * Enforces small surgical per-file patches rather than whole-file blob rewrites.
+ */
+export const MAX_PATCH_OPERATION_CHARS = 8_000;
+
 export interface PatchItem {
   search: string;
   replace: string;
+}
+
+export interface PatchFileOptions {
+  /** Optional override for MAX_PATCH_OPERATION_CHARS (primarily for tests). */
+  maxPatchChars?: number;
+}
+
+export function measurePatchOperationChars(patches: ReadonlyArray<PatchItem>): number {
+  let total = 0;
+  for (const patch of patches) {
+    const searchLen = typeof patch?.search === "string" ? patch.search.length : 0;
+    const replaceLen = typeof patch?.replace === "string" ? patch.replace.length : 0;
+    total += Math.max(searchLen, replaceLen);
+  }
+  return total;
 }
 
 export interface PatchFileResult {
@@ -37,10 +58,22 @@ export function resolveSafeWorkspacePath(workspaceRoot: string, userPath: string
 export async function workspacePatchFile(
   workspaceRoot: string,
   relativePath: string,
-  patches: Array<PatchItem>
+  patches: Array<PatchItem>,
+  options?: PatchFileOptions
 ): Promise<PatchFileResult> {
   if (!patches || !Array.isArray(patches) || patches.length === 0) {
     throw new Error("Patches array must contain at least one { search, replace } patch");
+  }
+
+  const maxChars =
+    typeof options?.maxPatchChars === "number" && options.maxPatchChars > 0
+      ? options.maxPatchChars
+      : MAX_PATCH_OPERATION_CHARS;
+  const opChars = measurePatchOperationChars(patches);
+  if (opChars > maxChars) {
+    throw new Error(
+      `Patch size limit exceeded for ${relativePath}: operation size (${opChars} chars) exceeds MAX_PATCH_OPERATION_CHARS (${maxChars}). Split into smaller per-file surgical patches and commit incrementally.`
+    );
   }
 
   const safePath = resolveSafeWorkspacePath(workspaceRoot, relativePath);

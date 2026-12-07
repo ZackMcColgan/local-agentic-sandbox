@@ -1,4 +1,5 @@
 import type { TaskScope } from "../subagents/types";
+import type { BuilderActivityHeartbeat } from "../subagents/builderActivity";
 import type { ExecutionTraceItem } from "@/components/ExecutionTrace";
 import type {
   CompactionStrategy,
@@ -131,6 +132,31 @@ export interface ThreadCompactionBoundary {
   tokensAfter: number;
 }
 
+/**
+ * Compact settle-time state capsule handed to auto-resumed turns so the builder
+ * continues directly from banked state without re-planning or re-deriving from logs.
+ */
+export interface ResumeStateCapsule {
+  jobId: string;
+  branchName?: string;
+  settledAt: string;
+  banked: {
+    commits: Array<{ sha: string; message?: string }>;
+    files: string[];
+    completedMilestones: string[];
+  };
+  inFlight: {
+    milestoneId?: string;
+    milestoneTitle?: string;
+    lastActivity?: string;
+    lastTool?: string;
+    lastTargetFile?: string;
+    lastJournalEntry?: string;
+    uncommittedFiles?: string[];
+  };
+  nextStep: string;
+}
+
 export interface ThreadSummary {
   id: string;
   title: string;
@@ -148,6 +174,9 @@ export interface ThreadSummary {
   needsAttention?: boolean;
   stalledReason?: string;
   autoResumeCount?: number;
+  resumedFromThreadId?: string;
+  resumedToThreadId?: string;
+  builderActivity?: BuilderActivityHeartbeat;
   scope?: TaskScope;
   hostAccess?: boolean;
   traceCount?: number;
@@ -194,6 +223,10 @@ export interface Thread {
   resumedFromThreadId?: string;
   /** In-app supervisor: fresh thread ID created when this stalled thread was auto-resumed. */
   resumedToThreadId?: string;
+  /** Compact settle-time state capsule attached on settle / auto-resume. */
+  resumeStateCapsule?: ResumeStateCapsule;
+  /** Latest real builder-activity heartbeat (last-activity timestamp + what it is doing). */
+  builderActivity?: BuilderActivityHeartbeat;
   /**
    * TOKEN ECONOMICS (a): per-job rollup aggregated across the thread's turns
    * (rounds, prompt-token integral, output tokens, compaction count). Surfaced

@@ -14,6 +14,13 @@ import { sumRoundPromptTokens } from "../tokenEconomics";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import { executeInSandboxTier } from "../sandbox/tierRunner";
 import { formatTestFailureForBuilder } from "../ci/workerCiFeedback";
+import {
+  BUILDER_BANK_INTERVAL_MS,
+  BankOrReportWatchdog,
+  listUncommittedWorktreeFiles,
+  type BuilderActivityPhase,
+} from "./builderActivity";
+export { BUILDER_BANK_INTERVAL_MS };
 
 export interface StepExecutorResult {
   status: "completed" | "failed";
@@ -33,10 +40,30 @@ export interface StepExecutorResult {
   roundPromptTokens?: number[];
 }
 
+export interface StepExecutorContext {
+  repoRoot?: string;
+  bankIntervalMs?: number;
+  recordBank?: (info: {
+    milestoneId: string;
+    files: string[];
+    commitSha: string;
+    message: string;
+  }) => void;
+  recordBlocker?: (info: { milestoneId: string; reason: string }) => void;
+  recordActivity?: (info: {
+    milestoneId: string;
+    phase: BuilderActivityPhase;
+    activity: string;
+    targetFile?: string;
+    tool?: string;
+  }) => void;
+  getSteeringDirectives?: () => string[];
+}
+
 export type StepExecutor = (
   milestone: Milestone,
   attempt: number,
-  context?: { repoRoot?: string }
+  context?: StepExecutorContext
 ) => Promise<StepExecutorResult>;
 
 export interface ProductionStepExecutorOptions {
@@ -45,7 +72,30 @@ export interface ProductionStepExecutorOptions {
   model?: string;
   scope?: string;
   signal?: AbortSignal;
+  bankIntervalMs?: number;
   onThinkingChunk?: (chunk: string, totalThinking: string) => void;
+  onActivity?: (info: {
+    milestoneId: string;
+    phase: BuilderActivityPhase;
+    activity: string;
+    targetFile?: string;
+    tool?: string;
+  }) => void;
+  onBankCommit?: (info: {
+    milestoneId: string;
+    files: string[];
+    commitSha: string;
+    message: string;
+  }) => void;
+  onBlocker?: (info: { milestoneId: string; reason: string }) => void;
+  onNoBankInterval?: (info: {
+    milestoneId: string;
+    elapsedMs: number;
+    intervalMs: number;
+    noBankCount: number;
+    uncommittedFiles: string[];
+    steeringMessage: string;
+  }) => void;
   testRunner?: (
     milestone: Milestone,
     targetFile: string,
@@ -205,10 +255,107 @@ export function createProductionStepExecutor(
   const stepExec: StepExecutor = async (
     milestone: Milestone,
     attempt: number,
-    execCtx?: { repoRoot?: string }
+    execCtx?: StepExecutorContext
   ): Promise<StepExecutorResult> => {
     const explicitActiveRepo = execCtx?.repoRoot || explicitRepoRoot;
     const activeRepoRoot = explicitActiveRepo || repoRoot;
+    const effectiveBankIntervalMs =
+      execCtx?.bankIntervalMs ?? options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
+    const supervisorOwnsWatchdog = typeof execCtx?.getSteeringDirectives === "function";
+    const localWatchdog = new BankOrReportWatchdog({
+      milestoneId: milestone.id,
+      intervalMs: effectiveBankIntervalMs,
+    });
+
+    const emitActivity = (
+      phase: BuilderActivityPhase,
+      activity: string,
+      extra?: { targetFile?: string; tool?: string }
+    ) => {
+      const payload = {
+        milestoneId: milestone.id,
+        phase,
+        activity,
+        ...(extra?.targetFile ? { targetFile: extra.targetFile } : {}),
+        ...(extra?.tool ? { tool: extra.tool } : {}),
+      };
+      execCtx?.recordActivity?.(payload);
+      options?.onActivity?.(payload);
+    };
+
+    const emitBank = (files: string[], commitSha: string, message: string) => {
+      const cleanFiles = files.filter((f) => Boolean(f && f.trim()));
+      const ts = new Date().toISOString();
+      localWatchdog.recordBank({ sha: commitSha, files: cleanFiles, message, timestamp: ts });
+      const payload = { milestoneId: milestone.id, files: cleanFiles, commitSha, message };
+      execCtx?.recordBank?.(payload);
+      options?.onBankCommit?.(payload);
+      emitActivity("banking", `Banked commit ${commitSha.slice(0, 7)} (${cleanFiles.join(", ")})`, {
+        targetFile: cleanFiles[0],
+        tool: "git_commit",
+      });
+    };
+
+    const emitBlocker = (reason: string) => {
+      const trimmed = reason.trim();
+      if (!trimmed) return;
+      localWatchdog.recordBlocker(trimmed);
+      const payload = { milestoneId: milestone.id, reason: trimmed };
+      execCtx?.recordBlocker?.(payload);
+      options?.onBlocker?.(payload);
+      emitActivity("blocked", `Blocker: ${trimmed.slice(0, 180)}`);
+    };
+
+    const canMutateGitRepo = (): boolean => {
+      const isTestEnv = Boolean(
+        process.env.NODE_TEST_CONTEXT ||
+        process.env.FAST_GRAPH_TEST === "1" ||
+        process.env.FORCE_MOCK === "1"
+      );
+      if (isTestEnv && !explicitActiveRepo) return false;
+      return fs.existsSync(path.join(activeRepoRoot, ".git"));
+    };
+
+    const bankSingleFile = (targetFile: string, commitMsg: string): string | null => {
+      if (!targetFile || !targetFile.trim() || !canMutateGitRepo()) return null;
+      const fullPath = path.resolve(activeRepoRoot, targetFile);
+      if (!fs.existsSync(fullPath)) return null;
+      const gitEnv = {
+        ...process.env,
+        GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(activeRepoRoot)),
+      };
+      try {
+        const porcelain = execFileSync("git", ["status", "--porcelain", "--", targetFile], {
+          cwd: activeRepoRoot,
+          env: gitEnv,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        if (!porcelain) {
+          return null;
+        }
+        execFileSync("git", ["add", "--", targetFile], {
+          cwd: activeRepoRoot,
+          env: gitEnv,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        execFileSync("git", ["commit", "-m", commitMsg], {
+          cwd: activeRepoRoot,
+          env: gitEnv,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        const sha = getResolvedGitSha(activeRepoRoot);
+        emitBank([targetFile], sha, commitMsg);
+        return sha;
+      } catch (err: unknown) {
+        console.warn(
+          `[executor] Intermediate git bank skipped for ${targetFile}:`,
+          err instanceof Error ? err.message : err
+        );
+        return null;
+      }
+    };
+
     console.log(`[executor] step start milestone=${milestone.id} attempt=${attempt}`);
     try {
       const builderModel = workerPool.getModelForRole("builder") || modelToUse;
@@ -279,21 +426,60 @@ export function createProductionStepExecutor(
       let criticRounds = 0;
       let lastGitSha = "";
       let lastTargetFile = "";
+      const allModifiedFiles = new Set<string>();
+      const bankedThisMilestone = new Set<string>();
 
       const maxIterations = 5;
 
       for (let iter = 1; iter <= maxIterations; iter++) {
         builderIterations = iter;
 
+        // Pull any pending supervisor/local no-bank steering directives into builder feedback
+        const pendingDirectives = supervisorOwnsWatchdog
+          ? (execCtx?.getSteeringDirectives?.() ?? [])
+          : localWatchdog.consumeSteeringDirectives();
+        for (const directive of pendingDirectives) {
+          if (directive && !criticFeedback.includes(directive)) {
+            criticFeedback.push(directive);
+          }
+        }
+
         // 1. Builder worker generates code
         console.log(`[executor] calling builder.executeMilestoneWork`);
+        emitActivity("editing", `Builder iteration ${iter}/${maxIterations} on ${milestone.id}`);
         const builderStartTime = Date.now();
-        const heartbeatInterval = setInterval(() => {
+        const pollCadenceMs = Math.max(
+          15,
+          Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000)
+        );
+        const watchdogInterval = setInterval(() => {
+          if (!supervisorOwnsWatchdog) {
+            const uncommitted = listUncommittedWorktreeFiles(activeRepoRoot);
+            const check = localWatchdog.check(Date.now(), uncommitted);
+            if (check.lapsed && check.steeringMessage) {
+              if (!criticFeedback.includes(check.steeringMessage)) {
+                criticFeedback.push(check.steeringMessage);
+              }
+              options?.onNoBankInterval?.({
+                milestoneId: milestone.id,
+                elapsedMs: check.elapsedMs,
+                intervalMs: check.intervalMs,
+                noBankCount: check.noBankCount,
+                uncommittedFiles: uncommitted,
+                steeringMessage: check.steeringMessage,
+              });
+            }
+          }
           const elapsedSec = Math.round((Date.now() - builderStartTime) / 1000);
-          console.log(
-            `[executor] still waiting on builder for milestone ${milestone.id}, ${elapsedSec}s elapsed`
-          );
-        }, 60000);
+          if (elapsedSec > 0 && elapsedSec % 60 === 0) {
+            console.log(
+              `[executor] still waiting on builder for milestone ${milestone.id}, ${elapsedSec}s elapsed`
+            );
+          }
+        }, pollCadenceMs);
+        if (typeof watchdogInterval.unref === "function") {
+          watchdogInterval.unref();
+        }
 
         let builderRes;
         try {
@@ -308,20 +494,59 @@ export function createProductionStepExecutor(
                 criticFeedback,
                 iteration: iter,
                 signal,
-                onThinkingChunk: options?.onThinkingChunk,
+                onThinkingChunk: (chunk, totalThinking) => {
+                  const snippet = totalThinking.trim().replace(/\r?\n/g, " ").slice(-160);
+                  emitActivity(
+                    "thinking",
+                    snippet ? `Reasoning: ${snippet}` : `Reasoning on ${milestone.id}`
+                  );
+                  options?.onThinkingChunk?.(chunk, totalThinking);
+                },
+                onActivity: (act) => {
+                  emitActivity(act.phase, act.activity, {
+                    targetFile: act.targetFile,
+                    tool: act.tool,
+                  });
+                },
+                onFileWritten: (info) => {
+                  allModifiedFiles.add(info.file);
+                  const bankedSha = bankSingleFile(
+                    info.file,
+                    `wip(${milestone.id}): bank ${info.file} (${info.index + 1}/${info.total}, iter ${iter})`
+                  );
+                  if (bankedSha) {
+                    lastGitSha = bankedSha;
+                    bankedThisMilestone.add(info.file);
+                  }
+                },
               });
             },
           });
         } finally {
-          clearInterval(heartbeatInterval);
+          clearInterval(watchdogInterval);
         }
         console.log(`[executor] builder returned, diff length=${builderRes.diff?.length}`);
 
         currentDiff = builderRes.diff;
         lastGitSha = builderRes.gitSha;
         lastTargetFile = builderRes.targetFile;
+        const returnedFiles =
+          Array.isArray(builderRes.modifiedFiles) && builderRes.modifiedFiles.length > 0
+            ? builderRes.modifiedFiles
+            : builderRes.targetFile
+              ? [builderRes.targetFile]
+              : [];
+        for (const f of returnedFiles) {
+          if (f && f.trim()) allModifiedFiles.add(f.trim());
+        }
 
         if (builderRes.stuck) {
+          const stuckReason =
+            builderRes.feedback?.join("; ") ||
+            (builderRes.errorSignature
+              ? `Builder stuck on repeated error signature: ${builderRes.errorSignature}`
+              : `Builder reported stuck on milestone ${milestone.id}`);
+          emitBlocker(stuckReason);
           return {
             status: "failed",
             gitSha: builderRes.gitSha,
@@ -329,6 +554,7 @@ export function createProductionStepExecutor(
             builderIterations,
             criticRounds,
             builderModel: builderRes.model || builderModel,
+            reason: stuckReason,
           };
         }
 
@@ -345,6 +571,10 @@ export function createProductionStepExecutor(
 
         try {
           console.log(`[executor] running testRunner for milestone ${milestone.id}`);
+          emitActivity("testing", `Running tests for ${milestone.id}`, {
+            targetFile: lastTargetFile,
+            tool: "testRunner",
+          });
           const testRes = await effectiveTestRunner(milestone, lastTargetFile, activeRepoRoot);
           milestone.testsPassed = testRes.passed;
           milestone.testsFailed = testRes.failed;
@@ -361,6 +591,9 @@ export function createProductionStepExecutor(
           testExitCode = 1;
           milestone.testsFailed = (milestone.testsFailed || 0) + 1;
           milestone.testExitCode = 1;
+          emitBlocker(
+            `Test runner error in ${milestone.id}: ${tErr instanceof Error ? tErr.message : String(tErr)}`
+          );
         }
 
         // Task 2 (Sprint A2): When testExitCode !== 0 and testExitCode !== null, format failure via workerCiFeedback.ts and inject into milestone.lastError & criticFeedback
@@ -374,6 +607,7 @@ export function createProductionStepExecutor(
             testOutput
           );
           milestone.lastError = formattedFailure;
+          emitBlocker(`Acceptance tests failed (${failingCmd}, exit ${testExitCode})`);
           if (!criticFeedback.includes(formattedFailure)) {
             criticFeedback.push(formattedFailure);
           }
@@ -394,6 +628,10 @@ export function createProductionStepExecutor(
         } else {
           criticRounds++;
           console.log(`[executor] calling critic.evaluate`);
+          emitActivity("reviewing", `Critic reviewing ${milestone.id} (round ${criticRounds})`, {
+            targetFile: lastTargetFile,
+            tool: "critic",
+          });
           const criticRes = await workerPool.executeJob({
             role: "critic",
             taskId: milestone.id,
@@ -403,7 +641,7 @@ export function createProductionStepExecutor(
                 milestone,
                 {
                   diff: builderRes.diff,
-                  filesChanged: builderRes.targetFile ? [builderRes.targetFile] : undefined,
+                  filesChanged: returnedFiles.length > 0 ? returnedFiles : undefined,
                   testExitCode: testExitCode ?? undefined,
                   testOutput,
                   noChangeReason: milestone.diffSummary,
@@ -418,6 +656,20 @@ export function createProductionStepExecutor(
           isApproved = criticRes.approved;
           if (!isApproved) {
             criticFeedback = criticRes.feedback || [];
+            if (criticFeedback.length > 0) {
+              emitBlocker(`Critic needs_fix (iter ${iter}): ${criticFeedback[0].slice(0, 180)}`);
+            }
+            // Bank intermediate progress per file when files exist on disk so work is never lost across retries
+            for (const f of returnedFiles) {
+              const bankedSha = bankSingleFile(
+                f,
+                `wip(${milestone.id}): bank ${f} (iteration ${iter})`
+              );
+              if (bankedSha) {
+                lastGitSha = bankedSha;
+                bankedThisMilestone.add(f);
+              }
+            }
           }
         }
 
@@ -435,7 +687,7 @@ export function createProductionStepExecutor(
               );
             }
           }
-          // Enforce commit scoping: stage ONLY builder's explicit target file.
+          // Enforce commit scoping: stage ONLY builder's explicit target file(s).
           // If targetFile is missing/empty, do NOT commit - return status "failed". Never git add ".".
           if (!lastTargetFile || !lastTargetFile.trim()) {
             return {
@@ -462,27 +714,42 @@ export function createProductionStepExecutor(
             );
           }
           if (fs.existsSync(path.join(activeRepoRoot, ".git"))) {
-            try {
+            const filesToCommit = returnedFiles.length > 0 ? returnedFiles : [lastTargetFile];
+            const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
+            let committedOnApproval = false;
+            for (const fileToCommit of filesToCommit) {
+              const bankedSha = bankSingleFile(fileToCommit, commitMsg);
+              if (bankedSha) {
+                lastGitSha = bankedSha;
+                bankedThisMilestone.add(fileToCommit);
+                committedOnApproval = true;
+              }
+            }
+            // If all files were already banked as WIP during the milestone, promote HEAD's
+            // commit message cleanly to the conventional milestone completion subject.
+            if (!committedOnApproval && bankedThisMilestone.size > 0 && canMutateGitRepo()) {
               const gitEnv = {
                 ...process.env,
                 GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(activeRepoRoot)),
               };
-              execFileSync("git", ["add", lastTargetFile], {
-                cwd: activeRepoRoot,
-                env: gitEnv,
-                stdio: ["pipe", "pipe", "ignore"],
-              });
-              const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
-              execFileSync("git", ["commit", "-m", commitMsg], {
-                cwd: activeRepoRoot,
-                env: gitEnv,
-                stdio: ["pipe", "pipe", "ignore"],
-              });
-            } catch (err: unknown) {
-              console.error(
-                `[supervisor] Git stage/commit failed for milestone ${milestone.id} (file: ${lastTargetFile}):`,
-                err instanceof Error ? err.message : err
-              );
+              try {
+                const headSubject = execFileSync("git", ["log", "-n", "1", "--format=%s"], {
+                  cwd: activeRepoRoot,
+                  env: gitEnv,
+                  encoding: "utf8",
+                  stdio: ["ignore", "pipe", "ignore"],
+                }).trim();
+                if (headSubject.startsWith(`wip(${milestone.id}):`)) {
+                  execFileSync("git", ["commit", "--amend", "-m", commitMsg], {
+                    cwd: activeRepoRoot,
+                    env: gitEnv,
+                    stdio: ["pipe", "pipe", "ignore"],
+                  });
+                  lastGitSha = getResolvedGitSha(activeRepoRoot);
+                }
+              } catch {
+                // Non-fatal: WIP banked commit remains intact on branch
+              }
             }
           }
 
@@ -505,6 +772,7 @@ export function createProductionStepExecutor(
             criticRounds,
             builderModel: builderRes.model || builderModel,
             targetFile: lastTargetFile,
+            modifiedFiles: allModifiedFiles.size > 0 ? Array.from(allModifiedFiles) : undefined,
             deliverableContent: builderRes.rawContent,
             thinking: builderRes.thinking,
             ...buildUsageFields(),

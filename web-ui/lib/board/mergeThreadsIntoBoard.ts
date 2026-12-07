@@ -41,11 +41,18 @@ export async function mergeThreadsIntoBoard(boardItems: BoardItem[]): Promise<Bo
     if (existingIds.has(thread.id) || existingLinks.has(threadLink)) {
       continue;
     }
-    const status = mapThreadStatusToBoardStatus(thread.status);
+    const effectiveThreadStatus =
+      thread.resumedToThreadId || thread.stalledReason || thread.liveness === "settled"
+        ? thread.status === "active" || thread.status === "running"
+          ? "stopped"
+          : thread.status
+        : thread.status;
+    const status = mapThreadStatusToBoardStatus(effectiveThreadStatus);
     const parkedReason =
       thread.parkedReason ||
+      thread.stalledReason ||
       thread.error ||
-      (status === "needs-attention" ? `Task ${thread.status ?? "stopped"}` : undefined);
+      (status === "needs-attention" ? `Task ${effectiveThreadStatus ?? "stopped"}` : undefined);
     merged.push({
       id: thread.id,
       key: thread.id,

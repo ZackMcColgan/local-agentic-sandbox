@@ -14,19 +14,30 @@ export {
 import {
   runMilestoneTestRunner,
   createProductionStepExecutor,
+  BUILDER_BANK_INTERVAL_MS,
   type StepExecutorResult,
   type StepExecutor,
+  type StepExecutorContext,
   type ProductionStepExecutorOptions,
   type MilestoneTestRunResult,
 } from "./stepExecutor";
 export {
   runMilestoneTestRunner,
   createProductionStepExecutor,
+  BUILDER_BANK_INTERVAL_MS,
   type StepExecutorResult,
   type StepExecutor,
+  type StepExecutorContext,
   type ProductionStepExecutorOptions,
   type MilestoneTestRunResult,
 };
+import {
+  BankOrReportWatchdog,
+  clearBuilderActivity,
+  getBuilderActivity,
+  listUncommittedWorktreeFiles,
+  recordBuilderActivity,
+} from "./builderActivity";
 import { TaskManifest, Milestone, CheckpointState, TaskStatus } from "./types";
 import { getResolvedGitSha } from "./workerPool";
 import { TelemetryTracer } from "../telemetry";
@@ -92,6 +103,8 @@ export interface StepExecutorOptions {
   chunkBudget?: ChunkBudgetConfig | null;
   repoRoot?: string;
   signal?: AbortSignal;
+  /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
+  bankIntervalMs?: number;
 }
 
 interface GlobalSupervisorState {
@@ -694,17 +707,192 @@ export class OvernightSupervisor {
               if (taskThreadId) {
                 touchActiveTurn(taskThreadId);
               }
-              task.updatedAt = new Date().toISOString();
+              const stepStartIso = new Date().toISOString();
+              if (milestone.status === "pending") {
+                milestone.status = "in_progress";
+                milestone.startedAt = milestone.startedAt || stepStartIso;
+              }
+              task.builderActivity = recordBuilderActivity({
+                taskId: task.taskId,
+                threadId: taskThreadId,
+                milestoneId: milestone.id,
+                phase: "editing",
+                activity: `Working on milestone ${milestone.id}: ${milestone.title}`,
+                bankedCommitCount: milestone.bankedCommits?.length ?? 0,
+                lastBankedAt: milestone.lastBankedAt,
+              });
+              task.updatedAt = stepStartIso;
+              this.saveCheckpoint(task);
               const hasExplicitOrIsolatedRepo = Boolean(
                 explicitRepoRoot || task.gitOpsBranchCreated
               );
-              const res = await executor(
-                milestone,
-                attempt,
-                hasExplicitOrIsolatedRepo || !isTestEnv
-                  ? { repoRoot: effectiveRepoRoot }
-                  : undefined
+              const effectiveBankIntervalMs = options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
+              const bankWatchdog = new BankOrReportWatchdog({
+                milestoneId: milestone.id,
+                intervalMs: effectiveBankIntervalMs,
+              });
+
+              const persistBankRecord = (info: {
+                milestoneId: string;
+                files: string[];
+                commitSha: string;
+                message: string;
+              }) => {
+                const nowIso = new Date().toISOString();
+                bankWatchdog.recordBank({
+                  sha: info.commitSha,
+                  files: info.files,
+                  message: info.message,
+                  timestamp: nowIso,
+                });
+                if (milestone.status === "pending") {
+                  milestone.status = "in_progress";
+                  milestone.startedAt = milestone.startedAt || nowIso;
+                }
+                milestone.bankedCommits = milestone.bankedCommits || [];
+                if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
+                  milestone.bankedCommits.push({
+                    sha: info.commitSha,
+                    files: info.files,
+                    message: info.message,
+                    timestamp: nowIso,
+                  });
+                }
+                milestone.commitSha = info.commitSha;
+                milestone.lastBankedAt = nowIso;
+                if (info.files.length > 0) {
+                  const filesForManifest = options?.gitOps
+                    ? info.files.filter((f) => fs.existsSync(path.resolve(effectiveRepoRoot, f)))
+                    : info.files;
+                  if (filesForManifest.length > 0) {
+                    const merged = new Set([
+                      ...(milestone.modifiedFiles || []),
+                      ...filesForManifest,
+                    ]);
+                    milestone.modifiedFiles = Array.from(merged);
+                  }
+                }
+                task.journal.push({
+                  timestamp: nowIso,
+                  role: "builder",
+                  action: "bank",
+                  message: `Banked commit ${info.commitSha.slice(0, 7)} for ${milestone.id}: ${info.files.join(", ") || "worktree"} — ${info.message}`,
+                  data: {
+                    milestoneId: milestone.id,
+                    commitSha: info.commitSha,
+                    files: info.files,
+                  },
+                });
+                const hb = recordBuilderActivity({
+                  taskId: task.taskId,
+                  threadId: taskThreadId,
+                  milestoneId: milestone.id,
+                  phase: "banking",
+                  activity: `Banked ${info.files.join(", ") || "changes"} (${info.commitSha.slice(0, 7)})`,
+                  targetFile: info.files[0],
+                  tool: "git_commit",
+                  bankedCommitCount: milestone.bankedCommits.length,
+                  lastBankedAt: nowIso,
+                });
+                task.builderActivity = hb;
+                if (taskThreadId) {
+                  touchActiveTurn(taskThreadId);
+                }
+                this.saveCheckpoint(task, info.commitSha);
+              };
+
+              const persistBlockerRecord = (info: { milestoneId: string; reason: string }) => {
+                const nowIso = new Date().toISOString();
+                bankWatchdog.recordBlocker(info.reason);
+                milestone.blockers = milestone.blockers || [];
+                milestone.blockers.push({ timestamp: nowIso, reason: info.reason });
+                task.journal.push({
+                  timestamp: nowIso,
+                  role: "builder",
+                  action: "blocker",
+                  message: `Blocker in ${milestone.id}: ${info.reason}`,
+                  data: { milestoneId: milestone.id, reason: info.reason },
+                });
+                const hb = recordBuilderActivity({
+                  taskId: task.taskId,
+                  threadId: taskThreadId,
+                  milestoneId: milestone.id,
+                  phase: "blocked",
+                  activity: `Blocker: ${info.reason.slice(0, 180)}`,
+                });
+                task.builderActivity = hb;
+                if (taskThreadId) {
+                  touchActiveTurn(taskThreadId);
+                }
+                this.saveCheckpoint(task);
+              };
+
+              const execCtx: StepExecutorContext = {
+                ...(hasExplicitOrIsolatedRepo || !isTestEnv ? { repoRoot: effectiveRepoRoot } : {}),
+                bankIntervalMs: effectiveBankIntervalMs,
+                recordBank: persistBankRecord,
+                recordBlocker: persistBlockerRecord,
+                recordActivity: (act) => {
+                  const hb = recordBuilderActivity({
+                    taskId: task.taskId,
+                    threadId: taskThreadId,
+                    milestoneId: act.milestoneId,
+                    phase: act.phase,
+                    activity: act.activity,
+                    targetFile: act.targetFile,
+                    tool: act.tool,
+                    bankedCommitCount: milestone.bankedCommits?.length ?? 0,
+                    lastBankedAt: milestone.lastBankedAt,
+                  });
+                  task.builderActivity = hb;
+                  task.updatedAt = hb.lastActivityAt;
+                  if (taskThreadId) {
+                    touchActiveTurn(taskThreadId);
+                  }
+                },
+                getSteeringDirectives: () => bankWatchdog.consumeSteeringDirectives(),
+              };
+
+              const pollCadenceMs = Math.max(
+                15,
+                Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000)
               );
+              const watchdogTimer = setInterval(() => {
+                const uncommittedFiles = listUncommittedWorktreeFiles(effectiveRepoRoot);
+                const check = bankWatchdog.check(Date.now(), uncommittedFiles);
+                if (check.lapsed && check.steeringMessage) {
+                  const nowIso = new Date().toISOString();
+                  task.journal.push({
+                    timestamp: nowIso,
+                    role: "supervisor",
+                    action: "no-bank",
+                    message: check.steeringMessage,
+                    data: {
+                      milestoneId: milestone.id,
+                      elapsedMs: check.elapsedMs,
+                      intervalMs: check.intervalMs,
+                      noBankCount: check.noBankCount,
+                      uncommittedFiles,
+                      steeringMessage: check.steeringMessage,
+                    },
+                  });
+                  try {
+                    this.saveCheckpoint(task);
+                  } catch {
+                    // Best-effort checkpoint during watchdog tick
+                  }
+                }
+              }, pollCadenceMs);
+              if (typeof watchdogTimer.unref === "function") {
+                watchdogTimer.unref();
+              }
+
+              let res: StepExecutorResult;
+              try {
+                res = await executor(milestone, attempt, execCtx);
+              } finally {
+                clearInterval(watchdogTimer);
+              }
               {
                 const stepRoundsArr = Array.isArray(res.roundPromptTokens)
                   ? res.roundPromptTokens.filter(
@@ -782,6 +970,14 @@ export class OvernightSupervisor {
                     const commitRes = await gitOps.stageAndCommit([res.targetFile], commitMsg);
                     if (commitRes.commitSha) {
                       milestone.commitSha = commitRes.commitSha;
+                      if (!milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)) {
+                        persistBankRecord({
+                          milestoneId: milestone.id,
+                          files: [res.targetFile],
+                          commitSha: commitRes.commitSha,
+                          message: commitMsg,
+                        });
+                      }
                     }
                   } catch (cErr: unknown) {
                     console.warn(
@@ -842,8 +1038,12 @@ export class OvernightSupervisor {
               message: `Worker crash detected in milestone ${milestone.id} (attempt ${attempt}): ${errMsg}. Resuming from checkpoint...`,
             });
 
-            // Reload state from checkpoint or re-arm milestone
-            milestone.status = "pending";
+            // Reload state from checkpoint or re-arm milestone.
+            // Preserve "in_progress" whenever banked commits or modified files have already landed.
+            const hasLandedWork =
+              (milestone.bankedCommits?.length ?? 0) > 0 ||
+              (milestone.modifiedFiles?.length ?? 0) > 0;
+            milestone.status = hasLandedWork ? "in_progress" : "pending";
             if (attempt >= 2) {
               // Self-healing retry with fresh checkpoint reload
               const reloaded = await this.resumeTaskFromCheckpoint(task.taskId);
@@ -1262,6 +1462,11 @@ export class OvernightSupervisor {
       }
       return task;
     } finally {
+      const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;
+      clearBuilderActivity(task.taskId);
+      if (taskThreadId) {
+        clearBuilderActivity(taskThreadId);
+      }
       this.deleteAbortController(task.taskId);
     }
   }
@@ -1271,16 +1476,29 @@ export class OvernightSupervisor {
    * If stalled, triggers one recovery attempt or parks task and flags ambiguity in morning report.
    */
   async checkStallAndReconcile(task: TaskManifest): Promise<TaskManifest> {
-    const lastUpdate = new Date(task.updatedAt || task.startedAt).getTime();
+    const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;
+    const liveHb =
+      getBuilderActivity(task.taskId) ||
+      (taskThreadId ? getBuilderActivity(taskThreadId) : null) ||
+      task.builderActivity;
+    const diskUpdateMs = new Date(task.updatedAt || task.startedAt).getTime();
+    const lastUpdate = Math.max(
+      Number.isFinite(diskUpdateMs) ? diskUpdateMs : 0,
+      liveHb?.lastActivityAtMs ?? 0
+    );
     const elapsed = Date.now() - lastUpdate;
 
     if (elapsed > this.stallTimeoutMs) {
       // Stall detected
       const currentMilestone = task.milestones[task.currentMilestoneIndex] || task.milestones[0];
 
-      // Check if one recovery was already attempted
+      // Check if one recovery was already attempted for this milestone
+      const currentMilestoneKey = currentMilestone ? currentMilestone.id : "END";
       const lastCheckpoint = task.checkpoints[task.checkpoints.length - 1];
-      if (lastCheckpoint && !lastCheckpoint.recoveryAttempted) {
+      const alreadyAttemptedForMilestone = task.checkpoints.some(
+        (c) => c.milestoneId === currentMilestoneKey && c.recoveryAttempted
+      );
+      if (lastCheckpoint && !lastCheckpoint.recoveryAttempted && !alreadyAttemptedForMilestone) {
         // Attempt one recovery: re-plan current milestone
         lastCheckpoint.recoveryAttempted = true;
         task.journal.push({
