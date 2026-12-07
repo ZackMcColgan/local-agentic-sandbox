@@ -16,7 +16,11 @@ import {
 } from "lucide-react";
 import { TaskManifest } from "@/lib/subagents/types";
 import { extractThreadIdFromLink } from "@/lib/board/threadLink";
-import { LiveRunBlock } from "./LiveRunBlock";
+import { projectTaskToTimeline } from "@/lib/taskTimelineProjection";
+import { formatTaskStatusLabel } from "@/lib/unifiedStream";
+import { UnifiedStream } from "./ActivityTimeline";
+import { TaskTimelineControls } from "./TaskTimelineControls";
+import { StintCard } from "./StintCard";
 
 interface BuildsViewProps {
   onOpenDrawer: () => void;
@@ -222,14 +226,38 @@ export function BuildsView({
           </div>
         )}
 
-        {/* Active Build Run Section */}
+        {/* Active Build Run Section — renders through the single unified stream */}
         {activeTask ? (
-          <div>
-            <h2 className="text-lg font-semibold text-emerald-700 dark:text-emerald-400 mb-3 px-1">
-              Active Build
-            </h2>
-            <LiveRunBlock task={activeTask} onStopRun={onStopTask} onDeployRun={onDeployRun} />
-          </div>
+          (() => {
+            const projection = projectTaskToTimeline({ task: activeTask });
+            return (
+              <div>
+                <h2 className="text-lg font-semibold text-emerald-700 dark:text-emerald-400 mb-3 px-1">
+                  Active Build
+                </h2>
+                <div className="rounded-3xl bg-white dark:bg-[#0e0e12] border border-stone-200/90 dark:border-white/[0.10] p-4 sm:p-5 space-y-3">
+                  <UnifiedStream
+                    traces={projection.traces}
+                    thinkingSegments={projection.thinkingSegments}
+                    roundNarrations={projection.roundNarrations}
+                    streamEvents={projection.streamEvents}
+                    planProse={projection.planProse}
+                    milestones={projection.milestones}
+                    milestoneGoal={activeTask.goal}
+                    taskStatusLabel={formatTaskStatusLabel(projection.statusInfo)}
+                    isStreaming={projection.isRunning}
+                    hasContent={false}
+                  />
+                  <TaskTimelineControls
+                    task={activeTask}
+                    onStopRun={onStopTask}
+                    onDeployRun={onDeployRun}
+                  />
+                  {!projection.isRunning && <StintCard {...projection.stintInput} />}
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div className="bg-white dark:bg-zinc-900 rounded-3xl p-6 shadow-sm border border-slate-100 dark:border-zinc-800 text-center space-y-2">
             <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center mx-auto text-slate-600 dark:text-zinc-400">
