@@ -3,8 +3,8 @@ import assert from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createHostServer } from "../../host-bridge/server";
-import { issueApprovalToken } from "../../host-bridge/approvalToken";
+import { createHostServer } from "../../../host-bridge/server";
+import { issueApprovalToken } from "../../../host-bridge/approvalToken";
 
 const TEST_SECRET = "async-jobs-test-secret-0123456789abcdef";
 
