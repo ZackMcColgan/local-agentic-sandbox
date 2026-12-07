@@ -29,7 +29,17 @@ import { WorkerPool } from "@/lib/subagents/workerPool";
 import { TaskManifest } from "@/lib/subagents/types";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { getSharedRunLedger } from "@/lib/ledger/runLedger";
-import { DEFAULT_PRIMARY_MODEL, isValidReasoningEffort } from "@/config/models";
+import {
+  DEFAULT_PRIMARY_MODEL,
+  getModelContextWindowTokens,
+  isValidReasoningEffort,
+} from "@/config/models";
+import { resolveEngineContextBudget } from "@/lib/engineContextBudget";
+import {
+  buildContextMeterState,
+  latestRoundPromptTokens,
+  latestRoundPromptTokensFromArray,
+} from "@/lib/tokenEconomics";
 import { getSharedSlotScheduler } from "@/lib/slotScheduler";
 import { isValidSafeId } from "@/lib/securityHardening";
 import { parseJsonBody } from "@/lib/apiJson";
@@ -376,7 +386,33 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       if (task) task.builderActivity = liveBuilderActivity;
       thread.builderActivity = liveBuilderActivity;
     }
+
+    const engineBudget = await resolveEngineContextBudget();
+    const isTaskThread = Boolean(thread.taskId || task);
+    const windowTokens =
+      engineBudget.source === "engine"
+        ? engineBudget.contextWindowTokens
+        : getModelContextWindowTokens(thread.model) || engineBudget.contextWindowTokens;
+    const latestRoundTokens = isTaskThread
+      ? latestRoundPromptTokens(thread.messages) ||
+        latestRoundPromptTokensFromArray(task?.roundPromptTokens)
+      : latestRoundPromptTokens(thread.messages);
+    const contextMeter = buildContextMeterState({
+      kind: isTaskThread ? "task" : "chat",
+      latestRoundPromptTokens: latestRoundTokens,
+      windowTokens,
+      triggerTokens: isTaskThread ? null : engineBudget.compactionTriggerTokens,
+    });
+
     const lastMsg = thread.messages[thread.messages.length - 1];
+    const totalDiffCount = (thread.messages || []).reduce(
+      (sum, m) => sum + (Array.isArray(m.diffs) ? m.diffs.length : 0),
+      0
+    );
+    const totalBankedCommits = (task?.milestones || []).reduce(
+      (sum, m) => sum + (Array.isArray(m.bankedCommits) ? m.bankedCommits.length : 0),
+      0
+    );
     const etagSource = [
       thread.updatedAt || "",
       String(thread.messages.length),
@@ -385,6 +421,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       String(lastMsg?.content?.length ?? 0),
       String(lastMsg?.traces?.length ?? 0),
       lastMsg?.status || "",
+      thread.tokenEconomics
+        ? `${thread.tokenEconomics.rounds}:${thread.tokenEconomics.promptTokens}:${thread.tokenEconomics.outputTokens}:${thread.tokenEconomics.compactions}`
+        : "econ:none",
+      task?.tokenEconomics
+        ? `${task.tokenEconomics.rounds}:${task.tokenEconomics.promptTokens}:${task.tokenEconomics.outputTokens}`
+        : "tecon:none",
+      `meter:${contextMeter.usedTokens}:${contextMeter.windowTokens}:${contextMeter.triggerTokens ?? "null"}`,
+      `diffs:${totalDiffCount}:banked:${totalBankedCommits}`,
       activeTurn
         ? `${activeTurn.status}:${activeTurn.lastActivityAtMs ?? activeTurn.startedAt}`
         : "none",
@@ -408,7 +452,13 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const responseThread = omitHeavyTraceResults ? stripHeavyTraceResults(thread) : thread;
 
     return NextResponse.json(
-      { thread: responseThread, task, activeTurn, builderActivity: liveBuilderActivity },
+      {
+        thread: responseThread,
+        task,
+        activeTurn,
+        builderActivity: liveBuilderActivity,
+        contextMeter,
+      },
       { headers: responseHeaders }
     );
   } catch (err: unknown) {
