@@ -7,7 +7,9 @@ import {
   getBuilderActivity,
   listUncommittedWorktreeFiles,
   readRecentWorktreeCommits,
+  type BuilderActivityHeartbeat,
 } from "../subagents/builderActivity";
+import { coalesceTurnDiffs, type TurnFileDiff } from "../chatDiffs";
 import { estimateTokens, CHAT_CONTEXT_BUDGET_TOKENS } from "../contextBudget";
 import { COMPACTION_THRESHOLD_RATIO } from "../modelLimits";
 import {
@@ -352,6 +354,14 @@ export function clearTurnQueued(threadId: string, threadsDir?: string): void {
 
 export function isTurnQueued(threadId: string): boolean {
   return queuedTurnSet.has(threadId);
+}
+
+export interface TaskProgressPatch {
+  roundPromptTokens?: number[];
+  outputTokens?: number;
+  tokenEconomics?: JobTokenRollup;
+  diffs?: TurnFileDiff[];
+  builderActivity?: BuilderActivityHeartbeat;
 }
 
 export class ThreadStore {
@@ -1846,6 +1856,79 @@ export class ThreadStore {
 
   upsertMessage(threadId: string, message: ThreadMessage): Thread | null {
     return this.addMessage(threadId, message);
+  }
+
+  /**
+   * Re-reads the latest thread state from disk, upserts task progress (per-round
+   * prompt tokens, output tokens, job tokenEconomics rollup, coalesced banked diffs,
+   * builderActivity) onto the task-linked assistant message, recomputes thread-level
+   * tokenEconomics, and atomically persists the thread.
+   */
+  upsertTaskProgress(threadId: string, taskId: string, patch: TaskProgressPatch): Thread | null {
+    if (!threadId || !taskId || deletedThreadIds.has(threadId)) {
+      return null;
+    }
+    const thread = this.readRawThreadFile(threadId);
+    if (!thread) {
+      return null;
+    }
+
+    thread.messages = thread.messages || [];
+    let targetIdx = -1;
+    for (let i = thread.messages.length - 1; i >= 0; i--) {
+      const m = thread.messages[i];
+      if (
+        m.role === "assistant" &&
+        m.taskId === taskId &&
+        (m.tokenEconomics !== undefined ||
+          (Array.isArray(m.roundPromptTokens) && m.roundPromptTokens.length > 0) ||
+          (Array.isArray(m.diffs) && m.diffs.length > 0) ||
+          m.id === `msg-${taskId}-progress`)
+      ) {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx === -1) {
+      for (let i = thread.messages.length - 1; i >= 0; i--) {
+        const m = thread.messages[i];
+        if (m.role === "assistant" && m.taskId === taskId) {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIdx === -1) {
+      thread.messages.push({
+        id: `msg-${taskId}-progress`,
+        role: "assistant",
+        content: "",
+        taskId,
+        timestamp: new Date().toISOString(),
+      });
+      targetIdx = thread.messages.length - 1;
+    }
+
+    const target = thread.messages[targetIdx];
+    if (patch.roundPromptTokens !== undefined) {
+      target.roundPromptTokens = [...patch.roundPromptTokens];
+    }
+    if (patch.outputTokens !== undefined) {
+      target.outputTokens = patch.outputTokens;
+    }
+    if (patch.tokenEconomics !== undefined) {
+      target.tokenEconomics = { ...patch.tokenEconomics };
+    }
+    if (Array.isArray(patch.diffs) && patch.diffs.length > 0) {
+      target.diffs = coalesceTurnDiffs([...(target.diffs || []), ...patch.diffs]);
+    }
+    if (patch.builderActivity !== undefined) {
+      thread.builderActivity = patch.builderActivity;
+    }
+
+    this.saveThread(thread);
+    return thread;
   }
 
   /**
