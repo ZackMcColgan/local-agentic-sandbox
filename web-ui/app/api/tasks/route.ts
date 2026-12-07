@@ -7,7 +7,8 @@ import {
 } from "@/lib/subagents/supervisor";
 import { generateMorningReport, MorningReport } from "@/lib/subagents/morningReport";
 import { TaskManifest, ToolchainType } from "@/lib/subagents/types";
-import { activeExecutionSet } from "@/lib/threads/threadStore";
+import { activeExecutionSet, resolveThreadsDir, ThreadStore } from "@/lib/threads/threadStore";
+import { getBuilderActivity } from "@/lib/subagents/builderActivity";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { parseJsonBody } from "@/lib/apiJson";
 
@@ -220,16 +221,55 @@ export async function GET(req: Request) {
 
   // Rehydrate all tasks from disk checkpoints
   const diskTasks = await supervisor.listAllTasks();
+  const threadStore = new ThreadStore(resolveThreadsDir());
   const now = Date.now();
   for (const dt of diskTasks) {
-    // If a task on disk claims status is 'active' but has no in-memory execution and is stale (> 5m without update), park it
+    // Attach fresh live builder activity if available
+    const liveHb = getBuilderActivity(dt.taskId) || (dt.threadId ? getBuilderActivity(dt.threadId) : null);
+    if (liveHb) {
+      dt.builderActivity = liveHb;
+    }
+    // If a task on disk claims status is 'active' but has no in-memory execution:
+    // 1. If its linked thread has already settled, immediately reconcile task status to match.
+    // 2. Otherwise, if stale (> 5m without update or builder activity), park it.
     if (dt.status === "active" && !activeExecutionSet.has(dt.taskId)) {
-      const lastUpdate = new Date(dt.updatedAt || dt.startedAt).getTime();
-      if (now - lastUpdate > 5 * 60 * 1000) {
-        dt.status = "parked";
-        dt.parkedReason = "Execution interrupted or timed out";
-        dt.updatedAt = new Date().toISOString();
-        supervisor.saveCheckpoint(dt);
+      let settledFromThread = false;
+      if (dt.threadId) {
+        try {
+          const linkedThread = await threadStore.getThread(dt.threadId);
+          if (linkedThread && linkedThread.status !== "active" && linkedThread.status !== "running") {
+            dt.status =
+              linkedThread.status === "failed"
+                ? "failed"
+                : linkedThread.status === "paused"
+                  ? "paused"
+                  : linkedThread.status === "completed"
+                    ? "completed"
+                    : "stopped";
+            dt.parkedReason =
+              dt.parkedReason ||
+              linkedThread.stalledReason ||
+              linkedThread.parkedReason ||
+              "Linked thread settled";
+            dt.updatedAt = new Date().toISOString();
+            supervisor.saveCheckpoint(dt);
+            settledFromThread = true;
+          }
+        } catch {
+          // Non-fatal if linked thread cannot be read
+        }
+      }
+      if (!settledFromThread) {
+        const lastUpdate = Math.max(
+          new Date(dt.updatedAt || dt.startedAt).getTime(),
+          dt.builderActivity?.lastActivityAtMs ?? 0
+        );
+        if (now - lastUpdate > 5 * 60 * 1000) {
+          dt.status = "parked";
+          dt.parkedReason = "Execution interrupted or timed out";
+          dt.updatedAt = new Date().toISOString();
+          supervisor.saveCheckpoint(dt);
+        }
       }
     }
     tasksRegistry.set(dt.taskId, dt);
@@ -280,6 +320,11 @@ export async function GET(req: Request) {
     task,
     morningReport,
     activeWorkers: activeAbortControllers.has(taskId) ? 1 : 0,
+    builderActivity:
+      getBuilderActivity(taskId) ||
+      (task.threadId ? getBuilderActivity(task.threadId) : null) ||
+      task.builderActivity ||
+      null,
   });
 }
 
