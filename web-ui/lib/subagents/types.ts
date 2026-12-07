@@ -122,6 +122,7 @@ import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivi
 import type { ResumeStateCapsule } from "../threads/types";
 import type { JobTokenRollup } from "../tokenEconomics";
 import type { StructuredDiagnosticVerdict } from "./diagnosticVerdict";
+import type { CircuitBreakerBlockerRecord } from "./circuitBreaker";
 
 export interface CheckpointState {
   completionStamp?: CompletionStamp;
@@ -143,6 +144,7 @@ export type TaskStatus =
   | "active"
   | "completed"
   | "parked"
+  | "blocked"
   | "failed"
   | "cancelled"
   | "stopped"
@@ -209,6 +211,20 @@ export interface TaskManifest {
   resumeStateCapsule?: ResumeStateCapsule;
   tokenEconomics?: JobTokenRollup;
   roundPromptTokens?: number[];
+  /** Persistent cumulative attempts per milestone (never reset across restarts/resumes). */
+  milestone_attempts?: Record<string, number>;
+  /** Persistent cumulative bank commits per milestone (never reset across restarts/resumes). */
+  milestone_bank_commits?: Record<string, number>;
+  /** Persistent cumulative task resume count across supervisor restarts and resumes. */
+  task_resume_count?: number;
+  /** Persistent ordered failure signatures per milestone for circuit breaker accounting. */
+  milestone_failure_signatures?: Record<string, string[]>;
+  /** Persistent set of files per milestone that have already used explicit rewrite_file(reason). */
+  milestone_rewritten_files?: Record<string, string[]>;
+  /** Hard-block flag set when the circuit breaker transitions the task to blocked. */
+  autoResumeBlocked?: boolean;
+  /** Structured evidence captured when the circuit breaker transitions the task to blocked. */
+  blockedRecord?: CircuitBreakerBlockerRecord;
 }
 
 export interface MorningReport {
