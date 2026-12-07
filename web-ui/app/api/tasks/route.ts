@@ -8,7 +8,10 @@ import {
 import { generateMorningReport, MorningReport } from "@/lib/subagents/morningReport";
 import { TaskManifest, ToolchainType } from "@/lib/subagents/types";
 import { activeExecutionSet, resolveThreadsDir, ThreadStore } from "@/lib/threads/threadStore";
-import { getBuilderActivity } from "@/lib/subagents/builderActivity";
+import {
+  getBuilderActivity,
+  normalizeMilestoneProgressStates,
+} from "@/lib/subagents/builderActivity";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { parseJsonBody } from "@/lib/apiJson";
 
@@ -224,6 +227,7 @@ export async function GET(req: Request) {
   const threadStore = new ThreadStore(resolveThreadsDir());
   const now = Date.now();
   for (const dt of diskTasks) {
+    normalizeMilestoneProgressStates(dt.milestones);
     // Attach fresh live builder activity if available
     const liveHb = getBuilderActivity(dt.taskId) || (dt.threadId ? getBuilderActivity(dt.threadId) : null);
     if (liveHb) {
