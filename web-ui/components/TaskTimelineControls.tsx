@@ -57,7 +57,7 @@ export function TaskTimelineControls({
   const isSelfDeployEnabled = selfDeployEnabled ?? fetchedSelfDeployEnabled;
 
   const statusInfo = deriveRunCardStatus(task);
-  const { isRunning, isParked, isPaused, isCrashed, isCompleted, isFailed } = statusInfo;
+  const { isRunning, isBlocked, isParked, isPaused, isCrashed, isCompleted } = statusInfo;
 
   useEffect(() => {
     if (selfDeployEnabled !== undefined || !isCompleted || !onDeployRun) return;
@@ -103,15 +103,14 @@ export function TaskTimelineControls({
   }, [deliverableFile, isDeliverableSvg, isDeliverableHtml]);
 
   const hasAnyBanner = Boolean(
-    (isParked && task.parkedReason) ||
-    isFailed ||
-    isCrashed ||
+    (isCrashed && (onResumeRun || onRestartRun)) ||
     task.ciStatus ||
     task.deploymentUrl ||
     (isCompleted && task.completionStamp) ||
     deliverableFile ||
     (isRunning && (onPauseRun || onStopRun)) ||
     ((isPaused || isParked) && (onResumeRun || onRestartRun)) ||
+    (isBlocked && onRestartRun) ||
     (isCompleted && onDeployRun)
   );
 
@@ -125,77 +124,28 @@ export function TaskTimelineControls({
         </div>
       )}
 
-      {isParked && task.parkedReason && (
-        <div
-          role="status"
-          className="p-3 rounded-xl border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-black flex items-start gap-2.5"
-        >
-          <AlertCircle
-            className="h-4 w-4 text-zinc-600 dark:text-zinc-400 shrink-0 mt-0.5"
-            aria-hidden="true"
-          />
-          <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 min-w-0 break-words">
-            Run parked: {task.parkedReason}
-          </p>
-        </div>
-      )}
-
-      {isFailed && (
-        <div
-          role="alert"
-          className="p-3 rounded-xl border border-rose-300 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 flex items-start gap-2.5"
-        >
-          <AlertCircle
-            className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5"
-            aria-hidden="true"
-          />
-          <p className="text-xs font-semibold text-rose-800 dark:text-rose-300 min-w-0 break-words">
-            Task failed: {task.parkedReason || task.errorSummary || "Planning or execution failure"}
-          </p>
-        </div>
-      )}
-
-      {isCrashed && (
-        <div
-          role="alert"
-          className="p-3 rounded-xl border border-rose-300 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle
-              className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0 mt-0.5"
-              aria-hidden="true"
-            />
-            <div>
-              <p className="text-xs font-semibold text-rose-900 dark:text-rose-200">
-                Run interrupted unexpectedly — Resume?
-              </p>
-              <p className="text-[11px] text-rose-700 dark:text-rose-400 mt-0.5">
-                Completed milestones are checkpointed and will not be re-executed.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {onResumeRun && (
-              <button
-                type="button"
-                onClick={onResumeRun}
-                className="min-h-[44px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Resume?</span>
-              </button>
-            )}
-            {onRestartRun && (
-              <button
-                type="button"
-                onClick={onRestartRun}
-                className="min-h-[44px] px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-black text-rose-800 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Restart</span>
-              </button>
-            )}
-          </div>
+      {isCrashed && (onResumeRun || onRestartRun) && (
+        <div className="flex items-center gap-2">
+          {onResumeRun && (
+            <button
+              type="button"
+              onClick={onResumeRun}
+              className="min-h-[44px] flex-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Resume?</span>
+            </button>
+          )}
+          {onRestartRun && (
+            <button
+              type="button"
+              onClick={onRestartRun}
+              className="min-h-[44px] px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-black text-rose-800 dark:text-rose-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Restart</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -396,6 +346,19 @@ export function TaskTimelineControls({
               <span>Restart</span>
             </button>
           )}
+        </div>
+      )}
+
+      {isBlocked && onRestartRun && (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onRestartRun}
+            className="min-h-[44px] py-2 px-3.5 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white hover:bg-zinc-50 dark:bg-black dark:hover:bg-zinc-900 text-zinc-800 dark:text-zinc-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Start fresh run</span>
+          </button>
         </div>
       )}
 

@@ -1,18 +1,35 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, ExternalLink, FileDiff, Sparkles } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileDiff,
+  GitCommitHorizontal,
+  Info,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
 import {
   buildActivityTimeline,
   coalesceTimelineWriteDiffs,
   extractTraceOutput,
+  hasRenderableDiffCard,
   hasWriteDiffStats,
   type RoundNarrationSegment,
   type ThinkingSegment,
+  type TimelineBankCommit,
   type TimelineRow,
   type TimelineTraceInput,
   type TimelineWriteDiff,
 } from "../lib/activityTimeline";
+import type { StreamEventItem } from "../lib/streamEvents";
 import { formatElapsedDuration, resolveFileOpenUrl } from "../lib/chatUtils";
 import { coalesceTurnDiffs, type TurnFileDiff } from "../lib/chatDiffs";
 import type { TimelineMilestoneItem } from "../lib/taskTimelineProjection";
@@ -82,6 +99,7 @@ function formatRowDuration(durationMs?: number): string | null {
     return null;
   }
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  if (durationMs >= 60_000) return formatElapsedDuration(Math.round(durationMs / 1000));
   return `${(durationMs / 1000).toFixed(1)}s`;
 }
 
@@ -114,7 +132,7 @@ export function ThinkingPreviewBlock({
   return (
     <div
       data-testid="thinking-panel"
-      className="rounded-xl border border-zinc-300 dark:border-zinc-800 border-l-2 border-l-emerald-500 bg-zinc-50 dark:bg-black/90 text-xs overflow-hidden"
+      className="rounded-xl border border-zinc-300 dark:border-zinc-800 border-l-2 border-l-emerald-500 bg-zinc-50 dark:bg-[#0e0e12] text-xs overflow-hidden"
     >
       <button
         type="button"
@@ -125,9 +143,15 @@ export function ThinkingPreviewBlock({
       >
         <span className="inline-flex items-center gap-2 min-w-0">
           {isStreaming && !hasContent ? (
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+            />
           ) : (
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500/80 shrink-0" />
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-emerald-500/80 shrink-0"
+            />
           )}
           <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 shrink-0">
             Reasoning
@@ -138,15 +162,21 @@ export function ThinkingPreviewBlock({
         </span>
         {trimmedThought &&
           (state.isExpanded ? (
-            <ChevronDown className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-400 shrink-0" />
+            <ChevronDown
+              aria-hidden="true"
+              className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-400 shrink-0"
+            />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-400 shrink-0" />
+            <ChevronRight
+              aria-hidden="true"
+              className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-400 shrink-0"
+            />
           ))}
       </button>
       {state.isExpanded && trimmedThought && (
         <div
           data-testid="thinking-preview-body"
-          className="px-3 pb-2.5 pt-2 border-t border-zinc-200 dark:border-zinc-900 text-zinc-700 dark:text-zinc-300 leading-relaxed whitespace-pre-wrap max-h-56 overflow-y-auto text-xs"
+          className="px-3 pb-2.5 pt-2 border-t border-zinc-200 dark:border-zinc-800 text-zinc-800 dark:text-zinc-200 leading-relaxed whitespace-pre-wrap max-h-56 overflow-y-auto text-[13px]"
         >
           {trimmedThought}
         </div>
@@ -160,7 +190,9 @@ export interface ActivityTimelineProps {
   thinkingSegments?: ThinkingSegment[];
   roundNarrations?: RoundNarrationSegment[];
   roundGenerationMs?: number[];
+  streamEvents?: StreamEventItem[];
   persistedDiffs?: TurnFileDiff[];
+  planProse?: string;
   milestones?: TimelineMilestoneItem[];
   milestoneGoal?: string;
   taskStatusLabel?: string;
@@ -169,11 +201,28 @@ export interface ActivityTimelineProps {
   onOpenCanvasDiff?: (diff: TimelineWriteDiff, allTurnDiffs: TimelineWriteDiff[]) => void;
 }
 
+export type UnifiedStreamProps = ActivityTimelineProps;
+
+function BankCommitMarker({ commit }: { commit: TimelineBankCommit }) {
+  return (
+    <span
+      data-testid="stream-bank-marker"
+      title={
+        commit.message ? `Saved commit ${commit.shortSha}: ${commit.message}` : commit.shortSha
+      }
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0"
+    >
+      <GitCommitHorizontal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+      <span>{commit.shortSha}</span>
+    </span>
+  );
+}
+
 function CollapsibleErrorOutput({ output }: { output: string }) {
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1 pt-1">
       <button
         type="button"
         data-testid="timeline-error-toggle"
@@ -186,10 +235,90 @@ function CollapsibleErrorOutput({ output }: { output: string }) {
       {expanded && (
         <pre
           data-testid="timeline-row-error"
-          className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap text-[11px] font-mono text-rose-700 bg-rose-50 border border-rose-300 dark:text-rose-400 dark:bg-rose-950/30 dark:border-rose-900/60 rounded-lg px-2.5 py-1.5 break-words"
+          className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap text-[11px] font-mono text-rose-700 bg-rose-50 border border-rose-300 dark:text-rose-300 dark:bg-rose-950/30 dark:border-rose-900/60 rounded-lg px-2.5 py-1.5 break-words"
         >
           {output}
         </pre>
+      )}
+    </div>
+  );
+}
+
+function StreamEventCard({ event }: { event: StreamEventItem }) {
+  const containerTone =
+    event.tone === "error"
+      ? "border-rose-300 bg-rose-50/90 dark:border-rose-900/70 dark:bg-rose-950/25"
+      : event.tone === "warning"
+        ? "border-zinc-300 bg-zinc-100/80 dark:border-zinc-700 dark:bg-[#0e0e12]"
+        : event.tone === "success"
+          ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-[#0e0e12]"
+          : "border-zinc-300 bg-zinc-50 dark:border-zinc-800 dark:bg-[#0e0e12]";
+
+  const titleTone =
+    event.tone === "error"
+      ? "text-rose-800 dark:text-rose-300"
+      : event.tone === "warning"
+        ? "text-zinc-900 dark:text-zinc-100"
+        : event.tone === "success"
+          ? "text-emerald-800 dark:text-emerald-300"
+          : "text-zinc-900 dark:text-zinc-100";
+
+  const Icon =
+    event.category === "write_gate"
+      ? ShieldAlert
+      : event.tone === "error"
+        ? AlertCircle
+        : event.tone === "warning"
+          ? AlertTriangle
+          : event.tone === "success"
+            ? Check
+            : Info;
+
+  const iconTone =
+    event.tone === "error"
+      ? "text-rose-700 dark:text-rose-400"
+      : event.tone === "warning"
+        ? "text-zinc-700 dark:text-zinc-300"
+        : event.tone === "success"
+          ? "text-emerald-700 dark:text-emerald-400"
+          : "text-zinc-600 dark:text-zinc-400";
+
+  return (
+    <div
+      data-testid="stream-event-card"
+      data-event-category={event.category}
+      data-event-tone={event.tone}
+      role={event.tone === "error" ? "alert" : "status"}
+      className={`rounded-xl border px-3 py-2.5 space-y-1.5 ${containerTone}`}
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <Icon className={`h-4 w-4 mt-0.5 shrink-0 ${iconTone}`} aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className={`text-xs font-semibold leading-snug break-words ${titleTone}`}>
+            {event.title}
+          </div>
+          <p className="text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-200 break-words">
+            {event.summary}
+          </p>
+        </div>
+      </div>
+
+      {event.details && (
+        <details className="pl-6 text-[11px] text-zinc-700 dark:text-zinc-400 group">
+          <summary className="inline-flex items-center gap-1 cursor-pointer select-none font-medium text-zinc-700 dark:text-zinc-300 hover:underline list-none [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+              aria-hidden="true"
+              className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90"
+            />
+            <span>Details</span>
+          </summary>
+          <pre
+            data-testid="stream-event-details"
+            className="mt-1.5 max-h-56 overflow-y-auto overflow-x-auto overscroll-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-black p-2 font-mono text-[11px] text-zinc-800 dark:text-zinc-300 whitespace-pre-wrap break-words"
+          >
+            {event.details}
+          </pre>
+        </details>
       )}
     </div>
   );
@@ -255,7 +384,7 @@ function TimelineGroupChildRow({ child }: { child: TimelineRow }) {
   );
 }
 
-function TimelineRowView({
+function StreamItemRowView({
   row,
   allTurnDiffs,
   onOpenCanvasDiff,
@@ -268,23 +397,19 @@ function TimelineRowView({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const durationLabel = formatRowDuration(row.durationMs);
 
-  const dotClass =
-    row.status === "error"
-      ? "bg-rose-500"
-      : row.status === "running"
-        ? "bg-emerald-500 animate-pulse"
-        : "bg-emerald-500/80";
-
-  const miniDiff = row.writeDiff?.diffText ? extractMiniDiffLines(row.writeDiff.diffText, 6) : null;
-  const openFileHref = row.writeDiff?.filePath ? resolveFileOpenUrl(row.writeDiff.filePath) : "";
+  if (row.kind === "event" && row.streamEvent) {
+    return <StreamEventCard event={row.streamEvent} />;
+  }
 
   if (row.kind === "narration" && row.narrationText) {
     return (
-      <div data-testid="timeline-round-narration" data-round={row.round} className="relative pl-4">
-        <span className="absolute left-[-4.5px] top-[7px] h-2 w-2 rounded-full ring-2 ring-white dark:ring-black bg-zinc-400 dark:bg-zinc-600" />
-        <div className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap max-w-[68ch]">
-          {row.narrationText}
-        </div>
+      <div
+        data-testid="timeline-round-narration"
+        data-stream-item="narration"
+        data-round={row.round}
+        className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap max-w-[72ch]"
+      >
+        {row.narrationText}
       </div>
     );
   }
@@ -292,16 +417,13 @@ function TimelineRowView({
   if (row.isGroup && row.children) {
     const isErrorGroup = row.status === "error";
     return (
-      <div data-testid="timeline-row" data-row-status={row.status} className="relative pl-4">
-        <span
-          className={`absolute left-[-4.5px] top-[12px] h-2 w-2 rounded-full ring-2 ring-white dark:ring-black ${dotClass}`}
-        />
+      <div data-testid="timeline-row" data-row-status={row.status} data-stream-item="tool-group">
         <div
           data-testid="timeline-group-card"
           className={`rounded-xl border overflow-hidden ${
             isErrorGroup
               ? "border-rose-300 bg-rose-50 dark:border-rose-900/60 dark:bg-rose-950/30"
-              : "border-zinc-300 bg-zinc-50 dark:border-zinc-800 dark:bg-black/90"
+              : "border-zinc-300 bg-zinc-50 dark:border-zinc-800 dark:bg-[#0e0e12]"
           }`}
         >
           <button
@@ -366,13 +488,33 @@ function TimelineRowView({
   const traceOutput = extractTraceOutput(row.traceResult);
   const errorOutput = traceOutput || row.errorSummary;
   const canExpandDetails = Boolean(row.traceArgs || (row.status !== "error" && traceOutput));
+  const showDiffCard = hasRenderableDiffCard(row.writeDiff);
+  const miniDiff =
+    showDiffCard && row.writeDiff?.diffText
+      ? extractMiniDiffLines(row.writeDiff.diffText, 6)
+      : null;
+  const openFileHref = row.writeDiff?.filePath ? resolveFileOpenUrl(row.writeDiff.filePath) : "";
+  const bankCommit = row.bankCommit ?? row.writeDiff?.bankCommit;
+  const stateLabel =
+    row.status === "running" ? "Running" : row.status === "error" ? "Failed" : "Done";
+
+  const cardClass =
+    row.status === "error"
+      ? "border-rose-300 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/25"
+      : row.status === "running"
+        ? "border-emerald-300/80 bg-emerald-50/40 dark:border-emerald-800/70 dark:bg-[#0e0e12]"
+        : "border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-[#0e0e12]";
 
   return (
-    <div data-testid="timeline-row" data-row-status={row.status} className="relative pl-4">
-      <span
-        className={`absolute left-[-4.5px] top-[7px] h-2 w-2 rounded-full ring-2 ring-white dark:ring-black ${dotClass}`}
-      />
-      <div className="flex flex-col gap-1">
+    <div
+      data-testid="timeline-row"
+      data-row-status={row.status}
+      data-stream-item={row.kind === "write" ? "file-edit" : "tool"}
+    >
+      <div
+        data-testid="stream-tool-card"
+        className={`rounded-xl border px-3 py-2 space-y-1.5 ${cardClass}`}
+      >
         <button
           type="button"
           aria-label={row.toolName ? `Tool: ${row.toolName}` : row.label}
@@ -382,19 +524,51 @@ function TimelineRowView({
           }}
           className="w-full flex items-center justify-between gap-2 text-xs text-left cursor-pointer group"
         >
-          <span
-            className={`truncate ${
-              row.status === "error"
-                ? "text-rose-700 dark:text-rose-400 font-medium"
-                : row.status === "running"
-                  ? "text-emerald-700 dark:text-emerald-400 font-medium"
-                  : "text-zinc-800 dark:text-zinc-200"
-            }`}
-          >
-            {row.label}
+          <span className="inline-flex items-center gap-2 min-w-0">
+            {row.status === "running" ? (
+              <Loader2
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0"
+              />
+            ) : row.status === "error" ? (
+              <AlertCircle
+                aria-hidden="true"
+                className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+              />
+            ) : row.isHostJob ? (
+              <Terminal
+                aria-hidden="true"
+                className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+              />
+            ) : (
+              <Check
+                aria-hidden="true"
+                className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+              />
+            )}
+            <span
+              className={`truncate ${
+                row.status === "error"
+                  ? "text-rose-700 dark:text-rose-300 font-medium"
+                  : row.status === "running"
+                    ? "text-emerald-800 dark:text-emerald-300 font-medium"
+                    : "text-zinc-900 dark:text-zinc-100 font-medium"
+              }`}
+            >
+              {row.label}
+            </span>
+            {row.isHostJob && (
+              <span
+                data-testid="stream-host-job-badge"
+                className="px-1.5 py-0.5 rounded bg-zinc-200/80 dark:bg-zinc-800 text-[10px] font-mono text-zinc-700 dark:text-zinc-300 shrink-0"
+              >
+                Host job
+              </span>
+            )}
           </span>
 
           <div className="inline-flex items-center gap-2 shrink-0 font-mono text-[11px]">
+            {bankCommit && <BankCommitMarker commit={bankCommit} />}
             {row.writeDiff && hasWriteDiffStats(row.writeDiff) && (
               <span data-testid="timeline-write-stats" className="inline-flex items-center gap-1">
                 <span className="text-emerald-700 dark:text-emerald-400">
@@ -414,17 +588,31 @@ function TimelineRowView({
               </span>
             )}
             {durationLabel && (
-              <span className="text-zinc-600 dark:text-zinc-400">{durationLabel}</span>
+              <span data-testid="stream-tool-duration" className="text-zinc-600 dark:text-zinc-400">
+                {durationLabel}
+              </span>
             )}
+            <span
+              data-testid="stream-tool-state"
+              className={`text-[10px] font-medium ${
+                row.status === "running"
+                  ? "text-emerald-700 dark:text-emerald-400"
+                  : row.status === "error"
+                    ? "text-rose-700 dark:text-rose-400"
+                    : "text-zinc-600 dark:text-zinc-400"
+              }`}
+            >
+              {stateLabel}
+            </span>
           </div>
         </button>
 
         {detailsExpanded && canExpandDetails && (
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-1 pt-1">
             {row.traceArgs && (
               <pre
                 data-testid="timeline-row-details"
-                className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-black p-2 font-mono text-[11px] text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap"
+                className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-black p-2 font-mono text-[11px] text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap"
               >
                 {JSON.stringify(row.traceArgs, null, 2)}
               </pre>
@@ -432,7 +620,7 @@ function TimelineRowView({
             {row.status !== "error" && traceOutput && (
               <pre
                 data-testid="timeline-row-output"
-                className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-black p-2 font-mono text-[11px] text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words"
+                className="max-h-64 overflow-y-auto overflow-x-auto overscroll-contain rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-black p-2 font-mono text-[11px] text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words"
               >
                 {traceOutput}
               </pre>
@@ -442,8 +630,12 @@ function TimelineRowView({
 
         {row.status === "error" && errorOutput && <CollapsibleErrorOutput output={errorOutput} />}
 
-        {row.writeDiff && (
-          <div className="rounded-lg border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-black overflow-hidden">
+        {/* Compact inline diff card — strictly gated by hasRenderableDiffCard (honest absence) */}
+        {showDiffCard && row.writeDiff && (
+          <div
+            data-testid="stream-diff-card"
+            className="rounded-lg border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-black overflow-hidden"
+          >
             {miniDiff && miniDiff.lines.length > 0 && (
               <div className="px-2.5 py-1.5 font-mono text-[11px] leading-snug overflow-x-auto">
                 {miniDiff.lines.map((line, i) => (
@@ -478,7 +670,7 @@ function TimelineRowView({
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
                     title="Open file"
                   >
-                    <ExternalLink className="h-3 w-3" />
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     <span>Open file</span>
                   </a>
                 )}
@@ -489,7 +681,7 @@ function TimelineRowView({
                     onClick={() => onOpenCanvasDiff(row.writeDiff!, allTurnDiffs)}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300 cursor-pointer"
                   >
-                    <FileDiff className="h-3 w-3" />
+                    <FileDiff className="h-3 w-3" aria-hidden="true" />
                     <span>Open</span>
                   </button>
                 )}
@@ -545,16 +737,19 @@ function mergePersistedDiffsIntoRows(
         removedLines: match.removedLines,
         diffText: match.diff,
         synthesized: false,
+        ...(row.writeDiff.bankCommit ? { bankCommit: row.writeDiff.bankCommit } : {}),
       },
     };
   });
 }
 
-function TimelineMilestoneChecklist({
+function StreamPlanChecklist({
+  planProse,
   milestones,
   goal,
   statusLabel,
 }: {
+  planProse?: string;
   milestones: TimelineMilestoneItem[];
   goal?: string;
   statusLabel?: string;
@@ -563,20 +758,19 @@ function TimelineMilestoneChecklist({
   const completed = milestones.filter((m) => m.status === "completed").length;
 
   return (
-    <div data-testid="timeline-milestone-checklist" className="relative pl-4">
-      <span
-        aria-hidden="true"
-        className={`absolute left-[-4.5px] top-[11px] h-2 w-2 rounded-full ring-2 ring-white dark:ring-black ${
-          completed === total && total > 0
-            ? "bg-emerald-500"
-            : milestones.some((m) => m.status === "failed" || m.status === "rejected")
-              ? "bg-rose-500"
-              : milestones.some((m) => m.isActive)
-                ? "bg-emerald-500 animate-pulse"
-                : "bg-zinc-400 dark:bg-zinc-600"
-        }`}
-      />
-      <div className="rounded-xl border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-black px-3 py-2.5 space-y-2">
+    <div data-testid="stream-plan-card" className="space-y-2">
+      {planProse && (
+        <p
+          data-testid="stream-plan-prose"
+          className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100 max-w-[72ch]"
+        >
+          {planProse}
+        </p>
+      )}
+      <div
+        data-testid="timeline-milestone-checklist"
+        className="rounded-xl border border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-[#0e0e12] px-3 py-2.5 space-y-2"
+      >
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
@@ -588,7 +782,9 @@ function TimelineMilestoneChecklist({
                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
                   statusLabel === "Completed"
                     ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
-                    : statusLabel === "Failed" || statusLabel === "Crashed"
+                    : statusLabel === "Failed" ||
+                        statusLabel === "Crashed" ||
+                        statusLabel === "Blocked"
                       ? "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-800"
                       : statusLabel === "Running" || statusLabel === "Planning"
                         ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
@@ -610,7 +806,7 @@ function TimelineMilestoneChecklist({
           )}
         </div>
 
-        {goal && (
+        {!planProse && goal && (
           <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-snug break-words">
             {goal}
           </p>
@@ -620,7 +816,7 @@ function TimelineMilestoneChecklist({
           <progress
             max={total}
             value={completed}
-            aria-label="Milestone completion progress"
+            aria-label="Plan step completion progress"
             className="block w-full h-1.5 appearance-none border-0 overflow-clip rounded-full bg-zinc-200 dark:bg-zinc-800 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-emerald-600 dark:[&::-webkit-progress-value]:bg-emerald-500 [&::-webkit-progress-value]:rounded-full [&::-moz-progress-bar]:bg-emerald-600 dark:[&::-moz-progress-bar]:bg-emerald-500 [&::-moz-progress-bar]:rounded-full"
           />
         )}
@@ -635,6 +831,10 @@ function TimelineMilestoneChecklist({
               const isCriticPass =
                 m.criticVerdict === "PASS" ||
                 (m.criticVerdict === undefined && (m.criticScore ?? 0) >= 80);
+              const latestCommit =
+                m.bankedCommits && m.bankedCommits.length > 0
+                  ? m.bankedCommits[m.bankedCommits.length - 1]
+                  : undefined;
 
               return (
                 <li
@@ -689,19 +889,18 @@ function TimelineMilestoneChecklist({
                             {m.activityNote}
                           </span>
                         )}
-                        {m.lastError && isFailed && (
-                          <span className="text-[11px] font-mono text-rose-700 dark:text-rose-400 break-words">
-                            {m.lastError}
-                          </span>
-                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {m.bankedCommitCount > 0 && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800">
-                          {m.bankedCommitCount} banked
-                        </span>
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                      {latestCommit ? (
+                        <BankCommitMarker commit={latestCommit} />
+                      ) : (
+                        m.bankedCommitCount > 0 && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-800">
+                            {m.bankedCommitCount} saved
+                          </span>
+                        )
                       )}
                       {isInProgress && (
                         <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400">
@@ -718,17 +917,31 @@ function TimelineMilestoneChecklist({
                         >
                           <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                           <span>
-                            {m.criticVerdict || (isCriticPass ? "PASS" : "REVIEW")}
+                            {isCriticPass ? "Passed" : "Needs fix"}
                             {m.criticScore !== undefined ? ` ${m.criticScore}/100` : ""}
                           </span>
                         </span>
                       )}
                     </div>
                   </div>
-                  {m.criticCritique && (
-                    <p className="pl-6 text-[11px] italic text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                      &ldquo;{m.criticCritique}&rdquo;
-                    </p>
+                  {(m.description || (m.lastError && isFailed)) && (
+                    <details className="pl-6 text-[11px] text-zinc-600 dark:text-zinc-400 group">
+                      <summary className="inline-flex items-center gap-1 cursor-pointer select-none hover:text-zinc-900 dark:hover:text-zinc-200 list-none [&::-webkit-details-marker]:hidden">
+                        <ChevronRight
+                          aria-hidden="true"
+                          className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90"
+                        />
+                        <span>Step details</span>
+                      </summary>
+                      <div className="mt-1 space-y-1 text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                        {m.description && <p className="break-words">{m.description}</p>}
+                        {m.lastError && isFailed && (
+                          <p className="font-mono text-rose-700 dark:text-rose-400 break-words">
+                            {m.lastError}
+                          </p>
+                        )}
+                      </div>
+                    </details>
                   )}
                 </li>
               );
@@ -740,12 +953,14 @@ function TimelineMilestoneChecklist({
   );
 }
 
-export const ActivityTimeline = React.memo(function ActivityTimeline({
+export const UnifiedStream = React.memo(function UnifiedStream({
   traces,
   thinkingSegments,
   roundNarrations,
   roundGenerationMs,
+  streamEvents,
   persistedDiffs,
+  planProse,
   milestones,
   milestoneGoal,
   taskStatusLabel,
@@ -753,27 +968,58 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
   hasContent = false,
   onOpenCanvasDiff,
 }: ActivityTimelineProps) {
+  const hasLiveRunningTrace = useMemo(
+    () =>
+      Boolean(
+        isStreaming &&
+        Array.isArray(traces) &&
+        traces.some((t) => t && t.status === "running" && Boolean(t.timestamp))
+      ),
+    [isStreaming, traces]
+  );
+
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!hasLiveRunningTrace) return;
+    setLiveNowMs(Date.now());
+    const timer = setInterval(() => setLiveNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasLiveRunningTrace]);
+
   const baseRows = useMemo(
     () =>
-      buildActivityTimeline(traces, undefined, {
+      buildActivityTimeline(traces, hasLiveRunningTrace ? liveNowMs : undefined, {
         thinkingSegments,
         roundNarrations,
         roundGenerationMs,
+        streamEvents,
         isStreaming,
       }),
-    [traces, thinkingSegments, roundNarrations, roundGenerationMs, isStreaming]
+    [
+      traces,
+      hasLiveRunningTrace,
+      liveNowMs,
+      thinkingSegments,
+      roundNarrations,
+      roundGenerationMs,
+      streamEvents,
+      isStreaming,
+    ]
   );
   const rows = mergePersistedDiffsIntoRows(baseRows, persistedDiffs);
   const allTurnDiffs = useMemo(() => {
     const rawTurnDiffs: TimelineWriteDiff[] = [];
     for (const r of rows) {
-      if (r.writeDiff) rawTurnDiffs.push(r.writeDiff);
+      if (r.writeDiff && hasRenderableDiffCard(r.writeDiff)) rawTurnDiffs.push(r.writeDiff);
     }
     return coalesceTimelineWriteDiffs(rawTurnDiffs);
   }, [rows]);
 
   const hasChecklist = Boolean(
-    (Array.isArray(milestones) && milestones.length > 0) || milestoneGoal || taskStatusLabel
+    (Array.isArray(milestones) && milestones.length > 0) ||
+    planProse ||
+    milestoneGoal ||
+    taskStatusLabel
   );
 
   if (rows.length === 0 && !hasChecklist) return null;
@@ -781,10 +1027,12 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
   return (
     <div
       data-testid="activity-timeline"
-      className="ml-1.5 border-l border-zinc-300 dark:border-zinc-800 space-y-2.5 py-1"
+      data-stream-surface="unified"
+      className="space-y-2.5 py-0.5"
     >
       {hasChecklist && (
-        <TimelineMilestoneChecklist
+        <StreamPlanChecklist
+          planProse={planProse}
           milestones={milestones || []}
           goal={milestoneGoal}
           statusLabel={taskStatusLabel}
@@ -792,7 +1040,7 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
       )}
       {rows.map((row) =>
         row.kind === "thinking" ? (
-          <div key={row.id} className="pl-3">
+          <div key={row.id}>
             <ThinkingPreviewBlock
               thought={row.thinkingText}
               isStreaming={row.status === "running"}
@@ -801,7 +1049,7 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
             />
           </div>
         ) : (
-          <TimelineRowView
+          <StreamItemRowView
             key={row.id}
             row={row}
             allTurnDiffs={allTurnDiffs}
@@ -812,3 +1060,5 @@ export const ActivityTimeline = React.memo(function ActivityTimeline({
     </div>
   );
 });
+
+export const ActivityTimeline = UnifiedStream;

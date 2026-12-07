@@ -13,9 +13,22 @@ import type { BankCommitFileStat, BuilderActivityHeartbeat } from "./subagents/b
 import type {
   RoundNarrationSegment,
   ThinkingSegment,
+  TimelineBankCommit,
   TimelineTraceInput,
 } from "./activityTimeline";
 import { mergeLiveAndSettledTraces } from "./activityTimeline";
+import {
+  formatCircuitBreakerEvent,
+  formatGateJournalEvent,
+  formatMilestoneCriticEvent,
+  formatTaskLifecycleEvent,
+  formatWriteGateEvent,
+  isPromotedJournalEntry,
+  isWriteGateText,
+  sanitizePlainLanguageReason,
+  type StreamEventItem,
+} from "./streamEvents";
+import type { CircuitBreakerBlockerRecord } from "./subagents/circuitBreaker";
 import type { StintRecordInput } from "./stintDerivation";
 import { formatBuilderActivityAction } from "./stallState";
 import {
@@ -29,6 +42,7 @@ export interface TimelineMilestoneItem {
   id: string;
   index: number;
   title: string;
+  description?: string;
   status: Milestone["status"] | "active";
   isActive: boolean;
   builderIterations: number;
@@ -36,6 +50,7 @@ export interface TimelineMilestoneItem {
   criticScore?: number;
   criticCritique?: string;
   bankedCommitCount: number;
+  bankedCommits?: TimelineBankCommit[];
   modifiedFilesCount: number;
   lastError?: string;
   activityNote?: string;
@@ -60,9 +75,11 @@ export interface TaskTimelineProjection {
   statusInfo: RunCardStatusInfo;
   isRunning: boolean;
   elapsedSeconds: number;
+  planProse?: string;
   traces: TimelineTraceInput[];
   thinkingSegments: ThinkingSegment[];
   roundNarrations: RoundNarrationSegment[];
+  streamEvents: StreamEventItem[];
   milestones: TimelineMilestoneItem[];
   stintInput: StintRecordInput;
   deliverableFile?: string;
@@ -223,6 +240,15 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
       : 0;
   const activeActivityLabel = isRunning ? formatBuilderActivityAction(effectiveHb) : null;
 
+  const milestoneTitles = new Map<string, string>();
+  const milestoneRoundById = new Map<string, number>();
+  rawMilestones.forEach((m, idx) => {
+    if (m.id) {
+      milestoneTitles.set(m.id, m.title);
+      milestoneRoundById.set(m.id, idx + 1);
+    }
+  });
+
   const milestones: TimelineMilestoneItem[] = rawMilestones.map((m, idx) => {
     const isMilestoneCompleted = m.status === "completed";
     const isMilestoneActive =
@@ -234,11 +260,21 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
       Boolean(effectiveHb) &&
       (!effectiveHb?.milestoneId || effectiveHb.milestoneId === m.id);
     const activityNote = matchesHb ? (activeActivityLabel ?? undefined) : undefined;
+    const bankedCommits: TimelineBankCommit[] = Array.isArray(m.bankedCommits)
+      ? m.bankedCommits
+          .filter((c) => c && typeof c.sha === "string" && c.sha.trim().length > 0)
+          .map((c) => ({
+            sha: c.sha.trim(),
+            shortSha: c.sha.trim().slice(0, 7),
+            ...(c.message ? { message: c.message } : {}),
+          }))
+      : [];
 
     return {
       id: m.id || `m-${idx + 1}`,
       index: idx,
       title: m.title,
+      ...(m.description && m.description.trim() ? { description: m.description.trim() } : {}),
       status: isMilestoneActive && m.status === "pending" ? "in_progress" : m.status,
       isActive: isMilestoneActive,
       builderIterations: m.builderIterations ?? 0,
@@ -248,11 +284,27 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
         : {}),
       ...(m.criticCritique ? { criticCritique: m.criticCritique } : {}),
       bankedCommitCount: Array.isArray(m.bankedCommits) ? m.bankedCommits.length : 0,
+      ...(bankedCommits.length > 0 ? { bankedCommits } : {}),
       modifiedFilesCount: Array.isArray(m.modifiedFiles) ? m.modifiedFiles.length : 0,
       ...(m.lastError ? { lastError: m.lastError } : {}),
       ...(activityNote ? { activityNote } : {}),
     };
   });
+
+  // 0. Planner prose introduction (for the opening plan message + checklist card)
+  const plannerEntries = (task.journal || []).filter(
+    (j) => j && j.role === "planner" && typeof j.message === "string" && j.message.trim().length > 0
+  );
+  const plannerProseTexts = new Set(plannerEntries.map((j) => j.message.trim()));
+  const planProse =
+    plannerEntries.length > 0
+      ? plannerEntries
+          .map((j) => sanitizePlainLanguageReason(j.message.trim(), milestoneTitles))
+          .filter(Boolean)
+          .join(" ")
+      : rawMilestones.length > 0
+        ? `Planned ${rawMilestones.length} ${rawMilestones.length === 1 ? "step" : "steps"} to complete this request.`
+        : undefined;
 
   // 1. Thinking segments attached to each milestone round
   const thinkingSegments: ThinkingSegment[] = [];
@@ -301,7 +353,153 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
     }
   }
 
-  // 2. Round narrations from non-thinking journal entries (planner / critic / supervisor milestones)
+  // 2. Plain-language stream events (write-gate verdicts, critic outcomes, breaker/park events)
+  const streamEvents: StreamEventItem[] = [];
+  const seenEventKeys = new Set<string>();
+  const pushStreamEvent = (ev: StreamEventItem | null) => {
+    if (!ev) return;
+    const key = `${ev.category}|${ev.title.toLowerCase()}|${ev.summary.toLowerCase()}`;
+    if (seenEventKeys.has(key)) return;
+    seenEventKeys.add(key);
+    streamEvents.push(ev);
+  };
+
+  const resolveJournalRound = (entry: (typeof task.journal)[number]): number => {
+    const dataObj =
+      entry?.data && typeof entry.data === "object"
+        ? (entry.data as Record<string, unknown>)
+        : undefined;
+    const mId =
+      typeof dataObj?.milestoneId === "string"
+        ? dataObj.milestoneId
+        : typeof dataObj?.milestone === "string"
+          ? dataObj.milestone
+          : undefined;
+    if (mId && milestoneRoundById.has(mId)) {
+      return milestoneRoundById.get(mId)!;
+    }
+    const msgMatch = typeof entry?.message === "string" ? entry.message.match(/\b(M\d+)\b/) : null;
+    if (msgMatch && milestoneRoundById.has(msgMatch[1])) {
+      return milestoneRoundById.get(msgMatch[1])!;
+    }
+    return entry?.role === "planner" ? 1 : activeRound;
+  };
+
+  let hasBreakerEventFromJournal = false;
+  (task.journal || []).forEach((entry, idx) => {
+    if (!entry) return;
+    const round = resolveJournalRound(entry);
+    const action = (entry.action || "").trim().toLowerCase();
+    const msg = typeof entry.message === "string" ? entry.message.trim() : "";
+
+    if (action === "circuit_breaker_blocked") {
+      const record =
+        entry.data && typeof entry.data === "object"
+          ? (entry.data as CircuitBreakerBlockerRecord)
+          : task.blockedRecord;
+      if (record) {
+        hasBreakerEventFromJournal = true;
+        pushStreamEvent(
+          formatCircuitBreakerEvent({
+            id: `event-journal-breaker-${idx}`,
+            record,
+            round,
+            milestoneTitles,
+          })
+        );
+        return;
+      }
+    }
+
+    const gateEvent = formatGateJournalEvent({
+      id: `event-journal-gate-${idx}`,
+      entry,
+      round,
+      milestoneTitles,
+    });
+    if (gateEvent) {
+      pushStreamEvent(gateEvent);
+      return;
+    }
+
+    if (action === "blocker" && msg) {
+      const rawReason =
+        typeof (entry.data as { reason?: unknown } | undefined)?.reason === "string"
+          ? (entry.data as { reason: string }).reason
+          : msg.replace(/^Blocker in [^:]+:\s*/i, "");
+      if (isWriteGateText(rawReason)) {
+        pushStreamEvent(
+          formatWriteGateEvent({
+            id: `event-journal-blocker-gate-${idx}`,
+            rawMessage: rawReason,
+            round,
+            timestamp: entry.timestamp,
+          })
+        );
+      } else {
+        pushStreamEvent({
+          id: `event-journal-blocker-${idx}`,
+          category: "parked",
+          tone: "warning",
+          title: "Blocker reported",
+          summary: sanitizePlainLanguageReason(rawReason, milestoneTitles),
+          details: msg,
+          round,
+          timestamp: entry.timestamp,
+        });
+      }
+      return;
+    }
+
+    if (action === "chunk-complete") {
+      pushStreamEvent({
+        id: `event-journal-chunk-${idx}`,
+        category: "parked",
+        tone: "info",
+        title: "Run paused at checkpoint",
+        summary: "Paused cleanly at a work checkpoint with progress saved.",
+        details: msg,
+        round,
+        timestamp: entry.timestamp,
+      });
+    }
+  });
+
+  // Milestone critic outcomes and write-gate / blocker records stored on milestones
+  rawMilestones.forEach((m, idx) => {
+    const round = idx + 1;
+    pushStreamEvent(formatMilestoneCriticEvent(m, round, milestoneTitles));
+    if (Array.isArray(m.blockers)) {
+      m.blockers.forEach((b, bIdx) => {
+        if (!b?.reason) return;
+        if (isWriteGateText(b.reason)) {
+          pushStreamEvent(
+            formatWriteGateEvent({
+              id: `event-milestone-gate-${m.id || round}-${bIdx}`,
+              rawMessage: b.reason,
+              round,
+              timestamp: b.timestamp,
+            })
+          );
+        }
+      });
+    }
+  });
+
+  // Terminal task lifecycle event (blocked / parked / crashed / failed)
+  if (!hasBreakerEventFromJournal || task.status !== "blocked") {
+    const terminalRound =
+      rawMilestones.length > 0 ? Math.max(activeRound, rawMilestones.length) : 1;
+    pushStreamEvent(
+      formatTaskLifecycleEvent({
+        task,
+        round: terminalRound,
+        milestoneTitles,
+      })
+    );
+  }
+
+  // 2b. Round narrations from non-thinking, non-promoted journal entries
   const roundNarrations: RoundNarrationSegment[] = [];
   if (Array.isArray(input.messageRoundNarrations)) {
     for (const n of input.messageRoundNarrations) {
@@ -315,12 +513,11 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
   for (const entry of task.journal || []) {
     const msg = typeof entry?.message === "string" ? entry.message.trim() : "";
     if (!msg) continue;
-    if (/^Analyzing:/i.test(msg)) continue;
-    if (/^Builder reasoning:/i.test(msg)) continue;
+    if (plannerProseTexts.has(msg)) continue;
+    if (isPromotedJournalEntry(entry)) continue;
     if (seenNarrationTexts.has(msg)) continue;
     seenNarrationTexts.add(msg);
-    const round = entry.role === "planner" ? 1 : activeRound;
-    roundNarrations.push({ round, text: msg });
+    roundNarrations.push({ round: resolveJournalRound(entry), text: msg });
   }
 
   // 3. Traces: milestone writes + live builder activity + message/live traces
@@ -377,22 +574,36 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
   const outputTokens =
     typeof input.messageOutputTokens === "number" && input.messageOutputTokens > 0
       ? input.messageOutputTokens
-      : totalCompletionTokens > 0
-        ? totalCompletionTokens
+      : typeof task.tokenEconomics?.outputTokens === "number" &&
+          task.tokenEconomics.outputTokens > 0
+        ? task.tokenEconomics.outputTokens
+        : totalCompletionTokens > 0
+          ? totalCompletionTokens
+          : undefined;
+
+  const effectiveRoundPromptTokens =
+    Array.isArray(input.messageRoundPromptTokens) && input.messageRoundPromptTokens.length > 0
+      ? input.messageRoundPromptTokens
+      : Array.isArray(task.roundPromptTokens) && task.roundPromptTokens.length > 0
+        ? task.roundPromptTokens
+        : undefined;
+
+  const effectiveRounds = effectiveRoundPromptTokens
+    ? undefined
+    : typeof task.tokenEconomics?.rounds === "number" && task.tokenEconomics.rounds > 0
+      ? task.tokenEconomics.rounds
+      : totalBuilderIterations > 0
+        ? totalBuilderIterations
         : undefined;
 
   const stintInput: StintRecordInput = {
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(input.messageRoundPromptTokens
-      ? { roundPromptTokens: input.messageRoundPromptTokens }
-      : {}),
+    ...(effectiveRoundPromptTokens ? { roundPromptTokens: effectiveRoundPromptTokens } : {}),
     ...(input.messageRoundGenerationMs
       ? { roundGenerationMs: input.messageRoundGenerationMs }
       : {}),
-    ...(totalBuilderIterations > 0 && !input.messageRoundPromptTokens
-      ? { rounds: totalBuilderIterations }
-      : {}),
+    ...(effectiveRounds !== undefined ? { rounds: effectiveRounds } : {}),
     ...(hasRecordedTests
       ? { testSummary: { passed: totalTestsPassed, failed: totalTestsFailed } }
       : {}),
@@ -404,9 +615,11 @@ export function projectTaskToTimeline(input: TaskTimelineProjectionInput): TaskT
     statusInfo,
     isRunning,
     elapsedSeconds,
+    ...(planProse ? { planProse } : {}),
     traces,
     thinkingSegments,
     roundNarrations,
+    streamEvents,
     milestones,
     stintInput,
     deliverableFile: statusInfo.isCompleted ? resolveDeliverableFile(task) : undefined,
