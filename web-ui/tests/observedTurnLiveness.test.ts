@@ -13,6 +13,10 @@ import { NavigationDrawer } from "../components/NavigationDrawer";
 import { ThreadsSidebar } from "../components/ThreadsSidebar";
 import { deriveNowLineState } from "../lib/turnSpeed";
 import { deriveEffectiveLastActivityMs } from "../lib/liveActivity";
+import {
+  computeTurnLiveness as computeServerTurnLiveness,
+  TURN_STALL_WINDOW_MS,
+} from "../lib/threads/liveness";
 import { ThreadStore } from "../lib/threads/threadStore";
 import type { Thread } from "../lib/threads/types";
 
@@ -33,54 +37,86 @@ async function waitForCondition(
 }
 
 describe("Fix 1 & Fix 4 — Observed turn liveness, auto-follow, summary parity, honest labels", () => {
-  it("(a) observed (polled) turn whose updatedAt advances is never stall-stamped, and a genuinely silent one is", () => {
+  it("(a) observed (polled) turn driven by server liveness never stall-stamps while active, and flags stalled past server stall window", () => {
     const t0 = Date.parse("2026-11-22T12:00:00.000Z");
     const staleLocalMountMs = t0;
+    const baseThread: Thread = {
+      id: "t-obs-liveness",
+      title: "Observed turn",
+      status: "running",
+      createdAt: new Date(t0).toISOString(),
+      updatedAt: new Date(t0).toISOString(),
+      model: "test-model",
+      reasoningEffort: "high",
+      messages: [],
+    };
 
-    // Poll 1 at t0 + 50s: thread.updatedAt advanced to t0 + 46s (4s ago -> live, NOT stalled)
+    // Poll 1 at t0 + 50s: thread.updatedAt advanced to t0 + 46s -> server reports "alive"
     const poll1Now = t0 + 50_000;
+    const poll1UpdatedIso = new Date(t0 + 46_000).toISOString();
     const poll1LastActivity = deriveEffectiveLastActivityMs({
       isLocalStreaming: false,
       localLastActivityAtMs: staleLocalMountMs,
-      threadUpdatedAt: new Date(t0 + 46_000).toISOString(),
+      threadUpdatedAt: poll1UpdatedIso,
     });
+    const poll1Liveness = computeServerTurnLiveness(
+      { ...baseThread, updatedAt: poll1UpdatedIso },
+      poll1Now,
+      true
+    );
+    assert.equal(poll1Liveness, "alive");
     const poll1State = deriveNowLineState({
       hasRunTurn: true,
       isStreaming: true,
       startedAtMs: t0,
       lastActivityAtMs: poll1LastActivity,
+      liveness: poll1Liveness,
       nowMs: poll1Now,
     });
-    assert.equal(poll1State.stallLabel, null, "Advancing updatedAt must never stall-stamp");
+    assert.equal(poll1State.stallLabel, null, "Server-alive turn must never stall-stamp");
 
-    // Poll 2 at t0 + 120s: thread.updatedAt advanced again to t0 + 115s (5s ago -> live)
-    const poll2Now = t0 + 120_000;
-    const poll2LastActivity = deriveEffectiveLastActivityMs({
-      isLocalStreaming: false,
-      localLastActivityAtMs: staleLocalMountMs,
-      threadUpdatedAt: new Date(t0 + 115_000).toISOString(),
-    });
+    // Poll 2 at t0 + 292s: builderActivity thinking is fresh even though updatedAt is older -> server reports "alive"
+    const poll2Now = t0 + 292_000;
+    const poll2Hb = {
+      phase: "thinking" as const,
+      activity: "Analyzing: refactoring milestone",
+      lastActivityAt: new Date(poll2Now - 2_000).toISOString(),
+      lastActivityAtMs: poll2Now - 2_000,
+    };
+    const poll2Liveness = computeServerTurnLiveness(
+      { ...baseThread, updatedAt: poll1UpdatedIso, builderActivity: poll2Hb },
+      poll2Now,
+      true
+    );
+    assert.equal(poll2Liveness, "alive", "Fresh builderActivity must keep server liveness alive");
     const poll2State = deriveNowLineState({
       hasRunTurn: true,
       isStreaming: true,
       startedAtMs: t0,
-      lastActivityAtMs: poll2LastActivity,
+      liveness: poll2Liveness,
+      builderActivity: poll2Hb,
       nowMs: poll2Now,
     });
-    assert.equal(poll2State.stallLabel, null, "Continued updatedAt advances keep turn live");
+    assert.equal(poll2State.stallLabel, null, "Active thinking at 292s must never stall-stamp");
 
-    // Genuinely silent observed turn: updatedAt stuck at t0 + 115s while nowMs is t0 + 180s (65s silent)
-    const silentNow = t0 + 180_000;
+    // Genuinely silent observed turn past TURN_STALL_WINDOW_MS -> server reports "stalled"
+    const silentNow = t0 + 46_000 + TURN_STALL_WINDOW_MS + 30_000;
+    const silentLiveness = computeServerTurnLiveness(
+      { ...baseThread, updatedAt: poll1UpdatedIso },
+      silentNow,
+      true
+    );
+    assert.equal(silentLiveness, "stalled");
     const silentState = deriveNowLineState({
       hasRunTurn: true,
       isStreaming: true,
       startedAtMs: t0,
-      lastActivityAtMs: poll2LastActivity,
+      liveness: silentLiveness,
       nowMs: silentNow,
     });
     assert.ok(
       silentState.stallLabel && silentState.stallLabel.includes("Stalled"),
-      `Genuinely silent observed turn must be stall-stamped, got: ${silentState.stallLabel}`
+      `Genuinely silent observed turn must be stall-stamped by server liveness, got: ${silentState.stallLabel}`
     );
   });
 
