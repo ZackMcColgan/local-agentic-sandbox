@@ -193,7 +193,15 @@ export interface ThreadSummary {
 export interface Thread {
   id: string;
   title: string;
-  status: "active" | "running" | "paused" | "stopped" | "completed" | "failed" | "needs_input";
+  status:
+    | "active"
+    | "running"
+    | "paused"
+    | "stopped"
+    | "completed"
+    | "failed"
+    | "needs_input"
+    | "blocked";
   createdAt: string;
   updatedAt: string;
   liveness?: ThreadLiveness;
@@ -219,6 +227,8 @@ export interface Thread {
   needsAttention?: boolean;
   /** In-app supervisor: number of auto-resumes issued for this thread/job. */
   autoResumeCount?: number;
+  /** Circuit breaker: hard-blocks any automatic resume when true. */
+  autoResumeBlocked?: boolean;
   /** In-app supervisor: source thread ID when this thread was created by auto-resume. */
   resumedFromThreadId?: string;
   /** In-app supervisor: fresh thread ID created when this stalled thread was auto-resumed. */
