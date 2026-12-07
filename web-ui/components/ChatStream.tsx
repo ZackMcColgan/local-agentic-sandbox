@@ -44,9 +44,7 @@ import {
   reconcilePollDelayMs,
   shouldStopReconcilePoll,
 } from "../lib/reconcilePollPolicy";
-import { TaskTimelineControls } from "./TaskTimelineControls";
-import { StintCard } from "./StintCard";
-import { projectTaskToTimeline } from "../lib/taskTimelineProjection";
+import { normalizeMessagesForUnifiedStream } from "../lib/unifiedStream";
 import type { BuilderActivityHeartbeat } from "../lib/subagents/builderActivity";
 import type { StallState } from "../lib/stallState";
 import {
@@ -89,7 +87,7 @@ import { deduplicateStreamMessages } from "../lib/chat/streamMessages";
 export { deduplicateStreamMessages };
 import { ChatMessageItem, UserMessageContent } from "./chat/messageRender";
 import { NowLineBar } from "./NowLineBar";
-import { ActivityTimeline, ThinkingPreviewBlock } from "./ActivityTimeline";
+import { ActivityTimeline } from "./ActivityTimeline";
 import { CanvasDiffSheet } from "./CanvasDiffSheet";
 import type { TimelineWriteDiff } from "../lib/activityTimeline";
 import { computeFollowState, shouldAutoScrollOnUpdate } from "../lib/autoFollow";
@@ -2282,28 +2280,19 @@ export function ChatStream({
 
   const deduplicatedMessages = useMemo(() => deduplicateStreamMessages(messages), [messages]);
 
+  // Single unified thread stream: normalize messages + optional task into ONE list
+  // so chat threads, launchTask threads, API threads, and stored threads render
+  // through the exact same ChatMessageItem -> UnifiedStream component tree.
+  const { messages: unifiedMessages, hostTaskMessageIndex: lastLinkedTaskMsgIndex } = useMemo(
+    () => normalizeMessagesForUnifiedStream(deduplicatedMessages, activeTask),
+    [deduplicatedMessages, activeTask]
+  );
+
   // Anchor for the reconciled detached-turn notification: the last assistant message,
   // not the literal tail, so a steer bubble appended after reconciliation does not hide it.
   const lastAssistantIndex = useMemo(
-    () => deduplicatedMessages.reduce((last, m, i) => (m.role === "assistant" ? i : last), -1),
-    [deduplicatedMessages]
-  );
-
-  // Calculate the last linked task message index so the task timeline is hosted once
-  const lastLinkedTaskMsgIndex = deduplicatedMessages
-    .map((m, i) => (m.taskId ? i : -1))
-    .reduce((max, i) => Math.max(max, i), -1);
-
-  const unlinkedTaskProjection = useMemo(
-    () =>
-      activeTask && lastLinkedTaskMsgIndex === -1
-        ? projectTaskToTimeline({
-            task: activeTask,
-            builderActivity: effectiveBuilderActivity,
-            liveTraces,
-          })
-        : null,
-    [activeTask, lastLinkedTaskMsgIndex, effectiveBuilderActivity, liveTraces]
+    () => unifiedMessages.reduce((last, m, i) => (m.role === "assistant" ? i : last), -1),
+    [unifiedMessages]
   );
 
   const effectiveSupervisorState: SupervisorBadgeInput | undefined = useMemo(() => {
@@ -2953,7 +2942,7 @@ export function ChatStream({
             className="flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
           >
             <div className="chat-track max-w-[840px] w-full mx-auto space-y-5 pb-16 sm:pb-20">
-              {deduplicatedMessages.length === 0 && !activeTask && (
+              {unifiedMessages.length === 0 && (
                 <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
                   <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
                     <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
@@ -2968,7 +2957,7 @@ export function ChatStream({
                 </div>
               )}
 
-              {deduplicatedMessages.map((m, idx) => {
+              {unifiedMessages.map((m, idx) => {
                 const isStreamingMsg = Boolean(
                   m.status === "streaming" ||
                   (isLoading && m.id === activeAssistantMsgIdRef.current)
@@ -3007,11 +2996,11 @@ export function ChatStream({
                 );
               })}
 
-              {/* Single timeline fallback when liveTurnTraces arrived before an assistant
+              {/* Single stream fallback when liveTurnTraces arrived before an assistant
                   message exists in messages (e.g. severed stream before assistant row lands).
                   Never duplicates traces already rendered on the tail assistant message. */}
               {liveTurnTraces.length > 0 &&
-                !deduplicatedMessages.some(
+                !unifiedMessages.some(
                   (m) =>
                     m.role === "assistant" &&
                     (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
@@ -3024,68 +3013,6 @@ export function ChatStream({
                     />
                   </div>
                 )}
-
-              {/* Render unified ActivityTimeline for activeTask when not yet linked to an assistant message */}
-              {activeTask &&
-                unlinkedTaskProjection &&
-                lastLinkedTaskMsgIndex === -1 &&
-                (() => {
-                  const s = unlinkedTaskProjection.statusInfo;
-                  const statusBadgeLabel = s.isPlanning
-                    ? "Planning"
-                    : s.isRunning
-                      ? "Running"
-                      : s.isCompleted
-                        ? "Completed"
-                        : s.isParked
-                          ? "Parked"
-                          : s.isPaused
-                            ? "Paused"
-                            : s.isCrashed
-                              ? "Crashed"
-                              : s.isFailed
-                                ? "Failed"
-                                : s.isStopped
-                                  ? "Stopped"
-                                  : undefined;
-                  return (
-                    <div className="w-full max-w-[840px] space-y-2">
-                      {unlinkedTaskProjection.isRunning &&
-                        unlinkedTaskProjection.thinkingSegments.length === 0 &&
-                        unlinkedTaskProjection.traces.length === 0 && (
-                          <ThinkingPreviewBlock
-                            thought={undefined}
-                            isStreaming={true}
-                            hasContent={false}
-                          />
-                        )}
-                      <ActivityTimeline
-                        traces={unlinkedTaskProjection.traces}
-                        thinkingSegments={unlinkedTaskProjection.thinkingSegments}
-                        roundNarrations={unlinkedTaskProjection.roundNarrations}
-                        milestones={unlinkedTaskProjection.milestones}
-                        milestoneGoal={activeTask.goal}
-                        taskStatusLabel={statusBadgeLabel}
-                        isStreaming={unlinkedTaskProjection.isRunning}
-                        hasContent={false}
-                        onOpenCanvasDiff={handleOpenCanvasDiff}
-                      />
-                      <TaskTimelineControls
-                        task={activeTask}
-                        hasSummaryContent={false}
-                        onStopRun={onStopTask}
-                        onPauseRun={() => handleRunControlAction("pause")}
-                        onResumeRun={() => handleRunControlAction("resume")}
-                        onRestartRun={() => handleRunControlAction("restart")}
-                        onDeployRun={onDeployRun}
-                        isStopping={isStoppingTask}
-                      />
-                      {!unlinkedTaskProjection.isRunning && (
-                        <StintCard {...unlinkedTaskProjection.stintInput} />
-                      )}
-                    </div>
-                  );
-                })()}
 
               {/* Host Mode Approvals (Cards & Receipts) */}
               <HostApprovalsPanel approvals={hostApprovals} onDecision={handleApprovalDecision} />
