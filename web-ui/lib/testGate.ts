@@ -1539,11 +1539,13 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("host-bridge/replaceString") ||
       p.includes("bankOrReportHeartbeat.test.ts") ||
       p.includes("progressSignalsReality.test.ts") ||
-      p.includes("smallPatchDiscipline.test.ts"),
+      p.includes("smallPatchDiscipline.test.ts") ||
+      p.includes("builderHarnessAcceptance.test.ts"),
     tests: [
       "tests/bankOrReportHeartbeat.test.ts",
       "tests/progressSignalsReality.test.ts",
       "tests/smallPatchDiscipline.test.ts",
+      "tests/builderHarnessAcceptance.test.ts",
     ],
   },
   {
