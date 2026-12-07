@@ -37,7 +37,11 @@ import {
   reconcilePollDelayMs,
   shouldStopReconcilePoll,
 } from "../lib/reconcilePollPolicy";
-import { LiveRunBlock } from "./LiveRunBlock";
+import { TaskTimelineControls } from "./TaskTimelineControls";
+import { StintCard } from "./StintCard";
+import { projectTaskToTimeline } from "../lib/taskTimelineProjection";
+import type { BuilderActivityHeartbeat } from "../lib/subagents/builderActivity";
+import type { StallState } from "../lib/stallState";
 import {
   appendNarrationChunk,
   deriveEffectiveLastActivityMs,
@@ -59,7 +63,11 @@ import { TurnFileDiff } from "../lib/chatDiffs";
 import { resolveTurnStatusPhase, mergeStreamedTokens } from "../lib/chatStatus";
 import { TaskManifest, TaskScope } from "../lib/subagents/types";
 import type { HostRunnerState } from "../lib/hostMode";
-import type { ActiveTurnInfo, ThreadCompactionBoundary } from "../lib/threads/types";
+import type {
+  ActiveTurnInfo,
+  ThreadCompactionBoundary,
+  ThreadLiveness,
+} from "../lib/threads/types";
 import { ChatQueue, QueueItem, decideSendAction, drainNextForTurnEnd } from "../lib/chatQueue";
 import { isCompactCommand } from "../lib/chat/compactCommand";
 import {
@@ -74,7 +82,7 @@ import { deduplicateStreamMessages } from "../lib/chat/streamMessages";
 export { deduplicateStreamMessages };
 import { ChatMessageItem, UserMessageContent } from "./chat/messageRender";
 import { NowLineBar } from "./NowLineBar";
-import { ActivityTimeline } from "./ActivityTimeline";
+import { ActivityTimeline, ThinkingPreviewBlock } from "./ActivityTimeline";
 import { CanvasDiffSheet } from "./CanvasDiffSheet";
 import type { TimelineWriteDiff } from "../lib/activityTimeline";
 import { computeFollowState, shouldAutoScrollOnUpdate } from "../lib/autoFollow";
@@ -169,6 +177,9 @@ interface ChatStreamProps {
   threadTitle?: string;
   activeTurn?: ActiveTurnInfo | null;
   threadUpdatedAt?: string | null;
+  builderActivity?: BuilderActivityHeartbeat | null;
+  threadLiveness?: ThreadLiveness | null;
+  stallState?: StallState | null;
   supervisorState?: SupervisorBadgeInput;
   threadStatus?:
     "active" | "running" | "paused" | "stopped" | "completed" | "failed" | "needs_input";
@@ -234,6 +245,9 @@ export function ChatStream({
   threadTitle,
   activeTurn,
   threadUpdatedAt,
+  builderActivity,
+  threadLiveness,
+  stallState,
   supervisorState,
   threadHostAccess,
   activeTask,
@@ -640,13 +654,14 @@ export function ChatStream({
     return prev.map((msg) => (msg.id === id ? patch(msg) : msg));
   };
 
-  // U2: unified liveness for local turns and observed Board/cross-device turns.
+  // U2: unified liveness for local turns and observed Board/cross-device/task turns.
   const lastRunAssistant = [...messages]
     .reverse()
     .find(
       (msg) => msg.role === "assistant" && msg.id !== "welcome" && msg.id !== "initial-welcome"
     );
-  const isTaskActive = activeTask?.status === "active";
+  const isTaskActive = activeTask?.status === "active" || activeTask?.status === "planning";
+  const effectiveBuilderActivity = builderActivity ?? activeTask?.builderActivity ?? null;
   const isTurnLive = Boolean(
     isLoading ||
     isTaskActive ||
@@ -662,7 +677,7 @@ export function ChatStream({
   const effectiveLastActivityAtMs = deriveEffectiveLastActivityMs({
     isLocalStreaming: isLoading,
     localLastActivityAtMs: lastActivityAtMs,
-    threadUpdatedAt,
+    threadUpdatedAt: effectiveBuilderActivity?.lastActivityAt ?? threadUpdatedAt,
     lastTraceTimestamp,
     activeTurnStartedAt: activeTurn?.startedAt,
     assistantTimestamp: lastRunAssistant?.timestamp,
@@ -671,9 +686,13 @@ export function ChatStream({
     activeTurn?.startedAt && Number.isFinite(Date.parse(activeTurn.startedAt))
       ? Date.parse(activeTurn.startedAt)
       : null;
+  const parsedActiveTaskStartMs =
+    activeTask?.startedAt && Number.isFinite(Date.parse(activeTask.startedAt))
+      ? Date.parse(activeTask.startedAt)
+      : null;
   const effectiveStartedAtMs = isLoading
     ? turnStartedAtRef.current
-    : (turnStartedAtRef.current ?? parsedActiveTurnStartMs);
+    : (turnStartedAtRef.current ?? parsedActiveTurnStartMs ?? parsedActiveTaskStartMs);
 
   // qa-7 / UI-013: the context meter shows the latest round's ACTUAL prompt
   // tokens from the thread record (roundPromptTokens persisted per assistant
@@ -851,6 +870,10 @@ export function ChatStream({
   const lastMsgThinkingCount = lastMsg?.thinkingSegments?.length ?? 0;
   const lastMsgNarrationCount = lastMsg?.roundNarrations?.length ?? 0;
   const liveTurnTraceCount = liveTurnTraces.length;
+  const activeTaskUpdatedAt = activeTask?.updatedAt;
+  const activeTaskJournalCount = activeTask?.journal?.length ?? 0;
+  const activeTaskThinkingLen = activeTask?.builderThinking?.length ?? 0;
+  const builderActivityTs = effectiveBuilderActivity?.lastActivityAtMs ?? 0;
 
   useEffect(() => {
     if (!isFollowPinnedRef.current) {
@@ -898,6 +921,10 @@ export function ChatStream({
     lastMsgThinkingCount,
     lastMsgNarrationCount,
     liveTurnTraceCount,
+    activeTaskUpdatedAt,
+    activeTaskJournalCount,
+    activeTaskThinkingLen,
+    builderActivityTs,
     isTurnLive,
     isUserScrolledUp,
   ]);
@@ -2192,10 +2219,31 @@ export function ChatStream({
     [deduplicatedMessages]
   );
 
-  // Calculate the last linked task message index so LiveRunBlock is only hosted once
+  // Calculate the last linked task message index so the task timeline is hosted once
   const lastLinkedTaskMsgIndex = deduplicatedMessages
     .map((m, i) => (m.taskId ? i : -1))
     .reduce((max, i) => Math.max(max, i), -1);
+
+  const unlinkedTaskProjection = useMemo(
+    () =>
+      activeTask && lastLinkedTaskMsgIndex === -1
+        ? projectTaskToTimeline({
+            task: activeTask,
+            builderActivity: effectiveBuilderActivity,
+            liveTraces,
+          })
+        : null,
+    [activeTask, lastLinkedTaskMsgIndex, effectiveBuilderActivity, liveTraces]
+  );
+
+  const effectiveSupervisorState: SupervisorBadgeInput | undefined = useMemo(() => {
+    if (!supervisorState && !stallState && !threadLiveness) return undefined;
+    return {
+      ...supervisorState,
+      ...(stallState !== undefined ? { stallState } : {}),
+      ...(threadLiveness !== undefined ? { liveness: threadLiveness } : {}),
+    };
+  }, [supervisorState, stallState, threadLiveness]);
 
   return (
     <div
@@ -2599,7 +2647,7 @@ export function ChatStream({
           {/* U-F6: Status chips relocated out of <header> into clean sub-header banner strip */}
           {(() => {
             const hasSupervisorBadge = Boolean(
-              supervisorState && deriveSupervisorBadgeState(supervisorState)
+              effectiveSupervisorState && deriveSupervisorBadgeState(effectiveSupervisorState)
             );
             const hasScopeBadge = Boolean(threadScope || activeTask?.scope);
             const showDisconnectChip = Boolean(
@@ -2619,7 +2667,9 @@ export function ChatStream({
                 data-testid="chat-subheader-strip"
                 className="flex flex-wrap items-center gap-1.5 px-2 sm:px-4 py-1.5 border-b border-stone-200/80 dark:border-white/[0.08] bg-stone-50/80 dark:bg-black/80 shrink-0"
               >
-                {supervisorState && <SupervisorStatusBadge thread={supervisorState} />}
+                {effectiveSupervisorState && (
+                  <SupervisorStatusBadge thread={effectiveSupervisorState} />
+                )}
                 {activeSimulation && (
                   <div
                     data-testid="simulation-badge"
@@ -2691,28 +2741,47 @@ export function ChatStream({
           })()}
 
           {(() => {
-            const hasRunTurn = Boolean(isTurnLive || lastRunAssistant);
+            const hasRunTurn = Boolean(isTurnLive || lastRunAssistant || activeTask);
             const activeTraces =
               isLoading && liveTurnTraces.length > 0
                 ? liveTurnTraces
-                : lastRunAssistant?.traces || [];
+                : lastRunAssistant?.traces && lastRunAssistant.traces.length > 0
+                  ? lastRunAssistant.traces
+                  : liveTraces && liveTraces.length > 0 && isTaskActive
+                    ? liveTraces
+                    : [];
             const hasOutcome = Boolean(
               (lastRunAssistant?.content && lastRunAssistant.content.trim()) ||
               (lastRunAssistant?.traces && lastRunAssistant.traces.length > 0) ||
-              lastRunAssistant?.status === "completed"
+              lastRunAssistant?.status === "completed" ||
+              activeTask?.status === "completed"
             );
+            const settledTaskDurationMs =
+              !isTaskActive && activeTask?.startedAt
+                ? (() => {
+                    const start = Date.parse(activeTask.startedAt);
+                    const end = Date.parse(activeTask.completedAt || activeTask.updatedAt || "");
+                    return Number.isFinite(start) && Number.isFinite(end) && end > start
+                      ? end - start
+                      : undefined;
+                  })()
+                : undefined;
             return (
               <NowLineBar
                 hasRunTurn={hasRunTurn}
                 isStreaming={isTurnLive}
                 streamStatus={streamStatus}
                 status={lastRunAssistant?.status ?? null}
+                taskStatus={activeTask?.status ?? null}
                 isStopped={lastRunAssistant?.isStopped}
                 hasOutcome={hasOutcome}
                 traces={activeTraces}
                 startedAtMs={effectiveStartedAtMs}
                 lastActivityAtMs={effectiveLastActivityAtMs}
-                totalDurationMs={lastRunAssistant?.durationMs}
+                stallState={stallState}
+                liveness={threadLiveness}
+                builderActivity={effectiveBuilderActivity}
+                totalDurationMs={lastRunAssistant?.durationMs ?? settledTaskDurationMs}
                 outputTokens={lastRunAssistant?.outputTokens}
                 roundGenerationMs={lastRunAssistant?.roundGenerationMs}
                 liveTokPerSec={liveTokPerSec}
@@ -2836,6 +2905,7 @@ export function ChatStream({
                     lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
                     lastAssistantIndex={lastAssistantIndex}
                     activeTask={isTaskHost ? activeTask : null}
+                    builderActivity={isTaskHost ? effectiveBuilderActivity : null}
                     liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
                     liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
                     isLoading={isLoading}
@@ -2877,21 +2947,67 @@ export function ChatStream({
                   </div>
                 )}
 
-              {/* Render LiveRunBlock if activeTask is present and not already embedded in an assistant message */}
-              {activeTask && lastLinkedTaskMsgIndex === -1 && (
-                <div className="w-full max-w-[840px]">
-                  <LiveRunBlock
-                    task={activeTask}
-                    liveTraces={liveTraces}
-                    onStopRun={onStopTask}
-                    onPauseRun={() => handleRunControlAction("pause")}
-                    onResumeRun={() => handleRunControlAction("resume")}
-                    onRestartRun={() => handleRunControlAction("restart")}
-                    onDeployRun={onDeployRun}
-                    isStopping={isStoppingTask}
-                  />
-                </div>
-              )}
+              {/* Render unified ActivityTimeline for activeTask when not yet linked to an assistant message */}
+              {activeTask &&
+                unlinkedTaskProjection &&
+                lastLinkedTaskMsgIndex === -1 &&
+                (() => {
+                  const s = unlinkedTaskProjection.statusInfo;
+                  const statusBadgeLabel = s.isPlanning
+                    ? "Planning"
+                    : s.isRunning
+                      ? "Running"
+                      : s.isCompleted
+                        ? "Completed"
+                        : s.isParked
+                          ? "Parked"
+                          : s.isPaused
+                            ? "Paused"
+                            : s.isCrashed
+                              ? "Crashed"
+                              : s.isFailed
+                                ? "Failed"
+                                : s.isStopped
+                                  ? "Stopped"
+                                  : undefined;
+                  return (
+                    <div className="w-full max-w-[840px] space-y-2">
+                      {unlinkedTaskProjection.isRunning &&
+                        unlinkedTaskProjection.thinkingSegments.length === 0 &&
+                        unlinkedTaskProjection.traces.length === 0 && (
+                          <ThinkingPreviewBlock
+                            thought={undefined}
+                            isStreaming={true}
+                            hasContent={false}
+                          />
+                        )}
+                      <ActivityTimeline
+                        traces={unlinkedTaskProjection.traces}
+                        thinkingSegments={unlinkedTaskProjection.thinkingSegments}
+                        roundNarrations={unlinkedTaskProjection.roundNarrations}
+                        milestones={unlinkedTaskProjection.milestones}
+                        milestoneGoal={activeTask.goal}
+                        taskStatusLabel={statusBadgeLabel}
+                        isStreaming={unlinkedTaskProjection.isRunning}
+                        hasContent={false}
+                        onOpenCanvasDiff={handleOpenCanvasDiff}
+                      />
+                      <TaskTimelineControls
+                        task={activeTask}
+                        hasSummaryContent={false}
+                        onStopRun={onStopTask}
+                        onPauseRun={() => handleRunControlAction("pause")}
+                        onResumeRun={() => handleRunControlAction("resume")}
+                        onRestartRun={() => handleRunControlAction("restart")}
+                        onDeployRun={onDeployRun}
+                        isStopping={isStoppingTask}
+                      />
+                      {!unlinkedTaskProjection.isRunning && (
+                        <StintCard {...unlinkedTaskProjection.stintInput} />
+                      )}
+                    </div>
+                  );
+                })()}
 
               {/* Host Mode Approvals (Cards & Receipts) */}
               <HostApprovalsPanel approvals={hostApprovals} onDecision={handleApprovalDecision} />
