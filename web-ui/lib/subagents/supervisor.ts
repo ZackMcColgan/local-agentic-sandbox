@@ -34,6 +34,7 @@ export {
 import {
   BankOrReportWatchdog,
   clearBuilderActivity,
+  getBuilderActivity,
   listUncommittedWorktreeFiles,
   recordBuilderActivity,
 } from "./builderActivity";
@@ -706,7 +707,22 @@ export class OvernightSupervisor {
               if (taskThreadId) {
                 touchActiveTurn(taskThreadId);
               }
-              task.updatedAt = new Date().toISOString();
+              const stepStartIso = new Date().toISOString();
+              if (milestone.status === "pending") {
+                milestone.status = "in_progress";
+                milestone.startedAt = milestone.startedAt || stepStartIso;
+              }
+              task.builderActivity = recordBuilderActivity({
+                taskId: task.taskId,
+                threadId: taskThreadId,
+                milestoneId: milestone.id,
+                phase: "editing",
+                activity: `Working on milestone ${milestone.id}: ${milestone.title}`,
+                bankedCommitCount: milestone.bankedCommits?.length ?? 0,
+                lastBankedAt: milestone.lastBankedAt,
+              });
+              task.updatedAt = stepStartIso;
+              this.saveCheckpoint(task);
               const hasExplicitOrIsolatedRepo = Boolean(
                 explicitRepoRoot || task.gitOpsBranchCreated
               );
@@ -730,6 +746,10 @@ export class OvernightSupervisor {
                   message: info.message,
                   timestamp: nowIso,
                 });
+                if (milestone.status === "pending") {
+                  milestone.status = "in_progress";
+                  milestone.startedAt = milestone.startedAt || nowIso;
+                }
                 milestone.bankedCommits = milestone.bankedCommits || [];
                 if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
                   milestone.bankedCommits.push({
@@ -1013,8 +1033,12 @@ export class OvernightSupervisor {
               message: `Worker crash detected in milestone ${milestone.id} (attempt ${attempt}): ${errMsg}. Resuming from checkpoint...`,
             });
 
-            // Reload state from checkpoint or re-arm milestone
-            milestone.status = "pending";
+            // Reload state from checkpoint or re-arm milestone.
+            // Preserve "in_progress" whenever banked commits or modified files have already landed.
+            const hasLandedWork =
+              (milestone.bankedCommits?.length ?? 0) > 0 ||
+              (milestone.modifiedFiles?.length ?? 0) > 0;
+            milestone.status = hasLandedWork ? "in_progress" : "pending";
             if (attempt >= 2) {
               // Self-healing retry with fresh checkpoint reload
               const reloaded = await this.resumeTaskFromCheckpoint(task.taskId);
@@ -1447,16 +1471,29 @@ export class OvernightSupervisor {
    * If stalled, triggers one recovery attempt or parks task and flags ambiguity in morning report.
    */
   async checkStallAndReconcile(task: TaskManifest): Promise<TaskManifest> {
-    const lastUpdate = new Date(task.updatedAt || task.startedAt).getTime();
+    const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;
+    const liveHb =
+      getBuilderActivity(task.taskId) ||
+      (taskThreadId ? getBuilderActivity(taskThreadId) : null) ||
+      task.builderActivity;
+    const diskUpdateMs = new Date(task.updatedAt || task.startedAt).getTime();
+    const lastUpdate = Math.max(
+      Number.isFinite(diskUpdateMs) ? diskUpdateMs : 0,
+      liveHb?.lastActivityAtMs ?? 0
+    );
     const elapsed = Date.now() - lastUpdate;
 
     if (elapsed > this.stallTimeoutMs) {
       // Stall detected
       const currentMilestone = task.milestones[task.currentMilestoneIndex] || task.milestones[0];
 
-      // Check if one recovery was already attempted
+      // Check if one recovery was already attempted for this milestone
+      const currentMilestoneKey = currentMilestone ? currentMilestone.id : "END";
       const lastCheckpoint = task.checkpoints[task.checkpoints.length - 1];
-      if (lastCheckpoint && !lastCheckpoint.recoveryAttempted) {
+      const alreadyAttemptedForMilestone = task.checkpoints.some(
+        (c) => c.milestoneId === currentMilestoneKey && c.recoveryAttempted
+      );
+      if (lastCheckpoint && !lastCheckpoint.recoveryAttempted && !alreadyAttemptedForMilestone) {
         // Attempt one recovery: re-plan current milestone
         lastCheckpoint.recoveryAttempted = true;
         task.journal.push({
