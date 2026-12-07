@@ -542,7 +542,12 @@ export function resolveRepairTargetFiles(params: {
         matchedKnown.push(suffixKnown);
         continue;
       }
-      if (fs.existsSync(path.resolve(params.repoRoot, norm))) {
+      // Only consider files strictly inside params.repoRoot
+      if (path.isAbsolute(norm)) continue;
+      const absCandidate = path.resolve(params.repoRoot, norm);
+      const relFromRoot = path.relative(path.resolve(params.repoRoot), absCandidate);
+      if (relFromRoot.startsWith("..") || path.isAbsolute(relFromRoot)) continue;
+      if (fs.existsSync(absCandidate)) {
         matchedOnDisk.push(norm);
       }
     }
@@ -596,10 +601,16 @@ export function buildRepairPromptContext(params: {
     JSON.stringify(params.verdict, null, 2),
   ];
 
-  // Live line-numbered slice (±25 lines) around the first suspected location (or targeted file)
-  const firstLoc = params.verdict.suspected_locations[0];
-  const primaryFile = firstLoc?.file || params.targetFiles[0];
-  const primaryLine = firstLoc?.line ?? 1;
+  // Live line-numbered slice (±25 lines) around the first suspected location inside repoRoot (or targeted file)
+  const safeLoc = params.verdict.suspected_locations.find((loc) => {
+    const norm = normalizeLocationPath(loc.file, params.repoRoot);
+    if (!norm || path.isAbsolute(norm)) return false;
+    const abs = path.resolve(params.repoRoot, norm);
+    const rel = path.relative(path.resolve(params.repoRoot), abs);
+    return !rel.startsWith("..") && !path.isAbsolute(rel);
+  });
+  const primaryFile = safeLoc?.file || params.targetFiles[0];
+  const primaryLine = safeLoc?.line ?? 1;
   if (primaryFile) {
     const slice = readLiveLineNumberedSlice(
       params.repoRoot,
