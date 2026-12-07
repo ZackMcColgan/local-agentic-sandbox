@@ -1,9 +1,5 @@
-import fs from "fs";
-import path from "path";
-import { execFileSync } from "child_process";
 import type { Thread, ResumeStateCapsule } from "./types";
 import type { TaskManifest } from "../subagents/types";
-import { listUncommittedWorktreeFiles } from "../subagents/builderActivity";
 
 export type { ResumeStateCapsule };
 
@@ -169,33 +165,6 @@ export function endStalledTurnHonestly(
   return true;
 }
 
-function readRecentGitCommits(repoRoot: string | undefined): Array<{ sha: string; message?: string }> {
-  if (!repoRoot) return [];
-  try {
-    if (!fs.existsSync(path.join(repoRoot, ".git"))) return [];
-    const out = execFileSync("git", ["log", "-n", "5", "--format=%H%x1f%s"], {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(repoRoot)),
-      },
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const [sha, ...rest] = line.split("\x1f");
-        return { sha: sha.trim(), message: rest.join(" ").trim() || undefined };
-      })
-      .filter((c) => Boolean(c.sha));
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Builds a compact, actionable state capsule at thread settle time capturing:
  * - what is banked (commits + files + completed milestones)
@@ -206,14 +175,13 @@ export function buildResumeStateCapsule(params: {
   jobId: string;
   thread: Thread;
   task?: TaskManifest | null;
-  repoRoot?: string;
+  recentCommits?: Array<{ sha: string; message?: string }>;
+  uncommittedFiles?: string[];
   now?: number;
 }): ResumeStateCapsule {
   const { jobId, thread, task } = params;
   const now = params.now ?? Date.now();
   const settledAt = new Date(now).toISOString();
-  const effectiveRepoRoot =
-    params.repoRoot || (task as (TaskManifest & { worktreePath?: string }) | null)?.worktreePath;
 
   const commitMap = new Map<string, { sha: string; message?: string }>();
   const fileSet = new Set<string>();
@@ -262,13 +230,13 @@ export function buildResumeStateCapsule(params: {
     }
   }
 
-  if (commitMap.size === 0 && effectiveRepoRoot) {
-    for (const c of readRecentGitCommits(effectiveRepoRoot)) {
-      commitMap.set(c.sha, c);
+  if (commitMap.size === 0 && Array.isArray(params.recentCommits)) {
+    for (const c of params.recentCommits) {
+      if (c.sha) commitMap.set(c.sha, c);
     }
   }
 
-  const uncommittedFiles = listUncommittedWorktreeFiles(effectiveRepoRoot);
+  const uncommittedFiles = Array.isArray(params.uncommittedFiles) ? params.uncommittedFiles : [];
 
   // Extract in-flight milestone & last edit/tool state
   const currentMilestone =
