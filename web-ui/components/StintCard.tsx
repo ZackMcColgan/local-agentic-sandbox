@@ -12,9 +12,11 @@ import { formatTokenCount } from "../lib/turnSpeed";
 export const StintCard = React.memo(function StintCard({
   durationMs,
   outputTokens,
+  rounds,
   roundPromptTokens,
   roundGenerationMs,
   traces,
+  testSummary,
   prUrl,
 }: StintRecordInput) {
   const metrics = useMemo(
@@ -22,12 +24,23 @@ export const StintCard = React.memo(function StintCard({
       deriveStintMetrics({
         durationMs,
         outputTokens,
+        rounds,
         roundPromptTokens,
         roundGenerationMs,
         traces,
+        testSummary,
         prUrl,
       }),
-    [durationMs, outputTokens, roundPromptTokens, roundGenerationMs, traces, prUrl]
+    [
+      durationMs,
+      outputTokens,
+      rounds,
+      roundPromptTokens,
+      roundGenerationMs,
+      traces,
+      testSummary,
+      prUrl,
+    ]
   );
   if (!metrics) return null;
 
