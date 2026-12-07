@@ -145,6 +145,34 @@ export function isBuilderActivityFresh(
 }
 
 /**
+ * Ensures any milestone that already has banked commits or landed files never
+ * reports status "pending" (defense-in-depth for progress signal reality).
+ */
+export function normalizeMilestoneProgressStates<
+  T extends {
+    status: string;
+    bankedCommits?: BankCommitRecord[];
+    modifiedFiles?: string[];
+    commitSha?: string;
+  },
+>(milestones: T[] | undefined | null): boolean {
+  if (!Array.isArray(milestones)) return false;
+  let changed = false;
+  for (const m of milestones) {
+    if (m.status !== "pending") continue;
+    const hasBankedCommit =
+      (Array.isArray(m.bankedCommits) && m.bankedCommits.length > 0) ||
+      Boolean(m.commitSha && m.commitSha !== "HEAD");
+    const hasFiles = Array.isArray(m.modifiedFiles) && m.modifiedFiles.length > 0;
+    if (hasBankedCommit || hasFiles) {
+      m.status = "in_progress";
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
  * Safely lists uncommitted (modified or untracked) files in a git worktree.
  * Never throws; returns [] if repoRoot is not a git repo or git fails.
  */
