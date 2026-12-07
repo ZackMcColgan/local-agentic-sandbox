@@ -21,10 +21,15 @@ describe("parity PR1 — context meter format (board: one decimal, 72.4K style)"
     assert.equal(formatContextK(85600), "85.6K");
   });
 
-  it("the header meter renders the value through formatContextK", () => {
+  it("the header meter renders the value through the one-decimal contextMeter contract", () => {
+    const econSrc = fs.readFileSync(path.join(process.cwd(), "lib", "tokenEconomics.ts"), "utf8");
     assert.ok(
-      src.includes("formatContextK(displayContextTokens)"),
-      "meter value must use the one-decimal formatter"
+      src.includes("effectiveContextMeter.usedLabel"),
+      "meter value must bind to effectiveContextMeter.usedLabel"
+    );
+    assert.ok(
+      econSrc.includes("usedLabel: formatContextK(usedTokens)"),
+      "contextMeter usedLabel must be produced by formatContextK"
     );
     assert.ok(
       !src.includes("Math.round(displayContextTokens / 1000)"),
