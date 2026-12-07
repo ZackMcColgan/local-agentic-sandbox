@@ -119,6 +119,51 @@ interface MappingRule {
 }
 
 const MAPPING_RULES: MappingRule[] = [
+  // UI truth-in-display: provider usage, live task token economics, contextMeter contract, bank diff stats
+  {
+    match: (p) =>
+      p.includes("lib/llm/provider") ||
+      p.includes("lib/subagents/llmClient") ||
+      p.includes("llmProviderUsage.test.ts"),
+    tests: ["tests/llmProviderUsage.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/workerPool") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("lib/subagents/supervisor") ||
+      p.includes("lib/subagents/planner") ||
+      p.includes("lib/threads/threadStore") ||
+      p.includes("app/api/threads/route") ||
+      p.includes("app/api/tasks/route") ||
+      p.includes("taskTokenEconomicsLive.test.ts"),
+    tests: ["tests/taskTokenEconomicsLive.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/tokenEconomics") ||
+      p.includes("app/api/threads/[id]/route") ||
+      p.includes("app/page.tsx") ||
+      p.includes("components/ViewShell.tsx") ||
+      p.includes("components/ChatStream.tsx") ||
+      p.includes("components/ContextSheet.tsx") ||
+      p.includes("contextMeterContract.test.ts"),
+    tests: ["tests/contextMeterContract.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/subagents/builderActivity") ||
+      p.includes("lib/subagents/stepExecutor") ||
+      p.includes("lib/subagents/supervisor") ||
+      p.includes("lib/taskTimelineProjection") ||
+      p.includes("lib/activityTimeline") ||
+      p.includes("components/ActivityTimeline") ||
+      p.includes("components/CanvasDiffSheet") ||
+      p.includes("lib/stintDerivation") ||
+      p.includes("components/StintCard") ||
+      p.includes("taskBankDiffStats.test.ts"),
+    tests: ["tests/taskBankDiffStats.test.ts"],
+  },
   {
     // #140: context budget follows the engine's configured max_context
     match: (p) =>
