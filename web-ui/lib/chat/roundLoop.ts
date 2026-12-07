@@ -110,6 +110,7 @@ import {
   generateHostFileDiff,
 } from "@/lib/hostMode";
 import { getHostSettings } from "@/lib/hostSettings";
+import { detectProtocolLeak, validateFilePayload } from "@/lib/subagents/fileMutationGateway";
 import { notify } from "@/lib/notifications";
 import {
   loadUserProfile,
@@ -279,6 +280,55 @@ const DELIVERABLE_WRITE_TOOLS = new Set([
   "git_commit",
   "host_git_commit",
 ]);
+
+function preflightWorkspaceWriteGate(
+  toolName: string,
+  toolArgs: Record<string, unknown>
+): Record<string, unknown> | null {
+  if (
+    toolName === "workspace_write_file" &&
+    typeof toolArgs?.path === "string" &&
+    typeof toolArgs?.content === "string"
+  ) {
+    const check = validateFilePayload(toolArgs.path, toolArgs.content);
+    if (!check.valid) {
+      return {
+        status: "EXECUTION_ERROR",
+        success: false,
+        isError: true,
+        bytesWritten: 0,
+        writeGateLayer: check.layer,
+        error: check.error || `Write gate rejected workspace_write_file for ${toolArgs.path}`,
+      };
+    }
+  } else if (
+    toolName === "workspace_patch_file" &&
+    typeof toolArgs?.path === "string" &&
+    Array.isArray(toolArgs?.patches)
+  ) {
+    for (const patch of toolArgs.patches) {
+      if (
+        patch &&
+        typeof patch === "object" &&
+        typeof (patch as { replace?: unknown }).replace === "string"
+      ) {
+        const leakCheck = detectProtocolLeak(toolArgs.path, (patch as { replace: string }).replace);
+        if (!leakCheck.valid) {
+          return {
+            status: "EXECUTION_ERROR",
+            success: false,
+            isError: true,
+            bytesWritten: 0,
+            writeGateLayer: leakCheck.layer,
+            error:
+              leakCheck.error || `Write gate rejected workspace_patch_file for ${toolArgs.path}`,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
 
 export interface RunChatTurnDeps {
   // Request & prompt context
@@ -2036,18 +2086,23 @@ export async function runChatTurn(
                     };
                   }
                 } else if (target.client) {
-                  try {
-                    result = await target.client.callTool({
-                      name: toolName,
-                      arguments: toolArgs,
-                    });
-                  } catch (mcpErr: unknown) {
-                    const mcpMsg = mcpErr instanceof Error ? mcpErr.message : undefined;
-                    result = {
-                      success: false,
-                      error: mcpMsg || "Tool execution error",
-                      isError: true,
-                    };
+                  const writeGateError = preflightWorkspaceWriteGate(toolName, toolArgs);
+                  if (writeGateError) {
+                    result = writeGateError;
+                  } else {
+                    try {
+                      result = await target.client.callTool({
+                        name: toolName,
+                        arguments: toolArgs,
+                      });
+                    } catch (mcpErr: unknown) {
+                      const mcpMsg = mcpErr instanceof Error ? mcpErr.message : undefined;
+                      result = {
+                        success: false,
+                        error: mcpMsg || "Tool execution error",
+                        isError: true,
+                      };
+                    }
                   }
                 }
 
@@ -2424,18 +2479,23 @@ export async function runChatTurn(
                 }
               }
             } else if (target.client) {
-              try {
-                result = await target.client.callTool({
-                  name: toolName,
-                  arguments: toolArgs,
-                });
-              } catch (mcpErr: unknown) {
-                const mcpMsg = mcpErr instanceof Error ? mcpErr.message : undefined;
-                result = {
-                  success: false,
-                  error: mcpMsg || "Tool execution error",
-                  isError: true,
-                };
+              const writeGateError = preflightWorkspaceWriteGate(toolName, toolArgs);
+              if (writeGateError) {
+                result = writeGateError;
+              } else {
+                try {
+                  result = await target.client.callTool({
+                    name: toolName,
+                    arguments: toolArgs,
+                  });
+                } catch (mcpErr: unknown) {
+                  const mcpMsg = mcpErr instanceof Error ? mcpErr.message : undefined;
+                  result = {
+                    success: false,
+                    error: mcpMsg || "Tool execution error",
+                    isError: true,
+                  };
+                }
               }
             }
             const durationMs = Math.round(performance.now() - startTime);
