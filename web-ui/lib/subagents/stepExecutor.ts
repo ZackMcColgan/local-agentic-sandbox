@@ -18,6 +18,8 @@ import {
   BUILDER_BANK_INTERVAL_MS,
   BankOrReportWatchdog,
   listUncommittedWorktreeFiles,
+  readCommitFileStats,
+  type BankCommitFileStat,
   type BuilderActivityPhase,
 } from "./builderActivity";
 export { BUILDER_BANK_INTERVAL_MS };
@@ -48,6 +50,7 @@ export interface StepExecutorContext {
     files: string[];
     commitSha: string;
     message: string;
+    fileStats?: BankCommitFileStat[];
   }) => void;
   recordBlocker?: (info: { milestoneId: string; reason: string }) => void;
   recordActivity?: (info: {
@@ -87,6 +90,7 @@ export interface ProductionStepExecutorOptions {
     files: string[];
     commitSha: string;
     message: string;
+    fileStats?: BankCommitFileStat[];
   }) => void;
   onBlocker?: (info: { milestoneId: string; reason: string }) => void;
   onUsage?: (info: WorkerUsageEvent & { milestoneId: string }) => void;
@@ -285,11 +289,29 @@ export function createProductionStepExecutor(
       options?.onActivity?.(payload);
     };
 
-    const emitBank = (files: string[], commitSha: string, message: string) => {
+    const emitBank = (
+      files: string[],
+      commitSha: string,
+      message: string,
+      fileStats?: BankCommitFileStat[]
+    ) => {
       const cleanFiles = files.filter((f) => Boolean(f && f.trim()));
       const ts = new Date().toISOString();
-      localWatchdog.recordBank({ sha: commitSha, files: cleanFiles, message, timestamp: ts });
-      const payload = { milestoneId: milestone.id, files: cleanFiles, commitSha, message };
+      const hasFileStats = Array.isArray(fileStats) && fileStats.length > 0;
+      localWatchdog.recordBank({
+        sha: commitSha,
+        files: cleanFiles,
+        message,
+        timestamp: ts,
+        ...(hasFileStats ? { fileStats } : {}),
+      });
+      const payload = {
+        milestoneId: milestone.id,
+        files: cleanFiles,
+        commitSha,
+        message,
+        ...(hasFileStats ? { fileStats } : {}),
+      };
       execCtx?.recordBank?.(payload);
       options?.onBankCommit?.(payload);
       emitActivity("banking", `Banked commit ${commitSha.slice(0, 7)} (${cleanFiles.join(", ")})`, {
@@ -347,7 +369,8 @@ export function createProductionStepExecutor(
           stdio: ["pipe", "pipe", "ignore"],
         });
         const sha = getResolvedGitSha(activeRepoRoot);
-        emitBank([targetFile], sha, commitMsg);
+        const fileStats = readCommitFileStats(activeRepoRoot, sha, [targetFile]);
+        emitBank([targetFile], sha, commitMsg, fileStats.length > 0 ? fileStats : undefined);
         return sha;
       } catch (err: unknown) {
         console.warn(
