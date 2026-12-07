@@ -4,11 +4,13 @@ import { NextResponse } from "next/server";
 import {
   ThreadStore,
   activeExecutionSet,
+  touchActiveTurn,
   Thread,
   resolveThreadsDir,
 } from "@/lib/threads/threadStore";
 import { generatePlanSpec } from "@/lib/subagents/planner";
 import { OvernightSupervisor, createProductionStepExecutor } from "@/lib/subagents/supervisor";
+import { recordBuilderActivity } from "@/lib/subagents/builderActivity";
 import { WorkerPool } from "@/lib/subagents/workerPool";
 import { TaskManifest, ToolchainType, TaskScope } from "@/lib/subagents/types";
 import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
@@ -210,9 +212,24 @@ export async function POST(req: Request) {
             return;
           }
           manifest.builderThinking = totalThinking;
-          if (manifest.milestones && manifest.milestones[manifest.currentMilestoneIndex]) {
-            manifest.milestones[manifest.currentMilestoneIndex].builderThinking = totalThinking;
+          const activeMilestone = manifest.milestones?.[manifest.currentMilestoneIndex];
+          if (activeMilestone) {
+            activeMilestone.builderThinking = totalThinking;
           }
+          // Keep live turn & builder-activity heartbeat fresh on genuine thinking chunks (slow is not dead).
+          touchActiveTurn(activeThreadId);
+          const cleanedSnippet = totalThinking.trim().replace(/\r?\n/g, " ");
+          const liveSnippet =
+            cleanedSnippet.length > 160 ? cleanedSnippet.slice(-160) : cleanedSnippet;
+          manifest.builderActivity = recordBuilderActivity({
+            taskId,
+            threadId: activeThreadId,
+            milestoneId: activeMilestone?.id,
+            phase: "thinking",
+            activity: liveSnippet ? `Analyzing: ${liveSnippet.trim()}` : "Analyzing milestone",
+            bankedCommitCount: activeMilestone?.bankedCommits?.length ?? 0,
+            lastBankedAt: activeMilestone?.lastBankedAt,
+          });
           const now = Date.now();
           // Update at most once every 3 seconds or when totalThinking has grown substantially (>120 chars)
           if (now - lastThinkingUpdate > 3000 || totalThinking.length - lastRecordedLength > 120) {
