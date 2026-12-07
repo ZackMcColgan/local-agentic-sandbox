@@ -4,13 +4,21 @@ import crypto from "crypto";
 import { checkCommandDialect } from "./dialectGuard";
 import { killPowerShellProcessTree, spawnWrappedPowerShell } from "./powershellRunner";
 
-export type JobStatus = "pending" | "running" | "done" | "failed" | "interrupted";
+export type JobStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "interrupted"
+  | "cancelled";
 
 export interface JobRecord {
   id: string;
   tool: string;
   args: Record<string, unknown>;
   status: JobStatus;
+  /** Owning thread/turn key. Stop of the owning thread cancels all its jobs. */
+  ownerKey?: string;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -104,7 +112,12 @@ export class JobStore {
     if (changed) this.persist();
   }
 
-  create(tool: string, args: Record<string, unknown>, timeoutMs: number): JobRecord {
+  create(
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+    ownerKey?: string
+  ): JobRecord {
     const rec: JobRecord = {
       id: crypto.randomUUID(),
       tool,
@@ -112,10 +125,20 @@ export class JobStore {
       status: "pending",
       createdAt: Date.now(),
       timeoutMs,
+      ...(ownerKey ? { ownerKey } : {}),
     };
     this.records.set(rec.id, rec);
     this.persist();
     return rec;
+  }
+
+  /** Job ids owned by a thread/turn key that are still in flight. */
+  activeForOwner(ownerKey: string): JobRecord[] {
+    return Array.from(this.records.values()).filter(
+      (r) =>
+        r.ownerKey === ownerKey &&
+        (r.status === "pending" || r.status === "running")
+    );
   }
 
   get(id: string): JobRecord | undefined {
