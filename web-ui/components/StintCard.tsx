@@ -99,10 +99,17 @@ export const StintCard = React.memo(function StintCard({
           </span>
           <span className="inline-flex items-center gap-1.5 text-zinc-800 dark:text-zinc-200 font-semibold">
             <span>{metrics.files.count}</span>
-            <span className="text-emerald-700 dark:text-emerald-400">
-              +{metrics.files.addedLines}
-            </span>
-            <span className="text-rose-700 dark:text-rose-400">−{metrics.files.removedLines}</span>
+            {typeof metrics.files.addedLines === "number" &&
+              typeof metrics.files.removedLines === "number" && (
+                <>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    +{metrics.files.addedLines}
+                  </span>
+                  <span className="text-rose-700 dark:text-rose-400">
+                    −{metrics.files.removedLines}
+                  </span>
+                </>
+              )}
           </span>
         </div>
       )}
