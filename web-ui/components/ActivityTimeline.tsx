@@ -611,7 +611,7 @@ function TimelineMilestoneChecklist({
             max={total}
             value={completed}
             aria-label="Milestone completion progress"
-            className="w-full h-1.5 accent-emerald-600 dark:accent-emerald-500"
+            className="block w-full h-1.5 appearance-none border-0 overflow-clip rounded-full bg-zinc-200 dark:bg-zinc-800 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-emerald-600 dark:[&::-webkit-progress-value]:bg-emerald-500 [&::-webkit-progress-value]:rounded-full [&::-moz-progress-bar]:bg-emerald-600 dark:[&::-moz-progress-bar]:bg-emerald-500 [&::-moz-progress-bar]:rounded-full"
           />
         )}
 
