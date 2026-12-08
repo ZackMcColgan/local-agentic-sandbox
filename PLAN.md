@@ -40,3 +40,15 @@ pinned verification tools, 3-strike command guard, CI-parity finish gate. Defaul
 
 `npx tsc --noEmit` from web-ui, then `npx tsx --test tests/directTools.test.ts tests/directLoop.test.ts`.
 PR into develop. No vendor/model names, no personal names.
+
+## Status — FINISH run complete
+
+- `tsc_out.txt` / `npm_out.txt` removed from the worktree root and the index.
+- Flag routing landed in `web-ui/lib/threads/directExecutorRoute.ts` (pure router:
+  `readExecutorMode` + `routeTaskExecutor`; `TASK_EXECUTOR_MODE=direct` selects
+  `runDirectLoop`, tower stays the default, no tower/liveness/host-tool change).
+- Tests: 10/10 green in `web-ui/tests/directTools.test.ts` and `web-ui/tests/directLoop.test.ts`.
+- `npx tsc --noEmit` from web-ui: clean.
+
+Caveat worth noting: no existing task-dispatch entrypoint imports the direct modules, so the
+router is currently an unwired library hook rather than a call site inside the dispatch path.
