@@ -789,3 +789,72 @@ export function gatewayPatchFile(
     bytesWritten,
   };
 }
+
+export interface LandThenRepairResult {
+  /** True when the content landed on disk (L1 passed). */
+  landed: boolean;
+  /** L1 hard-rejection (nothing written) or L2 parse diagnostics (content landed). */
+  layer?: "L1" | "L2";
+  code?: string;
+  bytesWritten: number;
+  /** Exact line:col plus ~10 numbered context lines when L2 reported a parse error. */
+  diagnostics?: string;
+}
+
+function numberedContextAround(filePath: string, content: string, line: number): string {
+  const lines = content.split(/\r?\n/);
+  const from = Math.max(1, line - 5);
+  const to = Math.min(lines.length, line + 5);
+  return lines
+    .slice(from - 1, to)
+    .map((l, i) => `${from + i}: ${l}`)
+    .join("\n");
+}
+
+/**
+ * Hybrid land-then-repair write used by the direct loop:
+ * - L1 (protocol/envelope/fence leaks): hard-rejected at write time, nothing is written.
+ * - L2 and beyond: the content LANDS on disk; parse diagnostics are returned with exact
+ *   line:col plus ~10 lines of numbered context so the caller repairs with small edits.
+ */
+export function gatewayWriteLandThenRepair(
+  workspaceRoot: string,
+  relativePath: string,
+  content: string,
+  options?: GatewayWriteOptions
+): LandThenRepairResult {
+  const safePath = resolveSafeGatewayPath(workspaceRoot, relativePath);
+
+  // L1: hard reject before touching disk.
+  const l1 = detectProtocolLeak(relativePath, content, options);
+  if (!l1.valid) {
+    return {
+      landed: false,
+      layer: "L1",
+      code: l1.code,
+      bytesWritten: 0,
+      diagnostics: l1.error,
+    };
+  }
+
+  // Everything else LANDS, then we report parse diagnostics for repair.
+  const dir = path.dirname(safePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(safePath, content);
+  const bytesWritten = Buffer.byteLength(content, "utf8");
+
+  const l2 = parseByExtension(relativePath, Buffer.from(content, "utf8"), options);
+  if (!l2.valid) {
+    const line = l2.line ?? 1;
+    const diagnostics = `${l2.error}\nContext (${relativePath}):\n${numberedContextAround(
+      relativePath,
+      content,
+      line
+    )}`;
+    return { landed: true, layer: "L2", code: l2.code, bytesWritten, diagnostics };
+  }
+
+  return { landed: true, bytesWritten };
+}
