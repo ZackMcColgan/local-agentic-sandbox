@@ -36,7 +36,11 @@ test("L1 envelope payload is hard-rejected at write time (0 bytes written)", () 
   const target = path.join(root, "nested", "app.ts");
   assert.equal(fs.existsSync(target), false);
 
-  const res = gatewayWriteLandThenRepair(root, "nested/app.ts", "```ts\nexport const ok = 1;\n```\n");
+  const res = gatewayWriteLandThenRepair(
+    root,
+    "nested/app.ts",
+    "```ts\nexport const ok = 1;\n```\n"
+  );
   assert.equal(res.landed, false);
   assert.equal(res.layer, "L1");
   assert.equal(res.bytesWritten, 0);
@@ -65,7 +69,10 @@ test("L2 syntax error lands on disk and reports exact line:col plus ~10 context 
   assert.equal(Number(match[1]), 8, "the reported line is the broken line");
   assert.ok(Number(match[2]) > 0);
   const contextLines = diagnostics.split("\n").filter((l) => /^\s*\d+: /.test(l));
-  assert.ok(contextLines.length >= 9, `expected ~10 numbered context lines, got ${contextLines.length}`);
+  assert.ok(
+    contextLines.length >= 9,
+    `expected ~10 numbered context lines, got ${contextLines.length}`
+  );
   assert.match(diagnostics, /8: const broken = = 7;/);
 });
 
@@ -89,7 +96,10 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
     assert.equal(state.forcedBuildInjected, false, "no forced-build injection before the cap");
     // The loop filters non-PLAN writes out of read-only turns; applyTurnWrites
     // then only ever sees the filtered plan.
-    const writable = { ...writes, writes: (writes.writes || []).filter((w) => /PLAN\.md$/.test(w.path)) };
+    const writable = {
+      ...writes,
+      writes: (writes.writes || []).filter((w) => /PLAN\.md$/.test(w.path)),
+    };
     applyTurnWrites({ cwd: root }, state, writable, (e) => events.push(e));
   }
   const app = path.join(root, "src", "app.ts");
@@ -129,7 +139,11 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
       emit: (e) => events.push(e),
       finish: () => {
         gateCalls += 1;
-        return { ok: true, blocked: false, results: [{ step: "typecheck", ok: true, output: "clean" }] };
+        return {
+          ok: true,
+          blocked: false,
+          results: [{ step: "typecheck", ok: true, output: "clean" }],
+        };
       },
     }
   );
@@ -159,7 +173,10 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
     events.some((e) => e.type === "heartbeat" && e.stallState === "active"),
     "stream heartbeat is emitted per turn"
   );
-  assert.ok(!events.some((e) => e.type === "write_reject"), "nothing lands, so nothing is rejected");
+  assert.ok(
+    !events.some((e) => e.type === "write_reject"),
+    "nothing lands, so nothing is rejected"
+  );
 });
 
 // ------------------------------------------------------------ finish gate ---
@@ -187,17 +204,24 @@ test("finish gate rejects unformatted files, stray artifacts and failing tests",
   assert.ok(calls.some((c) => /prettier/.test(c)));
 
   // A clean format but failing tests still fails the gate.
-  const gate2 = runFinishGate({ cwd, changedFiles: ["tests/x.test.ts"] }, {
-    run: (_c, command) => (/tsx --test/.test(command) ? { status: 1, output: "# fail 1" } : { status: 0, output: "" }),
-    format: () => {},
-  });
+  const gate2 = runFinishGate(
+    { cwd, changedFiles: ["tests/x.test.ts"] },
+    {
+      run: (_c, command) =>
+        /tsx --test/.test(command) ? { status: 1, output: "# fail 1" } : { status: 0, output: "" },
+      format: () => {},
+    }
+  );
   assert.equal(gate2.ok, false);
 
   // Everything green: the gate passes.
-  const ok = runFinishGate({ cwd, changedFiles: [] }, {
-    run: () => ({ status: 0, output: "" }),
-    format: () => {},
-  });
+  const ok = runFinishGate(
+    { cwd, changedFiles: [] },
+    {
+      run: () => ({ status: 0, output: "" }),
+      format: () => {},
+    }
+  );
   assert.equal(ok.ok, true);
   assert.equal(ok.failedStep, undefined);
 });

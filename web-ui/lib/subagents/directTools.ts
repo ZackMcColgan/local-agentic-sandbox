@@ -134,11 +134,12 @@ export function directReadFile(
 }
 
 export function directSearch(ctx: DirectToolContext, query: string): DirectToolResult {
-  const res = spawnSync(
-    "git",
-    ["grep", "-n", "--fixed-strings", query],
-    { cwd: ctx.cwd, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, shell: process.platform === "win32" }
-  );
+  const res = spawnSync("git", ["grep", "-n", "--fixed-strings", query], {
+    cwd: ctx.cwd,
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    shell: process.platform === "win32",
+  });
   if (res.status !== 0 && res.status !== 1) {
     return { ok: false, output: (res.stderr || "").trim(), exitCode: res.status ?? 1 };
   }
@@ -154,9 +155,14 @@ export function directRunCommand(
   if (isVerificationCommand(command)) {
     const hasProjectMarker =
       fs.existsSync(path.join(ctx.cwd, "package.json")) &&
-      (fs.existsSync(path.join(ctx.cwd, "tsconfig.json")) || fs.existsSync(path.join(ctx.cwd, "web-ui")));
+      (fs.existsSync(path.join(ctx.cwd, "tsconfig.json")) ||
+        fs.existsSync(path.join(ctx.cwd, "web-ui")));
     if (!hasProjectMarker) {
-      return { ok: false, output: `Command refused in ${ctx.cwd} (no project files here).`, exitCode: 127 };
+      return {
+        ok: false,
+        output: `Command refused in ${ctx.cwd} (no project files here).`,
+        exitCode: 127,
+      };
     }
   }
   const res = spawnSync(command, {

@@ -88,16 +88,28 @@ export function applyTurnWrites(
     const res = gatewayWriteLandThenRepair(ctx.cwd, write.path, write.content);
     results.push(res);
     if (res.layer === "L1") {
-      emit?.({ turn: state.turn, type: "write_reject", message: `L1 rejected ${write.path}: ${res.code}` });
+      emit?.({
+        turn: state.turn,
+        type: "write_reject",
+        message: `L1 rejected ${write.path}: ${res.code}`,
+      });
     } else {
       state.mutations += 1;
       if (!state.changedFiles.includes(write.path)) {
         state.changedFiles.push(write.path);
       }
-      emit?.({ turn: state.turn, type: "mutation", message: `Wrote ${write.path} (${res.bytesWritten} bytes)` });
+      emit?.({
+        turn: state.turn,
+        type: "mutation",
+        message: `Wrote ${write.path} (${res.bytesWritten} bytes)`,
+      });
       if (state.mutations % MUTATIONS_PER_WIP_COMMIT === 0) {
         gitWipCommit(ctx.cwd, state.mutations);
-        emit?.({ turn: state.turn, type: "commit", message: `Auto-WIP commit after ${state.mutations} mutations` });
+        emit?.({
+          turn: state.turn,
+          type: "commit",
+          message: `Auto-WIP commit after ${state.mutations} mutations`,
+        });
       }
     }
   }
@@ -112,18 +124,13 @@ function gitWipCommit(cwd: string, mutations: number): void {
 }
 
 /** Injects PLAN.md requirement in turns 1-3 and the forced-build injection at turn 11. */
-export function turnInjectionForTurn(
-  turn: number,
-  state: DirectLoopState
-): string | null {
+export function turnInjectionForTurn(turn: number, state: DirectLoopState): string | null {
   if (turn >= READ_ONLY_TURN_CAP + 1 && !state.forcedBuildInjected) {
     state.forcedBuildInjected = true;
     return FORCED_BUILD_INJECTION;
   }
   if (turn >= 1 && turn <= 3 && !state.planWritten) {
-    return (
-      "Turn 1-3 requirement: write PLAN.md at the worktree root listing files to create/modify and their order."
-    );
+    return "Turn 1-3 requirement: write PLAN.md at the worktree root listing files to create/modify and their order.";
   }
   return null;
 }
@@ -148,7 +155,12 @@ export function runDirectLoop(
     state.turn += 1;
 
     // Stall heartbeat into the unified stream.
-    emit({ turn: state.turn, type: "heartbeat", message: `turn ${state.turn}`, stallState: "active" });
+    emit({
+      turn: state.turn,
+      type: "heartbeat",
+      message: `turn ${state.turn}`,
+      stallState: "active",
+    });
 
     const injection = turnInjectionForTurn(state.turn, state);
     if (injection) {
@@ -179,7 +191,11 @@ export function runDirectLoop(
       const gateResult = finish
         ? finish({ cwd: ctx.cwd, changedFiles: state.changedFiles })
         : runFinishGate({ cwd: ctx.cwd, changedFiles: state.changedFiles });
-      emit({ turn: state.turn, type: "finish", message: gateResult.ok ? "finish gate passed" : "finish gate failed" });
+      emit({
+        turn: state.turn,
+        type: "finish",
+        message: gateResult.ok ? "finish gate passed" : "finish gate failed",
+      });
       state.finished = true;
       if (!gateResult.ok) {
         const blocked = state.gate.record(gateResult);
@@ -191,10 +207,16 @@ export function runDirectLoop(
   return { state };
 }
 
-function buildTurnContext(state: DirectLoopState, ctx: { cwd: string }, injection: string | null): string {
+function buildTurnContext(
+  state: DirectLoopState,
+  ctx: { cwd: string },
+  injection: string | null
+): string {
   const parts = [`taskId turn=${state.turn}`, `cwd=${ctx.cwd}`];
   if (state.turn <= READ_ONLY_TURN_CAP && !state.forcedBuildInjected) {
-    parts.push(`READ-ONLY EXPLORATION (${state.turn}/${READ_ONLY_TURN_CAP}): no writes except PLAN.md.`);
+    parts.push(
+      `READ-ONLY EXPLORATION (${state.turn}/${READ_ONLY_TURN_CAP}): no writes except PLAN.md.`
+    );
   } else {
     parts.push("BUILDING: write code and verify with pinned tools.");
   }

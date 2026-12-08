@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ThreeStrikeGuard, directRunCommand, directRunFormat, directRunTests, directRunTypecheck, directReadFile, normalizeCommand, firstStderrLine, wrongDirectoryHint, isVerificationCommand, CANONICAL_COMMANDS } from "../lib/subagents/directTools";
+import {
+  ThreeStrikeGuard,
+  directRunCommand,
+  directRunFormat,
+  directRunTests,
+  directRunTypecheck,
+  directReadFile,
+  normalizeCommand,
+  firstStderrLine,
+  wrongDirectoryHint,
+  isVerificationCommand,
+  CANONICAL_COMMANDS,
+} from "../lib/subagents/directTools";
 
 const project = fs.mkdtempSync(path.join(os.tmpdir(), "dt-proj-"));
 const bare = fs.mkdtempSync(path.join(os.tmpdir(), "dt-bare-"));
@@ -20,7 +32,10 @@ test("pinned typecheck/tests/format execute in the project directory", () => {
   // The pinned tools spawn real processes with cwd === ctx.cwd; the marker file
   // proves the directory, and the pinned results prove the canonical command.
   const typecheck = directRunTypecheck({ cwd: project });
-  assert.equal(typecheck.exitCode, typeof typecheck.exitCode === "number" ? typecheck.exitCode : undefined);
+  assert.equal(
+    typecheck.exitCode,
+    typeof typecheck.exitCode === "number" ? typecheck.exitCode : undefined
+  );
   const tests = directRunTests({ cwd: project }, "tests/noop.test.ts");
   assert.equal(typeof tests.exitCode, "number");
   const format = directRunFormat({ cwd: project }, ["sample.ts"]);
@@ -46,17 +61,17 @@ test("wrong-directory hint fires for generic tsc/vitest invocations", () => {
   assert.doesNotMatch(res.output, /command not found/);
 
   // Same command in a directory with project files is not refused.
-  const inProject = directRunCommand({ cwd: project }, "node -e \"process.exit(0)\"");
+  const inProject = directRunCommand({ cwd: project }, 'node -e "process.exit(0)"');
   assert.equal(inProject.ok, true);
 });
 
 test("3-strike guard trips on the third identical failing signature", () => {
   const guard = new ThreeStrikeGuard();
-  const res1 = directRunCommand({ cwd: project }, "node -e \"process.exit(3)\"", guard);
-  const res2 = directRunCommand({ cwd: project }, "node  -e   \"process.exit(3)\"", guard);
+  const res1 = directRunCommand({ cwd: project }, 'node -e "process.exit(3)"', guard);
+  const res2 = directRunCommand({ cwd: project }, 'node  -e   "process.exit(3)"', guard);
   assert.equal(res1.hint, undefined);
   assert.equal(res2.hint, undefined);
-  const res3 = directRunCommand({ cwd: project }, "node -e \"process.exit(3)\"", guard);
+  const res3 = directRunCommand({ cwd: project }, 'node -e "process.exit(3)"', guard);
   assert.equal(res3.ok, false);
   assert.match(res3.output || "", /STRIKE GUARD/);
   assert.match(res3.hint || "", /run_typecheck\/run_tests\/run_format/);

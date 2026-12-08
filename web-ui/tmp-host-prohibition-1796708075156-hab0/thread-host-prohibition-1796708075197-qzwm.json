@@ -1,0 +1,34 @@
+{
+  "id": "thread-host-prohibition-1796708075197-qzwm",
+  "title": "Control Chat Thread",
+  "status": "active",
+  "createdAt": "2026-12-08T05:34:35.198Z",
+  "updatedAt": "2026-12-08T05:34:35.714Z",
+  "model": "qwen3.8-flash-next-gyro-gyro-s",
+  "reasoningEffort": "medium",
+  "hostAccess": true,
+  "isTest": true,
+  "messages": [
+    {
+      "id": "u-1",
+      "role": "user",
+      "content": "Inspect the repo patterns and report what you find.",
+      "timestamp": "2026-12-08T05:34:35.636Z"
+    },
+    {
+      "id": "a-1",
+      "role": "assistant",
+      "content": "",
+      "status": "streaming",
+      "modelUsed": "qwen3.8-flash-next-gyro-gyro-s",
+      "selectedModel": "swift-15-27b-mtp",
+      "timestamp": "2026-12-08T05:34:35.679Z"
+    }
+  ],
+  "tokenEconomics": {
+    "rounds": 0,
+    "promptTokens": 0,
+    "outputTokens": 0,
+    "compactions": 0
+  }
+}

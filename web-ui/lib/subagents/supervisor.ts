@@ -134,7 +134,9 @@ export function getRealGitSha(repoRoot?: string): string {
  */
 export function dispatchTaskExecutor(task: TaskManifest): ExecutorRoute {
   const cwd =
-    (task as TaskManifest & { worktreePath?: string }).worktreePath || process.env.WORKSPACE_DIR || process.cwd();
+    (task as TaskManifest & { worktreePath?: string }).worktreePath ||
+    process.env.WORKSPACE_DIR ||
+    process.cwd();
   return routeTaskExecutor({ cwd, taskId: task.taskId });
 }
 

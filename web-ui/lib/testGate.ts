@@ -119,6 +119,17 @@ interface MappingRule {
 }
 
 const MAPPING_RULES: MappingRule[] = [
+  // Phase 1 direct executor route: flag router, direct loop and its tool suite
+  {
+    match: (p) =>
+      p.includes("lib/threads/directExecutorRoute") ||
+      p.includes("lib/subagents/directLoop") ||
+      p.includes("lib/subagents/directTools") ||
+      p.includes("lib/subagents/directFinishGate") ||
+      p.includes("directTools.test.ts") ||
+      p.includes("directLoop.test.ts"),
+    tests: ["tests/directTools.test.ts", "tests/directLoop.test.ts"],
+  },
   // Loop fix: write-time gate, structured diagnostic verdicts, repair routing, circuit breaker
   {
     match: (p) =>

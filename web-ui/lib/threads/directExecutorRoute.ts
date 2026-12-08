@@ -46,7 +46,10 @@ export function readExecutorMode(env: NodeJS.ProcessEnv = process.env): Executor
  * Routes a task dispatch to the direct loop when the flag asks for it.
  * Never throws: an unusable flag simply keeps the tower default.
  */
-export function routeTaskExecutor(req: ExecutorRouteRequest, env?: NodeJS.ProcessEnv): ExecutorRoute {
+export function routeTaskExecutor(
+  req: ExecutorRouteRequest,
+  env?: NodeJS.ProcessEnv
+): ExecutorRoute {
   const mode = req.mode || readExecutorMode(env);
   if (mode !== "direct") {
     return { mode: "tower", isDirect: false };
@@ -57,7 +60,8 @@ export function routeTaskExecutor(req: ExecutorRouteRequest, env?: NodeJS.Proces
     runDirect: () => {
       // Imported lazily so the tower path stays untouched when the flag is off.
       // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
-      const { runDirectLoop } = require("../subagents/directLoop") as typeof import("../subagents/directLoop");
+      const { runDirectLoop } =
+        require("../subagents/directLoop") as typeof import("../subagents/directLoop");
       return runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {});
     },
   };

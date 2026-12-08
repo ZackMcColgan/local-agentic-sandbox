@@ -47,10 +47,11 @@ export function isStrayArtifactPath(relPath: string): boolean {
 }
 
 export function failureSignature(result: FinishGateStepResult): string {
-  const firstLine = result.output
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find((l) => l.length > 0) || "";
+  const firstLine =
+    result.output
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) || "";
   return `${result.step}::${firstLine}`;
 }
 

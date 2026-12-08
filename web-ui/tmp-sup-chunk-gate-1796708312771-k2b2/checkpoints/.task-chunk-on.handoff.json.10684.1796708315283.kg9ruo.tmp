@@ -1,0 +1,9 @@
+{
+  "jobId": "task-chunk-on",
+  "completedMilestones": [
+    "M1"
+  ],
+  "nextMilestone": "M2",
+  "summary": "Milestone 1",
+  "updatedAt": "2026-12-08T05:38:35.282Z"
+}
