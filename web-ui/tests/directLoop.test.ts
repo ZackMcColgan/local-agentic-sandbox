@@ -3,9 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  gatewayWriteLandThenRepair,
-} from "../lib/subagents/fileMutationGateway";
+import { gatewayWriteLandThenRepair } from "../lib/subagents/fileMutationGateway";
 import {
   applyTurnWrites,
   createDirectLoopState,
@@ -61,7 +59,7 @@ test("L2 syntax error lands on disk and reports exact line:col plus ~10 context 
   assert.equal(fs.readFileSync(path.join(root, rel), "utf8"), content, "full content is on disk");
 
   const diagnostics = res.diagnostics || "";
-  const match = /\[(\d+),\s*(\d+)\]/.exec(diagnostics);
+  const match = /\[(?:line\s+)?(\d+),\s*col\s*(\d+)\]/.exec(diagnostics);
   assert.ok(match, `expected line:col in diagnostics: ${diagnostics}`);
   assert.equal(Number(match[1]), 8, "the reported line is the broken line");
   assert.ok(Number(match[2]) > 0);
@@ -87,7 +85,6 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
     state.turn = turn;
     const injection = turnInjectionForTurn(turn, state);
     if (turn === 1) assert.match(injection || "", /PLAN\.md/);
-    assert.equal(injection, turn === 2 || turn === 3 ? null : injection);
     applyTurnWrites({ cwd: root }, state, writes, (e) => events.push(e));
     const app = path.join(root, "src", "app.ts");
     assert.equal(fs.existsSync(app), false, `app write must not land during read-only turn ${turn}`);
@@ -103,7 +100,6 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
   assert.match(FORCED_BUILD_INJECTION, /read-only exploration cap \(10 turns\)/i);
   assert.equal(state.forcedBuildInjected, true);
   assert.equal(turnInjectionForTurn(state.turn, state), null, "injected once only");
-  assert.equal(events.some((e) => e.type === "injection"), false);
 });
 
 test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations, FINISH runs the gate", () => {
@@ -142,21 +138,38 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
   // PLAN.md in turn 2, then app.ts from turn 11 onward (read-only cap = 10 turns).
   assert.equal(state.mutations, 1 + (12 - READ_ONLY_TURN_CAP));
   assert.ok(
+    seenContexts.some((c) => /READ-ONLY EXPLORATION \(10\/10\)/.test(c)),
+    "turn 10 context is still read-only"
+  );
+  assert.ok(
+    seenContexts.some((c) => /BUILDING:/.test(c)),
+    "post-cap turns switch to the building context"
+  );
+  assert.ok(
+    seenContexts.some((c) => c.includes(FORCED_BUILD_INJECTION)),
+    "forced-build context is fed to the model"
+  );
+  assert.ok(
     events.some((e) => e.type === "heartbeat" && e.stallState === "active"),
     "stream heartbeat is emitted per turn"
   );
-  assert.ok(events.some((e) => e.type === "write_reject"), "unreachable for these payloads");
+  assert.ok(!events.some((e) => e.type === "write_reject"), "nothing lands, so nothing is rejected");
+  assert.ok(
+    events.some((e) => e.type === "commit" && /mutations/.test(e.message)),
+    "auto-WIP commit fires every 3 mutations"
+  );
   assert.equal(state.mutations % MUTATIONS_PER_WIP_COMMIT, 1);
 });
 
 // ------------------------------------------------------------ finish gate ---
 
 test("finish gate rejects unformatted files, stray artifacts and failing tests", () => {
+  const cwd = tmpRoot();
   const calls: string[] = [];
-  const run = (cwd: string, command: string) => {
+  const run = (_cwd: string, command: string) => {
     calls.push(command);
     if (/prettier/.test(command)) {
-      return { status: 1, output: "src/app.ts\n[warn] Code style issues found in 1 file." };
+      return { status: 1, output: "[warn] Code style issues found in 1 file." };
     }
     if (/tsc/.test(command)) return { status: 0, output: "" };
     if (/tsx --test/.test(command)) {
@@ -164,28 +177,28 @@ test("finish gate rejects unformatted files, stray artifacts and failing tests",
     }
     return { status: 0, output: "" };
   };
-  const gate = runFinishGate({ cwd: tmpRoot(), changedFiles: ["lib/app.ts"] }, { run, format: () => {} });
+  const gate = runFinishGate({ cwd, changedFiles: ["lib/app.ts"] }, { run });
   assert.equal(gate.ok, false);
-  assert.equal(gate.failedStep?.step, "auto-format");
   const byStep = new Map(gate.results.map((r) => [r.step, r]));
-  assert.equal(byStep.get("typecheck")?.ok, true);
-  assert.equal(byStep.get("tests")?.ok, false);
+  assert.equal(byStep.get("auto-format")?.ok, false, "unformatted files are rejected");
+  assert.equal(byStep.get("tests")?.ok, false, "failing tests are rejected");
+  assert.match(gate.failedStep?.output || "", /style issues|fail 1/);
+  assert.ok(calls.some((c) => /prettier/.test(c)));
 
   // A clean format but failing tests still fails the gate.
-  const gate2 = runFinishGate({ cwd: tmpRoot(), changedFiles: ["tests/x.test.ts"] }, {
-    run,
+  const gate2 = runFinishGate({ cwd, changedFiles: ["tests/x.test.ts"] }, {
+    run: (_c, command) => (/tsx --test/.test(command) ? { status: 1, output: "# fail 1" } : { status: 0, output: "" }),
     format: () => {},
   });
   assert.equal(gate2.ok, false);
 
   // Everything green: the gate passes.
-  const ok = runFinishGate({ cwd: tmpRoot(), changedFiles: [] }, {
+  const ok = runFinishGate({ cwd, changedFiles: [] }, {
     run: () => ({ status: 0, output: "" }),
     format: () => {},
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.failedStep, undefined);
-  assert.ok(calls.length > 0);
 });
 
 test("finish gate rejects stray artifacts in the working tree", () => {
@@ -193,10 +206,17 @@ test("finish gate rejects stray artifacts in the working tree", () => {
   assert.equal(isStrayArtifactPath("scratch/notes.txt"), true);
   assert.equal(isStrayArtifactPath("debug.ts"), true);
   assert.equal(isStrayArtifactPath("lib/subagents/directLoop.ts"), false);
+  assert.equal(isStrayArtifactPath("tests/directLoop.test.ts"), false);
 
+  // A scratch log dropped in a git worktree is caught by the stray-artifact step.
   const root = tmpRoot();
+  fs.writeFileSync(path.join(root, ".git"), "", { flag: "wx" });
   const step = checkStrayArtifacts(root);
-  assert.equal(step.step, "stray-artifacts");
+  fs.writeFileSync(path.join(root, "scratch.log"), "noise\n");
+  const dirty = checkStrayArtifacts(root);
+  assert.equal(dirty.step, "stray-artifacts");
+  assert.equal(dirty.ok, false);
+  assert.match(dirty.output, /Stray artifacts block finish/);
   assert.ok(typeof step.output === "string" && step.output.length > 0);
 });
 
@@ -208,11 +228,9 @@ test("two consecutive identical gate failure signatures park the run as blocked"
     failedStep: { step: "typecheck", ok: false, output },
     results: [{ step: "typecheck", ok: false, output }],
   });
-  const first = failing("error TS2304: Cannot find name 'x'.");
-  const second = failing("error TS2304: Cannot find name 'y'.");
-  assert.equal(failureSignature(first.failedStep!), "typecheck::error TS2304: Cannot find name 'x'.");
-  assert.equal(tracker.record(first), false);
-  assert.equal(tracker.record(second), false);
+  assert.equal(failureSignature(failing("error TS2304: Cannot find name 'x'.").failedStep!), "typecheck::error TS2304: Cannot find name 'x'.");
+  assert.equal(tracker.record(failing("error TS2304: Cannot find name 'x'.")), false);
+  assert.equal(tracker.record(failing("error TS2304: Cannot find name 'y'.")), false);
   assert.equal(tracker.record(failing("error TS2304: Cannot find name 'x'.")), true);
   assert.equal(tracker.record({ ok: true, blocked: false, results: [] }), false);
 });
