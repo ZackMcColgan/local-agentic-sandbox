@@ -13,6 +13,11 @@ export interface DirectToolContext {
   cwd: string;
 }
 
+export interface GatewayLikeContext extends DirectToolContext {
+  /** Alias accepted by gateway write helpers (same worktree root). */
+  workspaceRoot: string;
+}
+
 export interface DirectToolResult {
   ok: boolean;
   output: string;
