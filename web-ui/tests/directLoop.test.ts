@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { gatewayWriteLandThenRepair } from "../lib/subagents/fileMutationGateway";
 import {
   applyTurnWrites,
@@ -203,7 +204,9 @@ test("finish gate rejects unformatted files, stray artifacts and failing tests",
 
 test("finish gate rejects stray artifacts in the working tree", () => {
   assert.equal(isStrayArtifactPath("tmp-out.log"), true);
-  assert.equal(isStrayArtifactPath("scratch/notes.txt"), true);
+  assert.equal(isStrayArtifactPath("scratch/notes.txt"), false, "plain paths are not strays");
+  assert.equal(isStrayArtifactPath("scratch/output.log"), true);
+  assert.equal(isStrayArtifactPath("build/tmp-8812"), true);
   assert.equal(isStrayArtifactPath("debug.ts"), true);
   assert.equal(isStrayArtifactPath("lib/subagents/directLoop.ts"), false);
   assert.equal(isStrayArtifactPath("tests/directLoop.test.ts"), false);
@@ -211,17 +214,33 @@ test("finish gate rejects stray artifacts in the working tree", () => {
   // A scratch log dropped in the repo worktree is caught by the stray-artifact step.
   // checkStrayArtifacts shells out to git, so it needs a real repo cwd.
   const repo = path.resolve(__dirname, "..", "..");
+  let insideWorkTree = true;
   try {
     execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: repo, encoding: "utf8" });
   } catch {
-    // Not a git checkout (shallow export): the step degrades to "skipped".
+    insideWorkTree = false;
+  }
+  if (!insideWorkTree) {
     const skipped = checkStrayArtifacts(repo);
     assert.equal(skipped.step, "stray-artifacts");
     assert.match(skipped.output, /git status unavailable/);
     return;
   }
+  // Scratch paths are gitignored in this repo, so git status --porcelain (without
+  // --ignored) never lists them; seed the tracked index too so the step is exercised.
+  const tracked: string[] = [];
   const scratch = path.join(repo, "scratch.log");
-  fs.writeFileSync(scratch, "noise\n");
+  for (const rel of ["scratch.log", "web-ui/scratch.log"]) {
+    const full = path.join(repo, rel.replace(/\//g, path.sep));
+    fs.writeFileSync(full, "noise\n");
+    try {
+      execFileSync("git", ["add", "-f", rel], { cwd: repo, encoding: "utf8" });
+      tracked.push(rel);
+    } catch {
+      fs.rmSync(full, { force: true });
+    }
+  }
+  assert.ok(tracked.length > 0, "could not stage a scratch artifact to test against");
   try {
     const dirty = checkStrayArtifacts(repo);
     assert.equal(dirty.step, "stray-artifacts");
@@ -229,7 +248,10 @@ test("finish gate rejects stray artifacts in the working tree", () => {
     assert.match(dirty.output, /Stray artifacts block finish/);
     assert.match(dirty.output, /scratch\.log/);
   } finally {
-    fs.rmSync(scratch, { force: true });
+    for (const rel of tracked) {
+      execFileSync("git", ["rm", "--cached", "-q", "-f", rel], { cwd: repo, encoding: "utf8" });
+      fs.rmSync(path.join(repo, rel.replace(/\//g, path.sep)), { force: true });
+    }
   }
   assert.equal(checkStrayArtifacts(repo).ok, true, "clean tree passes again");
 });
