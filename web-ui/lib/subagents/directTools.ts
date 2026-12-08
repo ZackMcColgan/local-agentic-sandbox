@@ -97,7 +97,7 @@ function runInCwd(ctx: DirectToolContext, command: string, args: string[]): Dire
     encoding: "utf8",
     timeout: 120_000,
     maxBuffer: 8 * 1024 * 1024,
-    shell: process.platform === "win32",
+    shell: true,
   });
   const output = `${res.stdout || ""}${res.stderr || ""}`.trimEnd();
   return { ok: res.status === 0, output, exitCode: res.status ?? 1 };
@@ -138,7 +138,7 @@ export function directSearch(ctx: DirectToolContext, query: string): DirectToolR
     cwd: ctx.cwd,
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
-    shell: process.platform === "win32",
+    shell: true,
   });
   if (res.status !== 0 && res.status !== 1) {
     return { ok: false, output: (res.stderr || "").trim(), exitCode: res.status ?? 1 };
@@ -170,7 +170,7 @@ export function directRunCommand(
     encoding: "utf8",
     timeout: 120_000,
     maxBuffer: 8 * 1024 * 1024,
-    shell: process.platform === "win32",
+    shell: true,
   });
   const output = `${res.stdout || ""}${res.stderr || ""}`.trimEnd();
   const exitCode = res.status ?? 1;
