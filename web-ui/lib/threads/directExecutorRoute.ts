@@ -1,4 +1,4 @@
-import type { DirectLoopHooks } from "../subagents/directLoop";
+import type { DirectLoopHooks, DirectLoopRunResult } from "../subagents/directLoop";
 
 /**
  * Flag router for task dispatch (Phase 1 of the anchored task loop).
@@ -33,7 +33,7 @@ export interface ExecutorRoute {
   /** True when this route is handled by the direct loop. */
   isDirect: boolean;
   /** Runs the direct loop. Only present when mode === "direct". */
-  runDirect?: () => void;
+  runDirect?: () => DirectLoopRunResult;
 }
 
 /** Reads the flag from the environment, normalizing to a known executor mode. */
@@ -58,7 +58,7 @@ export function routeTaskExecutor(req: ExecutorRouteRequest, env?: NodeJS.Proces
       // Imported lazily so the tower path stays untouched when the flag is off.
       // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
       const { runDirectLoop } = require("../subagents/directLoop") as typeof import("../subagents/directLoop");
-      runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {});
+      return runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {});
     },
   };
 }
