@@ -7,6 +7,7 @@ import {
   OvernightSupervisor,
   createOvernightGraph,
   createProductionStepExecutor,
+  dispatchTaskExecutor,
 } from "../lib/subagents/supervisor.js";
 import { TaskManifest, Milestone } from "../lib/subagents/types.js";
 import { WorkerPool } from "../lib/subagents/workerPool.js";
@@ -581,6 +582,61 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       if (prevThreadsDir === undefined) delete process.env.THREADS_DIR;
       else process.env.THREADS_DIR = prevThreadsDir;
       fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("dispatchTaskExecutor: TASK_EXECUTOR_MODE unset keeps dispatch on the tower path", () => {
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    delete process.env.TASK_EXECUTOR_MODE;
+    try {
+      const task: TaskManifest = {
+        taskId: "task-dispatch-tower-default",
+        goal: "Dispatch routing stays on tower when the flag is unset",
+        toolchain: "node:22",
+        branchName: "task/dispatch-tower-default",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const route = dispatchTaskExecutor(task);
+      assert.equal(route.mode, "tower");
+      assert.equal(route.isDirect, false, "unset flag must keep dispatch on the tower path");
+      assert.equal(route.runDirect, undefined);
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+    }
+  });
+
+  it("dispatchTaskExecutor: TASK_EXECUTOR_MODE=direct selects the direct route", () => {
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+    try {
+      const task: TaskManifest = {
+        taskId: "task-dispatch-direct",
+        goal: "Dispatch routing selects direct when the flag is set",
+        toolchain: "node:22",
+        branchName: "task/dispatch-direct",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const route = dispatchTaskExecutor(task);
+      assert.equal(route.mode, "direct");
+      assert.equal(route.isDirect, true);
+      assert.equal(typeof route.runDirect, "function", "direct route must expose runDirect");
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
     }
   });
 });
