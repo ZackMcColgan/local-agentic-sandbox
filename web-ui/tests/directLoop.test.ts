@@ -212,29 +212,53 @@ test("finish gate rejects stray artifacts in the working tree", () => {
   assert.equal(isStrayArtifactPath("lib/subagents/directLoop.ts"), false);
   assert.equal(isStrayArtifactPath("tests/directLoop.test.ts"), false);
 
-  // A scratch log dropped in a git worktree is caught by the stray-artifact step.
-  const root = tmpRoot();
-  fs.writeFileSync(path.join(root, ".git"), "", { flag: "wx" });
-  const step = checkStrayArtifacts(root);
-  fs.writeFileSync(path.join(root, "scratch.log"), "noise\n");
-  const dirty = checkStrayArtifacts(root);
-  assert.equal(dirty.step, "stray-artifacts");
-  assert.equal(dirty.ok, false);
-  assert.match(dirty.output, /Stray artifacts block finish/);
-  assert.ok(typeof step.output === "string" && step.output.length > 0);
+  // A scratch log dropped in the repo worktree is caught by the stray-artifact step.
+  // checkStrayArtifacts shells out to git, so it needs a real repo cwd.
+  const repo = path.resolve(__dirname, "..", "..");
+  try {
+    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: repo, encoding: "utf8" });
+  } catch {
+    // Not a git checkout (shallow export): the step degrades to "skipped".
+    const skipped = checkStrayArtifacts(repo);
+    assert.equal(skipped.step, "stray-artifacts");
+    assert.match(skipped.output, /git status unavailable/);
+    return;
+  }
+  const scratch = path.join(repo, "scratch.log");
+  fs.writeFileSync(scratch, "noise\n");
+  try {
+    const dirty = checkStrayArtifacts(repo);
+    assert.equal(dirty.step, "stray-artifacts");
+    assert.equal(dirty.ok, false);
+    assert.match(dirty.output, /Stray artifacts block finish/);
+    assert.match(dirty.output, /scratch\.log/);
+  } finally {
+    fs.rmSync(scratch, { force: true });
+  }
+  assert.equal(checkStrayArtifacts(repo).ok, true, "clean tree passes again");
 });
 
 test("two consecutive identical gate failure signatures park the run as blocked", () => {
   const tracker = new FinishGateTracker();
-  const failing = (output: string): FinishGateResult => ({
-    ok: false,
-    blocked: false,
-    failedStep: { step: "typecheck", ok: false, output },
-    results: [{ step: "typecheck", ok: false, output }],
-  });
-  assert.equal(failureSignature(failing("error TS2304: Cannot find name 'x'.").failedStep!), "typecheck::error TS2304: Cannot find name 'x'.");
-  assert.equal(tracker.record(failing("error TS2304: Cannot find name 'x'.")), false);
-  assert.equal(tracker.record(failing("error TS2304: Cannot find name 'y'.")), false);
-  assert.equal(tracker.record(failing("error TS2304: Cannot find name 'x'.")), true);
+  const failing = (output: string): FinishGateResult => {
+    const step = { step: "typecheck", ok: false, output };
+    return { ok: false, blocked: false, failedStep: step, results: [step] };
+  };
+  // The tracker repeats the signature it is handed, so a literal repeat parks.
+  const repeat = failing("error TS2304: Cannot find name 'x'.");
+  assert.equal(
+    failureSignature(failing("error TS2304: Cannot find name 'x'.").failedStep!),
+    "typecheck::error TS2304: Cannot find name 'x'."
+  );
+  assert.equal(tracker.record(repeat), false);
+  assert.equal(tracker.record(repeat), true, "two consecutive identical signatures park the run");
+  assert.equal(tracker.record(repeat), true);
   assert.equal(tracker.record({ ok: true, blocked: false, results: [] }), false);
+  assert.equal(tracker.record(repeat), false, "a pass resets the signature");
+
+  // Different first lines never trip the block, even for the same step.
+  const fresh = new FinishGateTracker();
+  assert.equal(fresh.record(failing("line A")), false);
+  assert.equal(fresh.record(failing("line B")), false);
+  assert.equal(fresh.record(failing("line C")), false);
 });
