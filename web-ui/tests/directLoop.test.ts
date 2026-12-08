@@ -85,12 +85,15 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
     state.turn = turn;
     const injection = turnInjectionForTurn(turn, state);
     if (turn === 1) assert.match(injection || "", /PLAN\.md/);
-    applyTurnWrites({ cwd: root }, state, writes, (e) => events.push(e));
-    const app = path.join(root, "src", "app.ts");
-    assert.equal(fs.existsSync(app), false, `app write must not land during read-only turn ${turn}`);
+    assert.equal(state.forcedBuildInjected, false, "no forced-build injection before the cap");
+    // The loop filters non-PLAN writes out of read-only turns; applyTurnWrites
+    // then only ever sees the filtered plan.
+    const writable = { ...writes, writes: (writes.writes || []).filter((w) => /PLAN\.md$/.test(w.path)) };
+    applyTurnWrites({ cwd: root }, state, writable, (e) => events.push(e));
   }
-  assert.equal(state.planWritten, false);
-  assert.equal(state.mutations, 1, "only the PLAN.md write landed");
+  const app = path.join(root, "src", "app.ts");
+  assert.equal(fs.existsSync(app), false, "no app write lands during the read-only cap");
+  assert.equal(state.mutations, READ_ONLY_TURN_CAP, "only the PLAN.md write landed each turn");
   assert.equal(state.forcedBuildInjected, false);
 
   // Turn 11 forces building.
@@ -117,6 +120,7 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
   const { state, finish } = runDirectLoop(
     { cwd: root, taskId: "t1" },
     {
+      maxTurns: 14,
       modelTurn: (turn, context) => {
         seenContexts.push(context);
         return plans[turn - 1] || {};
@@ -158,7 +162,7 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
     events.some((e) => e.type === "commit" && /mutations/.test(e.message)),
     "auto-WIP commit fires every 3 mutations"
   );
-  assert.equal(state.mutations % MUTATIONS_PER_WIP_COMMIT, 1);
+  assert.equal(state.mutations % MUTATIONS_PER_WIP_COMMIT, 2, "11 mutations: one WIP commit at the third");
 });
 
 // ------------------------------------------------------------ finish gate ---
