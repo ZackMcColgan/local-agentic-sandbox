@@ -1,4 +1,8 @@
-import type { DirectLoopHooks, DirectLoopRunResult } from "../subagents/directLoop";
+import {
+  runDirectLoop,
+  type DirectLoopHooks,
+  type DirectLoopRunResult,
+} from "../subagents/directLoop";
 
 /**
  * Flag router for task dispatch (Phase 1 of the anchored task loop).
@@ -57,12 +61,6 @@ export function routeTaskExecutor(
   return {
     mode: "direct",
     isDirect: true,
-    runDirect: () => {
-      // Imported lazily so the tower path stays untouched when the flag is off.
-      // eslint-disable-next-line @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports
-      const { runDirectLoop } =
-        require("../subagents/directLoop") as typeof import("../subagents/directLoop");
-      return runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {});
-    },
+    runDirect: () => runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {}),
   };
 }

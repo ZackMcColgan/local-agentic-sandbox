@@ -12,7 +12,6 @@ import {
   runDirectLoop,
   FORCED_BUILD_INJECTION,
   READ_ONLY_TURN_CAP,
-  MUTATIONS_PER_WIP_COMMIT,
   type DirectLoopEvent,
   type DirectTurnPlan,
 } from "../lib/subagents/directLoop";
@@ -253,7 +252,6 @@ test("finish gate rejects stray artifacts in the working tree", () => {
   // Scratch paths are gitignored in this repo, so git status --porcelain (without
   // --ignored) never lists them; seed the tracked index too so the step is exercised.
   const tracked: string[] = [];
-  const scratch = path.join(repo, "scratch.log");
   for (const rel of ["scratch.log", "web-ui/scratch.log"]) {
     const full = path.join(repo, rel.replace(/\//g, path.sep));
     fs.writeFileSync(full, "noise\n");

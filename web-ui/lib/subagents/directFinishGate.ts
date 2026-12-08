@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { getBridgeManifest, computeBridgeSourceSha256 } from "../../../host-bridge/manifest";
