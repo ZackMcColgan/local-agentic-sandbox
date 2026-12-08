@@ -116,6 +116,7 @@ import { evaluatePrePrGate } from "../prePrPipeline";
 import { WorkerGitOps, ensureIsolatedWorktree } from "../git/workerGitOps";
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
+import { routeTaskExecutor, type ExecutorRoute } from "../threads/directExecutorRoute";
 
 /**
  * Resolves genuine Git commit SHA via getResolvedGitSha.
@@ -123,6 +124,20 @@ import { notify } from "../notifications";
  */
 export function getRealGitSha(repoRoot?: string): string {
   return getResolvedGitSha(repoRoot);
+}
+
+/**
+ * Routes one queued task's dispatch through the executor flag router.
+ * Returns a direct route when TASK_EXECUTOR_MODE=direct; the caller then runs
+ * route.runDirect() and skips the tower execution path for that task.
+ * Exported as the minimal test seam for the dispatch wiring.
+ */
+export function dispatchTaskExecutor(task: TaskManifest): ExecutorRoute {
+  const cwd =
+    (task as TaskManifest & { worktreePath?: string }).worktreePath ||
+    process.env.WORKSPACE_DIR ||
+    process.cwd();
+  return routeTaskExecutor({ cwd, taskId: task.taskId });
 }
 
 export interface SupervisorOptions {
@@ -1203,7 +1218,22 @@ export class OvernightSupervisor {
 
               let res: StepExecutorResult;
               try {
-                res = await executor(milestone, attempt, execCtx);
+                // Executor dispatch point: when TASK_EXECUTOR_MODE=direct this
+                // task is handled by the anchored direct loop and the tower
+                // step executor path is skipped for this task.
+                const route = dispatchTaskExecutor(task);
+                if (route.isDirect && route.runDirect) {
+                  const directResult = route.runDirect();
+                  res = {
+                    status:
+                      directResult && directResult.finish && !directResult.finish.ok
+                        ? "failed"
+                        : "completed",
+                    modifiedFiles: directResult ? directResult.state.changedFiles : undefined,
+                  };
+                } else {
+                  res = await executor(milestone, attempt, execCtx);
+                }
               } finally {
                 clearInterval(watchdogTimer);
               }
