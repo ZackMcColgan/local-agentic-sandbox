@@ -1120,6 +1120,21 @@ export class LlamaCppProvider implements LLMProvider {
     if (req.options?.temperature !== undefined) {
       requestBody.temperature = req.options.temperature;
     }
+    if (req.options?.top_p !== undefined) {
+      requestBody.top_p = req.options.top_p;
+    }
+    if (req.options?.top_k !== undefined) {
+      requestBody.top_k = req.options.top_k;
+    }
+    if (req.options?.min_p !== undefined) {
+      requestBody.min_p = req.options.min_p;
+    }
+    if (req.options?.presence_penalty !== undefined) {
+      requestBody.presence_penalty = req.options.presence_penalty;
+    }
+    if (req.options?.repetition_penalty !== undefined) {
+      requestBody.repetition_penalty = req.options.repetition_penalty;
+    }
     if (effort) {
       requestBody.reasoning_effort = effort;
     }

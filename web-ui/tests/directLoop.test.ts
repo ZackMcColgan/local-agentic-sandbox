@@ -362,3 +362,161 @@ test("production direct modelTurn forwards goal into prompt, parses think+JSON p
     model: "test-model",
   });
 });
+
+test("Test 5: production modelTurn generate call carries Deliverable 1 sampling options exactly", async () => {
+  const { createProductionDirectModelTurn } = await import("../lib/subagents/directModelTurn");
+  const { LlamaCppProvider } = await import("../lib/llm/provider");
+
+  const capturedOptions: Array<Record<string, unknown> | undefined> = [];
+  const { modelTurn } = createProductionDirectModelTurn({
+    goal: "Check sampling defaults",
+    cwd: tmpRoot(),
+    taskId: "t-sampling-defaults",
+    model: "test-model",
+    env: {},
+    generate: async (req) => {
+      capturedOptions.push(req.options);
+      return {
+        text: JSON.stringify({ read: "README.md" }),
+        model: req.model,
+      };
+    },
+  });
+
+  await modelTurn(1, "taskId=t-sampling-defaults turn=1");
+  assert.equal(capturedOptions.length, 1);
+  assert.deepEqual(capturedOptions[0], {
+    temperature: 0.6,
+    top_p: 0.95,
+    top_k: 20,
+    min_p: 0.0,
+    presence_penalty: 1.0,
+    repetition_penalty: 1.0,
+  });
+
+  // Verify Strata/llama.cpp provider forwards all 6 sampling fields when set,
+  // and omits the 5 new fields when unset (preserving tower-path payload byte-for-byte).
+  const sentBodies: Array<Record<string, unknown>> = [];
+  const fakeFetch: typeof fetch = (async (_url, init) => {
+    sentBodies.push(JSON.parse(String(init?.body || "{}")));
+    return new Response(
+      'data: {"choices":[{"delta":{"content":"{\\"message\\":\\"ok\\"}"}}]}\ndata: [DONE]\n',
+      { status: 200, headers: { "Content-Type": "text/event-stream" } }
+    );
+  }) as typeof fetch;
+
+  const provider = new LlamaCppProvider("strata");
+  await provider.generate(
+    { model: "test-model", prompt: "direct turn", options: capturedOptions[0] },
+    "http://127.0.0.1:8080",
+    { fetchImpl: fakeFetch }
+  );
+  assert.equal(sentBodies[0].temperature, 0.6);
+  assert.equal(sentBodies[0].top_p, 0.95);
+  assert.equal(sentBodies[0].top_k, 20);
+  assert.equal(sentBodies[0].min_p, 0.0);
+  assert.equal(sentBodies[0].presence_penalty, 1.0);
+  assert.equal(sentBodies[0].repetition_penalty, 1.0);
+
+  await provider.generate(
+    { model: "test-model", prompt: "tower turn", options: { temperature: 0.1 } },
+    "http://127.0.0.1:8080",
+    { fetchImpl: fakeFetch }
+  );
+  assert.equal(sentBodies[1].temperature, 0.1);
+  assert.equal("top_p" in sentBodies[1], false);
+  assert.equal("top_k" in sentBodies[1], false);
+  assert.equal("min_p" in sentBodies[1], false);
+  assert.equal("presence_penalty" in sentBodies[1], false);
+  assert.equal("repetition_penalty" in sentBodies[1], false);
+});
+
+test("Test 10: DIRECT_SAMPLING_* env overrides carry overridden values and fall back defensively on invalid input", async () => {
+  const { createProductionDirectModelTurn, DEFAULT_DIRECT_SAMPLING_OPTIONS } =
+    await import("../lib/subagents/directModelTurn");
+
+  const prev: Record<string, string | undefined> = {
+    DIRECT_SAMPLING_TEMPERATURE: process.env.DIRECT_SAMPLING_TEMPERATURE,
+    DIRECT_SAMPLING_TOP_P: process.env.DIRECT_SAMPLING_TOP_P,
+    DIRECT_SAMPLING_TOP_K: process.env.DIRECT_SAMPLING_TOP_K,
+    DIRECT_SAMPLING_MIN_P: process.env.DIRECT_SAMPLING_MIN_P,
+    DIRECT_SAMPLING_PRESENCE_PENALTY: process.env.DIRECT_SAMPLING_PRESENCE_PENALTY,
+    DIRECT_SAMPLING_REPETITION_PENALTY: process.env.DIRECT_SAMPLING_REPETITION_PENALTY,
+  };
+
+  const restore = () => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+
+  try {
+    // 1. Unset env -> exact brief defaults.
+    for (const k of Object.keys(prev)) delete process.env[k];
+    const defaultCaptured: Array<Record<string, unknown> | undefined> = [];
+    const defaultTurn = createProductionDirectModelTurn({
+      goal: "Default env arm",
+      cwd: tmpRoot(),
+      taskId: "t-env-default",
+      model: "test-model",
+      generate: async (req) => {
+        defaultCaptured.push(req.options);
+        return { text: JSON.stringify({ read: "README.md" }), model: req.model };
+      },
+    });
+    await defaultTurn.modelTurn(1, "turn=1");
+    assert.deepEqual(defaultCaptured[0], { ...DEFAULT_DIRECT_SAMPLING_OPTIONS });
+
+    // 2. Explicit env overrides (e.g. vendor thinking preset arm).
+    process.env.DIRECT_SAMPLING_TEMPERATURE = "1.0";
+    process.env.DIRECT_SAMPLING_TOP_P = "0.92";
+    process.env.DIRECT_SAMPLING_TOP_K = "40";
+    process.env.DIRECT_SAMPLING_MIN_P = "0.05";
+    process.env.DIRECT_SAMPLING_PRESENCE_PENALTY = "1.5";
+    process.env.DIRECT_SAMPLING_REPETITION_PENALTY = "1.05";
+    const overrideCaptured: Array<Record<string, unknown> | undefined> = [];
+    const overrideTurn = createProductionDirectModelTurn({
+      goal: "Override env arm",
+      cwd: tmpRoot(),
+      taskId: "t-env-override",
+      model: "test-model",
+      generate: async (req) => {
+        overrideCaptured.push(req.options);
+        return { text: JSON.stringify({ read: "README.md" }), model: req.model };
+      },
+    });
+    await overrideTurn.modelTurn(1, "turn=1");
+    assert.deepEqual(overrideCaptured[0], {
+      temperature: 1.0,
+      top_p: 0.92,
+      top_k: 40,
+      min_p: 0.05,
+      presence_penalty: 1.5,
+      repetition_penalty: 1.05,
+    });
+
+    // 3. Invalid env values fall back defensively to defaults.
+    process.env.DIRECT_SAMPLING_TEMPERATURE = "not-a-number";
+    process.env.DIRECT_SAMPLING_TOP_P = "2.5";
+    process.env.DIRECT_SAMPLING_TOP_K = "12.5";
+    process.env.DIRECT_SAMPLING_MIN_P = "-0.1";
+    process.env.DIRECT_SAMPLING_PRESENCE_PENALTY = "Infinity";
+    process.env.DIRECT_SAMPLING_REPETITION_PENALTY = "";
+    const invalidCaptured: Array<Record<string, unknown> | undefined> = [];
+    const invalidTurn = createProductionDirectModelTurn({
+      goal: "Invalid env arm",
+      cwd: tmpRoot(),
+      taskId: "t-env-invalid",
+      model: "test-model",
+      generate: async (req) => {
+        invalidCaptured.push(req.options);
+        return { text: JSON.stringify({ read: "README.md" }), model: req.model };
+      },
+    });
+    await invalidTurn.modelTurn(1, "turn=1");
+    assert.deepEqual(invalidCaptured[0], { ...DEFAULT_DIRECT_SAMPLING_OPTIONS });
+  } finally {
+    restore();
+  }
+});

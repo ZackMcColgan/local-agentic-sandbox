@@ -17,6 +17,79 @@ import type { Milestone, TaskManifest } from "./types";
  * `ThreadStore.upsertTaskProgress`).
  */
 
+export interface DirectSamplingOptions {
+  temperature: number;
+  top_p: number;
+  top_k: number;
+  min_p: number;
+  presence_penalty: number;
+  repetition_penalty: number;
+}
+
+export const DEFAULT_DIRECT_SAMPLING_OPTIONS: Readonly<DirectSamplingOptions> = {
+  temperature: 0.6,
+  top_p: 0.95,
+  top_k: 20,
+  min_p: 0.0,
+  presence_penalty: 1.0,
+  repetition_penalty: 1.0,
+};
+
+function parseSamplingNumber(
+  raw: string | undefined,
+  fallback: number,
+  bounds?: { integer?: boolean; min?: number; max?: number }
+): number {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  if (bounds?.integer && !Number.isInteger(parsed)) return fallback;
+  if (bounds?.min !== undefined && parsed < bounds.min) return fallback;
+  if (bounds?.max !== undefined && parsed > bounds.max) return fallback;
+  return parsed;
+}
+
+/**
+ * Resolves per-request sampling options for the direct loop's modelTurn.
+ * Each field is env-overridable via `DIRECT_SAMPLING_*` for post-deploy A/B runs
+ * and falls back defensively to the built-in primary defaults when unset or invalid.
+ */
+export function resolveDirectSamplingOptions(
+  env: NodeJS.ProcessEnv = process.env
+): DirectSamplingOptions {
+  return {
+    temperature: parseSamplingNumber(
+      env.DIRECT_SAMPLING_TEMPERATURE,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.temperature,
+      { min: 0 }
+    ),
+    top_p: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_P, DEFAULT_DIRECT_SAMPLING_OPTIONS.top_p, {
+      min: 0,
+      max: 1,
+    }),
+    top_k: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_K, DEFAULT_DIRECT_SAMPLING_OPTIONS.top_k, {
+      integer: true,
+      min: 0,
+    }),
+    min_p: parseSamplingNumber(env.DIRECT_SAMPLING_MIN_P, DEFAULT_DIRECT_SAMPLING_OPTIONS.min_p, {
+      min: 0,
+      max: 1,
+    }),
+    presence_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_PRESENCE_PENALTY,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.presence_penalty,
+      { min: -2, max: 2 }
+    ),
+    repetition_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_REPETITION_PENALTY,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.repetition_penalty,
+      { min: 0 }
+    ),
+  };
+}
+
 export interface DirectModelTurnUsage {
   rounds: number;
   promptTokens: number;
@@ -36,6 +109,8 @@ export interface ProductionDirectModelTurnOptions {
   generate?: GenerateFn;
   /** Live per-turn token usage observer. */
   onUsage?: (usage: WorkerUsageEvent) => void;
+  /** Optional env override for sampling parameters; defaults to process.env. */
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface DirectStreamEmitterOptions {
@@ -222,13 +297,14 @@ export function createProductionDirectModelTurn(options: ProductionDirectModelTu
   const modelTurn = async (turn: number, context: string): Promise<DirectTurnPlan> => {
     const prompt = buildDirectTurnPrompt(options.goal, turn, context, recentHistory);
     const startMs = Date.now();
+    const samplingOptions = resolveDirectSamplingOptions(options.env ?? process.env);
     const result = await generate({
       model,
       prompt,
       format: "json",
       scope: options.scope,
       signal: options.signal,
-      options: { temperature: 0.1 },
+      options: { ...samplingOptions },
     });
 
     const { promptTokens, outputTokens, durationMs } = extractGenerateUsage(
