@@ -164,12 +164,18 @@ export function buildDirectTaskGoal(task: TaskManifest, milestone?: Milestone): 
 /**
  * Strips `<think>...</think>` blocks and markdown code fences, then extracts
  * and normalizes a `DirectTurnPlan` JSON object from model output.
+ * Never swallows parse failures silently: malformed output returns a plan
+ * carrying `parseError` (including the JSON error message) and truncated `rawOutput`.
  */
 export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
+  const truncatedRaw = rawText.trim().slice(0, 500);
   const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const stripped = stripCodeFence(withoutThink).trim();
   if (!stripped) {
-    return {};
+    return {
+      parseError: "Empty response after stripping <think> and code-fence wrappers",
+      rawOutput: truncatedRaw,
+    };
   }
 
   let jsonCandidate = stripped;
@@ -184,12 +190,20 @@ export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonCandidate);
-  } catch {
-    return {};
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return {
+      parseError: errMsg,
+      rawOutput: truncatedRaw,
+    };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {};
+    const kind = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+    return {
+      parseError: `Expected a JSON object, got ${kind}`,
+      rawOutput: truncatedRaw,
+    };
   }
 
   const obj = parsed as Record<string, unknown>;
@@ -341,13 +355,17 @@ export function createProductionDirectModelTurn(options: ProductionDirectModelTu
 
     const plan = parseDirectTurnPlan(rawText);
     const summaryParts: string[] = [`turn ${turn}:`];
-    if (plan.read) summaryParts.push(`read=${plan.read}`);
-    if (plan.search) summaryParts.push(`search=${plan.search}`);
-    if (plan.command) summaryParts.push(`cmd=${plan.command}`);
-    if (plan.writes && plan.writes.length > 0) {
-      summaryParts.push(`writes=[${plan.writes.map((w) => w.path).join(", ")}]`);
+    if (plan.parseError) {
+      summaryParts.push(`parse_error=${plan.parseError.slice(0, 120)}`);
+    } else {
+      if (plan.read) summaryParts.push(`read=${plan.read}`);
+      if (plan.search) summaryParts.push(`search=${plan.search}`);
+      if (plan.command) summaryParts.push(`cmd=${plan.command}`);
+      if (plan.writes && plan.writes.length > 0) {
+        summaryParts.push(`writes=[${plan.writes.map((w) => w.path).join(", ")}]`);
+      }
+      if (plan.message) summaryParts.push(`msg=${plan.message.slice(0, 120)}`);
     }
-    if (plan.message) summaryParts.push(`msg=${plan.message.slice(0, 120)}`);
     recentHistory.push(summaryParts.join(" "));
 
     return plan;
@@ -376,6 +394,10 @@ function mapEventToPhase(event: DirectLoopEvent): { phase: BuilderActivityPhase;
       return { phase: "editing", tool: "workspace_patch_file" };
     case "finish":
       return { phase: "testing", tool: "finish_gate" };
+    case "parse_error":
+      return { phase: "thinking" };
+    case "guardrail":
+      return { phase: "planning" };
   }
 }
 
@@ -414,7 +436,7 @@ export function createDirectStreamEmitter(
       task.journal = task.journal || [];
       task.journal.push({
         timestamp: hb.lastActivityAt,
-        role: event.type === "injection" ? "supervisor" : "builder",
+        role: event.type === "injection" || event.type === "guardrail" ? "supervisor" : "builder",
         action: `direct:${event.type}`,
         message: event.message,
         data: {

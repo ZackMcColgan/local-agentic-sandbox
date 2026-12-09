@@ -1380,7 +1380,8 @@ export class OvernightSupervisor {
                   const failReason = gateFailed
                     ? `Direct finish gate failed (${directResult.finish?.failedStep?.step || "gate"}): ${directResult.finish?.failedStep?.output || "unknown failure"}`
                     : blocked
-                      ? "Direct loop blocked after repeated finish gate failures."
+                      ? directResult.state.blockedReason ||
+                        "Direct loop blocked after repeated finish gate failures."
                       : unfinished
                         ? `Direct loop exited after ${directResult.state.turn} turns without FINISH.`
                         : undefined;

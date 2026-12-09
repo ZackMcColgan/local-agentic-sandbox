@@ -10,6 +10,7 @@ import {
   createDirectLoopState,
   turnInjectionForTurn,
   runDirectLoop,
+  EXPLORATION_CLOSED_OBSERVATION,
   FORCED_BUILD_INJECTION,
   READ_ONLY_TURN_CAP,
   type DirectLoopEvent,
@@ -519,4 +520,200 @@ test("Test 10: DIRECT_SAMPLING_* env overrides carry overridden values and fall 
   } finally {
     restore();
   }
+});
+
+test("Test 1: post-cap read-only plan is rejected with exploration-closed observation; write resets streak; 3 consecutive non-write turns park blocked", async () => {
+  const root = tmpRoot();
+  fs.writeFileSync(path.join(root, "secret.txt"), "SHOULD_NOT_BE_READ_POST_CAP\n", "utf8");
+  const seenContexts: string[] = [];
+  const events: DirectLoopEvent[] = [];
+
+  const { state } = await runDirectLoop(
+    { cwd: root, taskId: "t-post-cap-streak", goal: "Write src/out.ts" },
+    {
+      maxTurns: 25,
+      emit: (e) => events.push(e),
+      modelTurn: (turn, context) => {
+        seenContexts.push(context);
+        if (turn === 1) {
+          return { writes: [{ path: "PLAN.md", content: "# PLAN\n" }] };
+        }
+        if (turn <= READ_ONLY_TURN_CAP) {
+          // Distinct reads during exploration to reach turn 11 cleanly.
+          return { read: `nonexistent-${turn}.txt` };
+        }
+        // Post-cap turns 11 and 12: read-only -> rejected (streak 1, streak 2).
+        if (turn === 11 || turn === 12) {
+          return { read: "secret.txt" };
+        }
+        // Turn 13: real write -> resets consecutive non-write streak to 0.
+        if (turn === 13) {
+          return { writes: [{ path: "src/out.ts", content: "export const ok = 1;\n" }] };
+        }
+        // Turns 14, 15, 16: 3 consecutive post-cap non-write plans -> parks blocked on turn 16.
+        return { read: "secret.txt" };
+      },
+    }
+  );
+
+  // Turn 12 context must show the exact exploration-closed observation and NOT the file contents.
+  assert.ok(
+    seenContexts[11].includes(EXPLORATION_CLOSED_OBSERVATION),
+    `expected exploration-closed observation on turn 12, got:\n${seenContexts[11]}`
+  );
+  assert.equal(
+    seenContexts.some((c) => c.includes("SHOULD_NOT_BE_READ_POST_CAP")),
+    false,
+    "post-cap read must not be executed"
+  );
+
+  // Because turn 13's write reset the streak, turn 14 and 15 did NOT block; turn 16 (3rd consecutive) blocked.
+  assert.equal(state.turn, 16, "streak reset on turn 13 write so block must fire on turn 16");
+  assert.equal(state.blocked, true);
+  assert.equal(state.consecutiveNonWriteTurns, 3);
+  assert.match(state.blockedReason || "", /non-write streak/i);
+  assert.ok(
+    events.some((e) => e.type === "guardrail" && /non-write streak/i.test(e.message)),
+    "guardrail event must be emitted when streak parks the loop"
+  );
+});
+
+test("Test 3: duplicate read and duplicate search are refused with already-read/searched observation and not re-executed", async () => {
+  const root = tmpRoot();
+  // Initialize a tiny git repo so directSearch (git grep) executes cleanly.
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  fs.writeFileSync(path.join(root, "notes.txt"), "ALPHA_V1\n", "utf8");
+  fs.writeFileSync(path.join(root, "code.ts"), "export const NEEDLE_TOKEN = 1;\n", "utf8");
+  execFileSync("git", ["add", "notes.txt", "code.ts"], { cwd: root });
+
+  const seenContexts: string[] = [];
+
+  const { state } = await runDirectLoop(
+    { cwd: root, taskId: "t-repeat-ledger", goal: "Inspect once then build" },
+    {
+      maxTurns: 6,
+      modelTurn: (turn, context) => {
+        seenContexts.push(context);
+        if (turn === 1) {
+          return { read: "notes.txt" };
+        }
+        if (turn === 2) {
+          // Mutate file on disk before duplicate read: if re-executed, ALPHA_V2 would appear.
+          fs.writeFileSync(path.join(root, "notes.txt"), "ALPHA_V2_SHOULD_NOT_APPEAR\n", "utf8");
+          return { read: "  notes.txt  " };
+        }
+        if (turn === 3) {
+          return { search: "NEEDLE_TOKEN" };
+        }
+        if (turn === 4) {
+          // Mutate tracked file before duplicate search: if re-executed, NEW_MATCH_LINE would appear.
+          fs.writeFileSync(
+            path.join(root, "code.ts"),
+            "export const NEEDLE_TOKEN = 2; // NEW_MATCH_LINE\n",
+            "utf8"
+          );
+          return { search: "  NEEDLE_TOKEN  " };
+        }
+        return { message: "FINISH", noChangeReason: "verified repeat guard" };
+      },
+      finish: () => ({ ok: true, blocked: false, results: [] }),
+    }
+  );
+
+  // Turn 2 saw ALPHA_V1 from turn 1.
+  assert.match(seenContexts[1], /ALPHA_V1/);
+  // Turn 3 saw the duplicate-read refusal and NEVER ALPHA_V2.
+  assert.ok(
+    seenContexts[2].includes("Already read notes.txt on turn 1 — proceed to writes[]."),
+    `expected repeat read observation on turn 3, got:\n${seenContexts[2]}`
+  );
+  assert.equal(seenContexts[2].includes("ALPHA_V2_SHOULD_NOT_APPEAR"), false);
+
+  // Turn 4 saw the initial search output from turn 3.
+  assert.match(seenContexts[3], /code\.ts:1:.*NEEDLE_TOKEN/);
+  // Turn 5 saw the duplicate-search refusal and NEVER NEW_MATCH_LINE.
+  assert.ok(
+    seenContexts[4].includes("Already searched NEEDLE_TOKEN on turn 3 — proceed to writes[]."),
+    `expected repeat search observation on turn 5, got:\n${seenContexts[4]}`
+  );
+  assert.equal(seenContexts[4].includes("NEW_MATCH_LINE"), false);
+  assert.equal(state.actionLedger.get("read:notes.txt"), 1);
+  assert.equal(state.actionLedger.get("search:NEEDLE_TOKEN"), 3);
+});
+
+test("Test 4: malformed model reply produces parse-error observation on next turn; 3 consecutive malformed replies park blocked", async () => {
+  const { createProductionDirectModelTurn, parseDirectTurnPlan } =
+    await import("../lib/subagents/directModelTurn");
+
+  // Direct parser check: malformed JSON returns structured parseError (never silent {}).
+  const badParsed = parseDirectTurnPlan("{not valid json");
+  assert.ok(badParsed.parseError && badParsed.parseError.length > 0);
+  assert.equal(badParsed.rawOutput, "{not valid json");
+
+  // Empty model reply still throws from production modelTurn.
+  const emptyTurn = createProductionDirectModelTurn({
+    goal: "Empty reply test",
+    cwd: tmpRoot(),
+    taskId: "t-empty-reply",
+    model: "test-model",
+    generate: async (req) => ({ text: "   ", model: req.model }),
+  });
+  await assert.rejects(() => emptyTurn.modelTurn(1, "turn=1"), /empty response/i);
+
+  // Full loop test: malformed (1) -> valid (resets strikes to 0) -> malformed (1, 2, 3) -> blocked.
+  const replies = [
+    "{broken-first",
+    JSON.stringify({ writes: [{ path: "PLAN.md", content: "# PLAN\n" }] }),
+    "not json at all 1",
+    "[1, 2, 3]",
+    "{broken-final",
+  ];
+  let idx = 0;
+  const seenContexts: string[] = [];
+  const events: DirectLoopEvent[] = [];
+
+  const { modelTurn } = createProductionDirectModelTurn({
+    goal: "Parse strike test",
+    cwd: tmpRoot(),
+    taskId: "t-parse-strikes",
+    model: "test-model",
+    generate: async (req) => {
+      const text = replies[idx++] ?? "{fallback-broken";
+      return { text, model: req.model };
+    },
+  });
+
+  const { state } = await runDirectLoop(
+    { cwd: tmpRoot(), taskId: "t-parse-strikes", goal: "Parse strike test" },
+    {
+      maxTurns: 10,
+      emit: (e) => events.push(e),
+      modelTurn: async (turn, context) => {
+        seenContexts.push(context);
+        return modelTurn(turn, context);
+      },
+    }
+  );
+
+  // Turn 2 received the exact parse error observation from turn 1's malformed reply.
+  assert.match(
+    seenContexts[1],
+    /Your last reply was not a valid plan JSON object:/,
+    `expected parse error observation on turn 2, got:\n${seenContexts[1]}`
+  );
+  // Turn 2 was valid, resetting strikes; turns 3, 4, 5 were malformed -> blocked on turn 5.
+  assert.equal(
+    state.turn,
+    5,
+    "valid turn 2 resets strikes so 3 consecutive failures park on turn 5"
+  );
+  assert.equal(state.blocked, true);
+  assert.equal(state.consecutiveParseFailures, 3);
+  assert.match(state.blockedReason || "", /3 consecutive malformed/i);
+
+  // Raw model outputs were logged via emit (never silent).
+  const parseEvents = events.filter((e) => e.type === "parse_error");
+  assert.equal(parseEvents.length, 4);
+  assert.ok(parseEvents[0].message.includes("{broken-first"));
+  assert.ok(parseEvents[3].message.includes("{broken-final"));
 });
