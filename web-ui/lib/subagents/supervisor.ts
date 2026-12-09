@@ -121,13 +121,9 @@ import {
   routeTaskExecutor,
   type ExecutorRoute,
 } from "../threads/directExecutorRoute";
-import type { DirectLoopHooks } from "./directLoop";
-import {
-  buildDirectTaskGoal,
-  createProductionDirectHooks,
-  type DirectModelTurnUsage,
-} from "./directModelTurn";
-import type { GenerateFn } from "./llmClient";
+import { createAgentStreamEmitter, type AgentLoopOptions } from "../agent/loop";
+import type { AgentModelClient } from "../agent/modelClient";
+import type { AgentVerificationResult, VerifyAgentWorkInput } from "../agent/verifier";
 import type { WorkerUsageEvent } from "./workerPool";
 
 export const ZERO_EVIDENCE_COMPLETION_REASON =
@@ -192,37 +188,33 @@ export function getRealGitSha(repoRoot?: string): string {
 export interface DispatchTaskExecutorOptions {
   /** Override worktree/cwd (e.g. effectiveRepoRoot after worktree provisioning). */
   cwd?: string;
-  /** Active milestone context to include alongside task.goal in the direct loop. */
-  milestone?: Milestone;
-  /** Model override for the direct turn planner. */
+  /** Model override for the direct agent loop. */
   model?: string;
   /** AbortSignal for cancellation. */
   signal?: AbortSignal;
-  /** Optional LLM generate transport override for tests (defaults to createLlmGenerate). */
-  generate?: GenerateFn;
+  /** Optional model client override for direct mode tests. */
+  modelClient?: AgentModelClient;
+  /** Optional verifier override for direct mode tests. */
+  verifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
   /** Live token usage observer for direct loop turns. */
   onUsage?: (usage: WorkerUsageEvent) => void;
   /** Optional threads directory for unified stream persistence. */
   threadsDirectory?: string;
-  /** Optional checkpoint persistence callback on state-changing direct events. */
+  /** Optional checkpoint persistence callback on state-changing agent events. */
   onPersist?: () => void;
-  /** Optional hook overrides for tests (cannot silently strip modelTurn). */
-  directHooks?: Partial<DirectLoopHooks>;
-  /** Optional callback receiving the direct loop's usage getter. */
-  onHooksCreated?: (getUsage: () => DirectModelTurnUsage) => void;
+  /** Additional agent loop option overrides. */
+  agentOptions?: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">>;
   /** Optional env override for tests. */
   env?: NodeJS.ProcessEnv;
-  /** Explicit override for whether the direct loop skips its read-only exploration runway. */
-  skipExplorationRunway?: boolean;
 }
 
 /**
  * Routes one queued task's dispatch through the executor flag router.
- * Returns a direct route when TASK_EXECUTOR_MODE=direct with production hooks
- * (modelTurn backed by createLlmGenerate, finish backed by runFinishGate, emit
- * bridged to the unified thread stream); the caller then awaits route.runDirect()
- * and skips the tower execution path for that task.
- * Exported as the minimal test seam for the dispatch wiring.
+ * Returns a direct route when TASK_EXECUTOR_MODE=direct wired to the clean-sheet
+ * agent loop (whole task goal, unified stream emitter); otherwise returns the
+ * tower route untouched.
  */
 export function dispatchTaskExecutor(
   task: TaskManifest,
@@ -233,40 +225,41 @@ export function dispatchTaskExecutor(
     (task as TaskManifest & { worktreePath?: string }).worktreePath ||
     process.env.WORKSPACE_DIR ||
     process.cwd();
-  const goal = buildDirectTaskGoal(task, options?.milestone);
+  const goal = (task.goal || "").trim();
   const mode = readExecutorMode(options?.env);
   if (mode !== "direct") {
     return routeTaskExecutor({ cwd, taskId: task.taskId, goal }, options?.env);
   }
 
-  const { hooks, getUsage } = createProductionDirectHooks({
+  const onEvent = createAgentStreamEmitter({
     task,
-    cwd,
-    milestone: options?.milestone,
-    model: options?.model,
-    signal: options?.signal,
-    generate: options?.generate,
-    onUsage: options?.onUsage,
+    threadId: task.threadId,
     threadsDirectory: options?.threadsDirectory,
     onPersist: options?.onPersist,
-    overrides: options?.directHooks,
   });
-  if (!hooks.modelTurn) {
-    throw new Error(
-      "Direct dispatch requires a modelTurn hook; refusing to dispatch without a model planner."
-    );
-  }
-  options?.onHooksCreated?.(getUsage);
 
-  // Deliverable 3(b): The read-only runway applies once per task, not per step.
-  const skipExplorationRunway =
-    options?.skipExplorationRunway ?? Boolean(task.directExplorationRunwayUsed);
-  task.directExplorationRunwayUsed = true;
+  const agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
+    model: options?.model,
+    signal: options?.signal,
+    modelClient: options?.modelClient,
+    verifier: options?.verifier,
+    env: options?.env,
+    onEvent,
+    onUsage: options?.onUsage
+      ? (usage) => {
+          options.onUsage?.({
+            role: "builder",
+            promptTokens: usage.promptTokens,
+            outputTokens: usage.completionTokens,
+            durationMs: 0,
+            model: usage.model || options.model || "unknown",
+          });
+        }
+      : undefined,
+    ...(options?.agentOptions || {}),
+  };
 
-  return routeTaskExecutor(
-    { cwd, taskId: task.taskId, goal, skipExplorationRunway, directHooks: hooks },
-    options?.env
-  );
+  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, agentOptions }, options?.env);
 }
 
 export interface SupervisorOptions {
@@ -286,10 +279,16 @@ export interface StepExecutorOptions {
   signal?: AbortSignal;
   /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
   bankIntervalMs?: number;
-  /** Optional model transport override for direct mode tests. */
-  directGenerate?: GenerateFn;
-  /** Optional direct-loop hook overrides for tests. */
-  directHooks?: Partial<DirectLoopHooks>;
+  /** Optional model client override for direct agent mode tests. */
+  agentModelClient?: AgentModelClient;
+  /** Optional verifier override for direct agent mode tests. */
+  agentVerifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
+  /** Additional options forwarded to runAgentLoop in direct mode. */
+  agentOptions?: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">>;
+  /** Optional env override for executor routing in tests. */
+  env?: NodeJS.ProcessEnv;
 }
 
 interface GlobalSupervisorState {
@@ -796,7 +795,8 @@ export class OvernightSupervisor {
       incrementTaskResumeCount(task);
       this.persistTaskManifest(task);
     }
-    if (!Array.isArray(task.milestones) || task.milestones.length === 0) {
+    const isDirectMode = readExecutorMode(options?.env) === "direct";
+    if (!isDirectMode && (!Array.isArray(task.milestones) || task.milestones.length === 0)) {
       const emptyMsg = "Task has no milestones to execute (milestones: []).";
       task.status = "failed";
       task.errorSummary = emptyMsg;
@@ -816,7 +816,7 @@ export class OvernightSupervisor {
     const hasPending = task.milestones
       .slice(task.currentMilestoneIndex)
       .some((m) => m.status !== "completed");
-    if (!executor && hasPending) {
+    if (!isDirectMode && !executor && hasPending) {
       throw new Error("No stepExecutor provided; refusing to fake completion.");
     }
 
@@ -988,7 +988,168 @@ export class OvernightSupervisor {
       }
     };
 
+    const directChangedFiles: string[] = [];
+    let directCommitSha: string | undefined;
+    let directNoChangeReason: string | undefined;
+
     try {
+      if (isDirectMode) {
+        if (isPaused()) {
+          task.status = "paused";
+          this.saveCheckpoint(task);
+          return task;
+        }
+        if (isAbortedOrCancelled()) {
+          task.status = "cancelled";
+          this.saveCheckpoint(task);
+          return task;
+        }
+
+        const route = dispatchTaskExecutor(task, {
+          cwd: effectiveRepoRoot,
+          signal,
+          modelClient: options?.agentModelClient,
+          verifier: options?.agentVerifier,
+          agentOptions: options?.agentOptions,
+          threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
+          env: options?.env,
+          onUsage: (usage) => {
+            const p =
+              typeof usage.promptTokens === "number" &&
+              Number.isFinite(usage.promptTokens) &&
+              usage.promptTokens > 0
+                ? usage.promptTokens
+                : 0;
+            const o =
+              typeof usage.outputTokens === "number" &&
+              Number.isFinite(usage.outputTokens) &&
+              usage.outputTokens > 0
+                ? usage.outputTokens
+                : 0;
+            if (p <= 0 && o <= 0) return;
+            jobRounds += 1;
+            if (p > 0) jobRoundPromptTokens.push(p);
+            jobPromptTokens += p;
+            jobOutputTokens += o;
+            persistLiveUsage();
+          },
+          onPersist: () => {
+            try {
+              this.saveCheckpoint(task);
+            } catch {
+              // Best-effort checkpoint during direct agent loop progress
+            }
+          },
+        });
+
+        const directResult = await route.runDirect!();
+
+        if (isPaused()) {
+          task.status = "paused";
+          this.saveCheckpoint(task);
+          return task;
+        }
+        if (isAbortedOrCancelled()) {
+          task.status = "cancelled";
+          this.saveCheckpoint(task);
+          return task;
+        }
+
+        if (directResult.status !== "finished") {
+          const failReason =
+            directResult.reason ||
+            `Direct agent loop ended with status "${directResult.status}" after ${directResult.turns} turns.`;
+          task.status = directResult.status === "blocked" ? "blocked" : "failed";
+          task.errorSummary = failReason;
+          task.parkedReason = failReason;
+          task.completedAt = new Date().toISOString();
+          for (const m of task.milestones) {
+            if (m.status !== "completed") {
+              m.status = "failed";
+              m.lastError = failReason;
+            }
+          }
+          task.journal.push({
+            timestamp: task.completedAt,
+            role: "supervisor",
+            action: `direct:${directResult.status}`,
+            message: failReason,
+          });
+          this.saveCheckpoint(task);
+          console.log(
+            `[task:${task.taskId}] phase=terminal status=${task.status} reason=${failReason}`
+          );
+          return task;
+        }
+
+        directNoChangeReason = directResult.noChangesNeeded
+          ? directResult.finalMessage?.trim() || "No file changes required."
+          : undefined;
+        directChangedFiles.push(...directResult.changedFiles);
+
+        const directTruth = evaluateCompletionTruth({
+          changedFiles: directChangedFiles,
+          promptTokens: Math.max(jobPromptTokens, directResult.usage.promptTokens),
+          outputTokens: Math.max(jobOutputTokens, directResult.usage.completionTokens),
+          noChangeReason: directNoChangeReason,
+        });
+        if (!directTruth.ok) {
+          const guardReason = directTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
+          task.status = "failed";
+          task.errorSummary = guardReason;
+          task.parkedReason = guardReason;
+          task.completedAt = new Date().toISOString();
+          for (const m of task.milestones) {
+            if (m.status !== "completed") {
+              m.status = "failed";
+              m.lastError = guardReason;
+            }
+          }
+          task.journal.push({
+            timestamp: task.completedAt,
+            role: "supervisor",
+            action: "Completion-truth guard",
+            message: guardReason,
+          });
+          this.saveCheckpoint(task);
+          console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`);
+          return task;
+        }
+
+        // Single end-of-task commit performed by supervisor after direct loop finishes.
+        if (shouldRunGitOps && gitOps && directChangedFiles.length > 0) {
+          const commitMsg = `feat: complete task ${task.taskId} - ${(task.goal || "agent task").slice(0, 50)}`;
+          const commitRes = await gitOps.stageAndCommit(directChangedFiles, commitMsg);
+          if (commitRes.commitSha) {
+            directCommitSha = commitRes.commitSha;
+            task.journal.push({
+              timestamp: new Date().toISOString(),
+              role: "gitops",
+              action: "commit",
+              message: commitRes.eventMarkdown,
+              data: { commitSha: commitRes.commitSha, files: directChangedFiles },
+            });
+          }
+        }
+
+        const completedIso = new Date().toISOString();
+        for (const m of task.milestones) {
+          m.status = "completed";
+          m.completedAt = completedIso;
+          if (directChangedFiles.length > 0) {
+            m.modifiedFiles = [...directChangedFiles];
+          }
+          if (directCommitSha) {
+            m.commitSha = directCommitSha;
+          }
+          if (directNoChangeReason) {
+            m.noChangeReason = directNoChangeReason;
+          }
+        }
+        task.currentMilestoneIndex = task.milestones.length;
+        this.saveCheckpoint(task, directCommitSha);
+      }
+
       while (task.currentMilestoneIndex < task.milestones.length) {
         if (isPaused()) {
           task.status = "paused";
@@ -1359,74 +1520,7 @@ export class OvernightSupervisor {
 
               let res: StepExecutorResult;
               try {
-                // Executor dispatch point: when TASK_EXECUTOR_MODE=direct this
-                // task is handled by the anchored direct loop and the tower
-                // step executor path is skipped for this task.
-                const directUsageRef: { getUsage?: () => DirectModelTurnUsage } = {};
-                const route = dispatchTaskExecutor(task, {
-                  cwd: effectiveRepoRoot,
-                  milestone,
-                  signal,
-                  generate: options?.directGenerate,
-                  directHooks: options?.directHooks,
-                  threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
-                  onUsage: (usage) => {
-                    execCtx.onUsage?.({ ...usage, milestoneId: milestone.id });
-                  },
-                  onPersist: () => {
-                    try {
-                      this.saveCheckpoint(task);
-                    } catch {
-                      // Best-effort checkpoint during direct loop progress
-                    }
-                  },
-                  onHooksCreated: (getUsage) => {
-                    directUsageRef.getUsage = getUsage;
-                  },
-                });
-                if (route.isDirect && route.runDirect) {
-                  const directResult = await route.runDirect();
-                  const directUsage = directUsageRef.getUsage?.();
-                  const gateFailed = Boolean(directResult.finish && !directResult.finish.ok);
-                  const blocked = Boolean(directResult.state.blocked);
-                  const unfinished = !directResult.state.finished;
-                  const directFailed = gateFailed || blocked || unfinished;
-                  const failReason = gateFailed
-                    ? `Direct finish gate failed (${directResult.finish?.failedStep?.step || "gate"}): ${directResult.finish?.failedStep?.output || "unknown failure"}`
-                    : blocked
-                      ? directResult.state.blockedReason ||
-                        "Direct loop blocked after repeated finish gate failures."
-                      : unfinished
-                        ? `Direct loop exited after ${directResult.state.turn} turns without FINISH.`
-                        : undefined;
-                  res = {
-                    status: directFailed ? "failed" : "completed",
-                    modifiedFiles: directResult.state.changedFiles,
-                    ...(directResult.state.changedFiles.length > 0
-                      ? {
-                          targetFile:
-                            directResult.state.changedFiles[
-                              directResult.state.changedFiles.length - 1
-                            ],
-                        }
-                      : {}),
-                    ...(directResult.state.noChangeReason
-                      ? { noChangeReason: directResult.state.noChangeReason }
-                      : {}),
-                    ...(failReason ? { reason: failReason } : {}),
-                    ...(directUsage && directUsage.rounds > 0
-                      ? {
-                          rounds: directUsage.rounds,
-                          promptTokens: directUsage.promptTokens,
-                          outputTokens: directUsage.outputTokens,
-                          roundPromptTokens: directUsage.roundPromptTokens,
-                          builderModel: directUsage.model,
-                        }
-                      : {}),
-                  };
-                } else {
-                  res = await executor(milestone, attempt, execCtx);
-                }
+                res = await executor(milestone, attempt, execCtx);
               } finally {
                 clearInterval(watchdogTimer);
               }
@@ -1833,8 +1927,11 @@ export class OvernightSupervisor {
 
       if (task.currentMilestoneIndex >= task.milestones.length) {
         console.log(`[task:${task.taskId}] phase=finish milestones=${task.milestones.length}`);
-        const expectedArtifacts = task.milestones.flatMap(
-          (m) => m.modifiedFiles || m.plannedFiles || []
+        const expectedArtifacts = Array.from(
+          new Set([
+            ...task.milestones.flatMap((m) => m.modifiedFiles || m.plannedFiles || []),
+            ...directChangedFiles,
+          ])
         );
         const finishVerification = verifyJobCompletion({
           workspaceRoot: effectiveRepoRoot,
@@ -1901,9 +1998,14 @@ export class OvernightSupervisor {
             | undefined;
           const adapters: VerificationAdapters =
             optsExt?.verificationAdapters || buildVerificationAdapters(effectiveRepoRoot);
-          const milestoneCommits = task.milestones
-            .map((m) => (m as Milestone & { commitSha?: string }).commitSha)
-            .filter((sha): sha is string => Boolean(sha));
+          const milestoneCommits = Array.from(
+            new Set([
+              ...task.milestones
+                .map((m) => (m as Milestone & { commitSha?: string }).commitSha)
+                .filter((sha): sha is string => Boolean(sha)),
+              ...(directCommitSha ? [directCommitSha] : []),
+            ])
+          );
           const claims: CompletionClaims = optsExt?.completionClaims || {
             commits: milestoneCommits,
             files: expectedArtifacts,
@@ -1935,17 +2037,19 @@ export class OvernightSupervisor {
             });
             console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${gateFailMsg}`);
           } else {
-            const taskChangedFiles = task.milestones.flatMap((m) =>
-              Array.isArray(m.modifiedFiles) ? m.modifiedFiles : []
-            );
+            const taskChangedFiles = [
+              ...task.milestones.flatMap((m) =>
+                Array.isArray(m.modifiedFiles) ? m.modifiedFiles : []
+              ),
+              ...directChangedFiles,
+            ];
             const taskHasDiff = task.milestones.some(
               (m) =>
                 Boolean(m.diff && m.diff.trim()) || Boolean(m.diffSummary && m.diffSummary.trim())
             );
-            const taskBankedCommits = task.milestones.reduce(
-              (sum, m) => sum + (m.bankedCommits?.length ?? 0),
-              0
-            );
+            const taskBankedCommits =
+              task.milestones.reduce((sum, m) => sum + (m.bankedCommits?.length ?? 0), 0) +
+              (directCommitSha ? 1 : 0);
             const taskPromptTotal = Math.max(
               jobPromptTokens,
               task.tokenEconomics?.promptTokens ?? 0,
@@ -1956,9 +2060,11 @@ export class OvernightSupervisor {
               task.tokenEconomics?.outputTokens ?? 0,
               task.milestones.reduce((s, m) => s + (m.tokenThroughput?.completionTokens ?? 0), 0)
             );
-            const taskNoChangeReason = task.milestones.find(
-              (m) => typeof m.noChangeReason === "string" && m.noChangeReason.trim().length > 0
-            )?.noChangeReason;
+            const taskNoChangeReason =
+              directNoChangeReason ??
+              task.milestones.find(
+                (m) => typeof m.noChangeReason === "string" && m.noChangeReason.trim().length > 0
+              )?.noChangeReason;
             const taskTruth = evaluateCompletionTruth({
               changedFiles: taskChangedFiles,
               diff: taskHasDiff ? "present" : undefined,

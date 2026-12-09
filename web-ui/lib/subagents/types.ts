@@ -227,8 +227,6 @@ export interface TaskManifest {
   autoResumeBlocked?: boolean;
   /** Structured evidence captured when the circuit breaker transitions the task to blocked. */
   blockedRecord?: CircuitBreakerBlockerRecord;
-  /** Direct-loop flag: true once the initial read-only exploration runway has run for this task. */
-  directExplorationRunwayUsed?: boolean;
 }
 
 export interface MorningReport {
