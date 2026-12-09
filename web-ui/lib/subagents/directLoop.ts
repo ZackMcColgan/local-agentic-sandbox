@@ -29,11 +29,17 @@ export interface DirectLoopEvent {
   stallState?: string;
 }
 
+export interface DirectLoopContext {
+  cwd: string;
+  taskId: string;
+  goal?: string;
+}
+
 export interface DirectLoopHooks {
   /** Emits one stream event (heartbeat/mutation/etc.) into the unified thread stream. */
   emit?: (event: DirectLoopEvent) => void;
   /** Executes one turn given accumulated messages; returns tool calls to apply. */
-  modelTurn?: (turn: number, context: string) => DirectTurnPlan;
+  modelTurn?: (turn: number, context: string) => DirectTurnPlan | Promise<DirectTurnPlan>;
   /** Runs the finish gate (defaults to runFinishGate against the worktree). */
   finish?: (ctx: { cwd: string; changedFiles: string[] }) => FinishGateResult;
   maxTurns?: number;
@@ -48,6 +54,8 @@ export interface DirectTurnPlan {
   search?: string;
   plan?: string;
   message?: string;
+  /** Explicit justification when finishing with no file mutations. */
+  noChangeReason?: string;
 }
 
 export interface DirectLoopState {
@@ -58,6 +66,7 @@ export interface DirectLoopState {
   blocked: boolean;
   finished: boolean;
   changedFiles: string[];
+  noChangeReason?: string;
   gate: FinishGateTracker;
   guard: ThreeStrikeGuard;
 }
@@ -141,15 +150,21 @@ export interface DirectLoopRunResult {
 }
 
 /** Runs the loop body; exploration turns are read-only until the cap trips. */
-export function runDirectLoop(
-  ctx: { cwd: string; taskId: string },
+export async function runDirectLoop(
+  ctx: DirectLoopContext,
   hooks: DirectLoopHooks = {}
-): DirectLoopRunResult {
+): Promise<DirectLoopRunResult> {
+  const modelTurn = hooks.modelTurn;
+  if (!modelTurn) {
+    throw new Error(
+      "Direct loop requires a modelTurn hook; refusing to run without a model planner."
+    );
+  }
   const state = createDirectLoopState();
   const emit = hooks.emit || (() => {});
-  const modelTurn = hooks.modelTurn;
   const finish = hooks.finish;
   const maxTurns = hooks.maxTurns ?? 100;
+  let lastObservation: string | null = null;
 
   while (state.turn < maxTurns && !state.finished && !state.blocked) {
     state.turn += 1;
@@ -167,8 +182,12 @@ export function runDirectLoop(
       emit({ turn: state.turn, type: "injection", message: injection });
     }
 
-    const context = buildTurnContext(state, ctx, injection);
-    const plan = modelTurn ? modelTurn(state.turn, context) : {};
+    const context = buildTurnContext(state, ctx, injection, lastObservation);
+    const plan = await modelTurn(state.turn, context);
+
+    if (typeof plan.noChangeReason === "string" && plan.noChangeReason.trim()) {
+      state.noChangeReason = plan.noChangeReason.trim();
+    }
 
     // PLAN.md capture in turns 1-3.
     const wrotePlan = (plan.writes || []).some((w) => /(^|\/)PLAN\.md$/i.test(w.path));
@@ -180,12 +199,28 @@ export function runDirectLoop(
       ? plan
       : { ...plan, writes: (plan.writes || []).filter((w) => /(^|\/)PLAN\.md$/i.test(w.path)) };
 
-    if (writablePlan.read) directReadFile(ctx, writablePlan.read);
-    if (writablePlan.search) directSearch(ctx, writablePlan.search);
-    if (writablePlan.command) {
-      directRunCommand(ctx, writablePlan.command, state.guard);
+    const observations: string[] = [];
+    if (writablePlan.read) {
+      const readRes = directReadFile(ctx, writablePlan.read);
+      observations.push(`read(${writablePlan.read}): ${readRes.output.slice(0, 2000)}`);
     }
-    applyTurnWrites(ctx, state, writablePlan, emit);
+    if (writablePlan.search) {
+      const searchRes = directSearch(ctx, writablePlan.search);
+      observations.push(`search(${writablePlan.search}): ${searchRes.output.slice(0, 2000)}`);
+    }
+    if (writablePlan.command) {
+      const cmdRes = directRunCommand(ctx, writablePlan.command, state.guard);
+      observations.push(
+        `command(${writablePlan.command}) exit=${cmdRes.exitCode ?? (cmdRes.ok ? 0 : 1)}: ${cmdRes.output.slice(0, 2000)}`
+      );
+    }
+    const writeResults = applyTurnWrites(ctx, state, writablePlan, emit);
+    for (const wr of writeResults) {
+      if (wr.diagnostics) {
+        observations.push(`write(${wr.layer}): ${wr.diagnostics.slice(0, 1000)}`);
+      }
+    }
+    lastObservation = observations.length > 0 ? observations.join("\n") : null;
 
     if (writablePlan.message && writablePlan.message.includes("FINISH")) {
       const gateResult = finish
@@ -209,10 +244,14 @@ export function runDirectLoop(
 
 function buildTurnContext(
   state: DirectLoopState,
-  ctx: { cwd: string },
-  injection: string | null
+  ctx: { cwd: string; taskId?: string; goal?: string },
+  injection: string | null,
+  lastObservation: string | null = null
 ): string {
-  const parts = [`taskId turn=${state.turn}`, `cwd=${ctx.cwd}`];
+  const parts = [`taskId=${ctx.taskId || ""} turn=${state.turn}`, `cwd=${ctx.cwd}`];
+  if (ctx.goal && ctx.goal.trim()) {
+    parts.push(`goal=${ctx.goal.trim()}`);
+  }
   if (state.turn <= READ_ONLY_TURN_CAP && !state.forcedBuildInjected) {
     parts.push(
       `READ-ONLY EXPLORATION (${state.turn}/${READ_ONLY_TURN_CAP}): no writes except PLAN.md.`
@@ -222,6 +261,12 @@ function buildTurnContext(
   }
   if (injection) parts.push(injection);
   if (!state.planWritten && state.turn >= 1 && state.turn <= 3) parts.push("Write PLAN.md now.");
+  if (state.changedFiles.length > 0) {
+    parts.push(`changedFiles=${state.changedFiles.join(", ")}`);
+  }
+  if (lastObservation) {
+    parts.push(`lastObservation:\n${lastObservation}`);
+  }
   return parts.join("\n");
 }
 
