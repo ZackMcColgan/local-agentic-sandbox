@@ -5,7 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { JobQueue, submitJob, type QueuedJob } from "../lib/jobQueue";
-import { createJobWorktree, removeJobWorktree } from "../lib/worktree";
+import {
+  createJobWorktree,
+  linkGateToolchainIntoWorktree,
+  removeJobWorktree,
+} from "../lib/worktree";
 import { resolveTurnStatusPhase } from "../lib/chatStatus";
 
 describe("AC1 sequential execution", () => {
@@ -126,5 +130,177 @@ describe("distinct executor per queued job", () => {
 
     assert.deepEqual(seenByA, ["A"]);
     assert.deepEqual(seenByB, ["B"]);
+  });
+});
+
+describe("gate toolchain worktree linking", () => {
+  function initWebUiRepo(opts: { gitignore?: string } = {}): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wt-tc-repo-"));
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: root });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: root });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: root });
+    fs.mkdirSync(path.join(root, "web-ui"), { recursive: true });
+    fs.writeFileSync(path.join(root, "web-ui", "package.json"), '{"name":"web-ui"}\n');
+    if (opts.gitignore !== undefined) {
+      fs.writeFileSync(path.join(root, ".gitignore"), opts.gitignore);
+    }
+    execFileSync("git", ["add", "."], { cwd: root });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: root });
+    return root;
+  }
+
+  function makeFakeToolchain(): string {
+    const tc = fs.mkdtempSync(path.join(os.tmpdir(), "wt-tc-bin-"));
+    fs.mkdirSync(path.join(tc, ".bin"), { recursive: true });
+    fs.writeFileSync(path.join(tc, "marker.txt"), "gate-toolchain-ok\n");
+    return tc;
+  }
+
+  it("links web-ui/node_modules and root node_modules in deployed env (NODE_ENV=production) and stays invisible to git", () => {
+    const root = initWebUiRepo({ gitignore: "node_modules\n" });
+    const tc = makeFakeToolchain();
+    try {
+      const h = createJobWorktree(root, "tc-deployed");
+      const res = linkGateToolchainIntoWorktree(h.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tc,
+      });
+      assert.equal(res.linked, true);
+      assert.equal(res.reason, "linked");
+
+      const webUiNm = path.join(h.path, "web-ui", "node_modules");
+      const rootNm = path.join(h.path, "node_modules");
+      assert.equal(fs.lstatSync(webUiNm).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(rootNm).isSymbolicLink(), true);
+      assert.equal(
+        fs.readFileSync(path.join(webUiNm, "marker.txt"), "utf8"),
+        "gate-toolchain-ok\n"
+      );
+
+      // Idempotent second call
+      const res2 = linkGateToolchainIntoWorktree(h.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tc,
+      });
+      assert.equal(res2.linked, true);
+      assert.equal(res2.reason, "already-linked");
+
+      // Git isolation: invisible to git status and never staged by git add -A
+      const status = execFileSync("git", ["status", "--porcelain", "-uall"], {
+        cwd: h.path,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(status, "", "node_modules symlinks must be invisible to git status");
+
+      execFileSync("git", ["add", "-A"], { cwd: h.path });
+      const staged = execFileSync("git", ["diff", "--cached", "--name-only"], {
+        cwd: h.path,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(staged, "", "git add -A must never stage node_modules symlinks");
+
+      // Removal must not delete toolchain target contents
+      removeJobWorktree(root, h);
+      assert.equal(
+        fs.readFileSync(path.join(tc, "marker.txt"), "utf8"),
+        "gate-toolchain-ok\n",
+        "removeJobWorktree must never delete toolchain target contents"
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(tc, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps symlinks invisible to git even when .gitignore only has trailing-slash node_modules/", () => {
+    const root = initWebUiRepo({ gitignore: "node_modules/\n" });
+    const tc = makeFakeToolchain();
+    try {
+      const h = createJobWorktree(root, "tc-legacy-gitignore");
+      const res = linkGateToolchainIntoWorktree(h.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tc,
+      });
+      assert.equal(res.linked, true);
+      const status = execFileSync("git", ["status", "--porcelain", "-uall"], {
+        cwd: h.path,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(status, "", "defense-in-depth info/exclude must hide symlinks from git status");
+      removeJobWorktree(root, h);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(tc, { recursive: true, force: true });
+    }
+  });
+
+  it("is a no-op outside deployed env (local/dev NODE_ENV unchanged)", () => {
+    const root = initWebUiRepo({ gitignore: "node_modules\n" });
+    const tc = makeFakeToolchain();
+    try {
+      const h = createJobWorktree(root, "tc-dev");
+      const resDev = linkGateToolchainIntoWorktree(h.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "development" },
+        toolchainPath: tc,
+      });
+      assert.equal(resDev.linked, false);
+      assert.equal(resDev.reason, "not-deployed");
+      assert.equal(fs.existsSync(path.join(h.path, "web-ui", "node_modules")), false);
+
+      const resUnset = linkGateToolchainIntoWorktree(h.path, {
+        baseRepoDir: root,
+        env: {},
+        toolchainPath: tc,
+      });
+      assert.equal(resUnset.linked, false);
+      assert.equal(resUnset.reason, "not-deployed");
+      removeJobWorktree(root, h);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(tc, { recursive: true, force: true });
+    }
+  });
+
+  it("real node_modules in worktree or base checkout always wins over toolchain path", () => {
+    const root = initWebUiRepo({ gitignore: "node_modules\n" });
+    const tc = makeFakeToolchain();
+    try {
+      const h1 = createJobWorktree(root, "tc-real-wt");
+      const realWtNm = path.join(h1.path, "web-ui", "node_modules");
+      fs.mkdirSync(realWtNm, { recursive: true });
+      fs.writeFileSync(path.join(realWtNm, "real.txt"), "local-dev\n");
+
+      const res1 = linkGateToolchainIntoWorktree(h1.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tc,
+      });
+      assert.equal(res1.linked, false);
+      assert.equal(res1.reason, "real-node-modules-present");
+      assert.equal(fs.lstatSync(realWtNm).isSymbolicLink(), false);
+      assert.equal(fs.readFileSync(path.join(realWtNm, "real.txt"), "utf8"), "local-dev\n");
+      removeJobWorktree(root, h1);
+
+      // Now place real node_modules in base checkout (monorepo hoisted layout)
+      fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+      const h2 = createJobWorktree(root, "tc-real-base");
+      const res2 = linkGateToolchainIntoWorktree(h2.path, {
+        baseRepoDir: root,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tc,
+      });
+      assert.equal(res2.linked, false);
+      assert.equal(res2.reason, "real-node-modules-present");
+      assert.equal(fs.existsSync(path.join(h2.path, "web-ui", "node_modules")), false);
+      removeJobWorktree(root, h2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(tc, { recursive: true, force: true });
+    }
   });
 });
