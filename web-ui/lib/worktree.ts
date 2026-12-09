@@ -17,7 +17,7 @@ export interface LinkGateToolchainOptions {
   /** Base repository checkout root; if it has a real node_modules, real node_modules wins. */
   baseRepoDir?: string;
   /** Environment override for testing (defaults to process.env). */
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string | undefined>;
   /** Gate toolchain node_modules directory override for testing. */
   toolchainPath?: string;
 }
