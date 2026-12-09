@@ -44,6 +44,8 @@ export interface StepExecutorResult {
   deliverableContent?: string;
   thinking?: string;
   reason?: string;
+  /** Explicit justification recorded when a step legitimately completes with no file changes. */
+  noChangeReason?: string;
   rounds?: number;
   promptTokens?: number;
   outputTokens?: number;
