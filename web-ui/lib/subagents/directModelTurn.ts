@@ -17,6 +17,79 @@ import type { Milestone, TaskManifest } from "./types";
  * `ThreadStore.upsertTaskProgress`).
  */
 
+export interface DirectSamplingOptions {
+  temperature: number;
+  top_p: number;
+  top_k: number;
+  min_p: number;
+  presence_penalty: number;
+  repetition_penalty: number;
+}
+
+export const DEFAULT_DIRECT_SAMPLING_OPTIONS: Readonly<DirectSamplingOptions> = {
+  temperature: 0.6,
+  top_p: 0.95,
+  top_k: 20,
+  min_p: 0.0,
+  presence_penalty: 1.0,
+  repetition_penalty: 1.0,
+};
+
+function parseSamplingNumber(
+  raw: string | undefined,
+  fallback: number,
+  bounds?: { integer?: boolean; min?: number; max?: number }
+): number {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  if (bounds?.integer && !Number.isInteger(parsed)) return fallback;
+  if (bounds?.min !== undefined && parsed < bounds.min) return fallback;
+  if (bounds?.max !== undefined && parsed > bounds.max) return fallback;
+  return parsed;
+}
+
+/**
+ * Resolves per-request sampling options for the direct loop's modelTurn.
+ * Each field is env-overridable via `DIRECT_SAMPLING_*` for post-deploy A/B runs
+ * and falls back defensively to the built-in primary defaults when unset or invalid.
+ */
+export function resolveDirectSamplingOptions(
+  env: Record<string, string | undefined> = process.env
+): DirectSamplingOptions {
+  return {
+    temperature: parseSamplingNumber(
+      env.DIRECT_SAMPLING_TEMPERATURE,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.temperature,
+      { min: 0 }
+    ),
+    top_p: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_P, DEFAULT_DIRECT_SAMPLING_OPTIONS.top_p, {
+      min: 0,
+      max: 1,
+    }),
+    top_k: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_K, DEFAULT_DIRECT_SAMPLING_OPTIONS.top_k, {
+      integer: true,
+      min: 0,
+    }),
+    min_p: parseSamplingNumber(env.DIRECT_SAMPLING_MIN_P, DEFAULT_DIRECT_SAMPLING_OPTIONS.min_p, {
+      min: 0,
+      max: 1,
+    }),
+    presence_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_PRESENCE_PENALTY,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.presence_penalty,
+      { min: -2, max: 2 }
+    ),
+    repetition_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_REPETITION_PENALTY,
+      DEFAULT_DIRECT_SAMPLING_OPTIONS.repetition_penalty,
+      { min: 0 }
+    ),
+  };
+}
+
 export interface DirectModelTurnUsage {
   rounds: number;
   promptTokens: number;
@@ -36,6 +109,8 @@ export interface ProductionDirectModelTurnOptions {
   generate?: GenerateFn;
   /** Live per-turn token usage observer. */
   onUsage?: (usage: WorkerUsageEvent) => void;
+  /** Optional env override for sampling parameters; defaults to process.env. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface DirectStreamEmitterOptions {
@@ -89,12 +164,18 @@ export function buildDirectTaskGoal(task: TaskManifest, milestone?: Milestone): 
 /**
  * Strips `<think>...</think>` blocks and markdown code fences, then extracts
  * and normalizes a `DirectTurnPlan` JSON object from model output.
+ * Never swallows parse failures silently: malformed output returns a plan
+ * carrying `parseError` (including the JSON error message) and truncated `rawOutput`.
  */
 export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
+  const truncatedRaw = rawText.trim().slice(0, 500);
   const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   const stripped = stripCodeFence(withoutThink).trim();
   if (!stripped) {
-    return {};
+    return {
+      parseError: "Empty response after stripping <think> and code-fence wrappers",
+      rawOutput: truncatedRaw,
+    };
   }
 
   let jsonCandidate = stripped;
@@ -109,12 +190,20 @@ export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonCandidate);
-  } catch {
-    return {};
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    return {
+      parseError: errMsg,
+      rawOutput: truncatedRaw,
+    };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {};
+    const kind = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+    return {
+      parseError: `Expected a JSON object, got ${kind}`,
+      rawOutput: truncatedRaw,
+    };
   }
 
   const obj = parsed as Record<string, unknown>;
@@ -142,6 +231,14 @@ export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
 
   if (typeof obj.read === "string" && obj.read.trim()) {
     plan.read = obj.read.trim();
+  }
+  if (Array.isArray(obj.reads)) {
+    const validReads = obj.reads
+      .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+      .map((r) => r.trim());
+    if (validReads.length > 0) {
+      plan.reads = validReads;
+    }
   }
   if (typeof obj.search === "string" && obj.search.trim()) {
     plan.search = obj.search.trim();
@@ -177,7 +274,8 @@ function buildDirectTurnPrompt(
     "You are an autonomous software engineer executing inside an isolated git worktree.",
     "Respond ONLY with a single valid JSON object matching this schema (no markdown fences, no prose outside JSON):",
     "{",
-    '  "read": "optional relative file path to read",',
+    '  "read": "optional relative file path to read (single file)",',
+    '  "reads": ["optional array of relative file paths to read in one turn"],',
     '  "search": "optional fixed-string query to search with git grep",',
     '  "command": "optional shell command to run in worktree",',
     '  "writes": [{ "path": "relative/path.ts", "content": "raw file text without markdown code fences" }],',
@@ -186,8 +284,10 @@ function buildDirectTurnPrompt(
     "}",
     "",
     "Rules:",
-    "- During READ-ONLY EXPLORATION turns (turns 1-10), only PLAN.md may be written; use read/search/command to understand the codebase.",
-    "- During BUILDING turns (turn 11+), write raw file contents (never wrap file content in ``` fences) and verify changes.",
+    "- During READ-ONLY EXPLORATION turns (turns 1-10), use `read`, `reads` (batch multiple files in one turn), `search`, or `command` to understand the codebase, and write PLAN.md.",
+    "- Emitting a write to any path other than PLAN.md ends exploration immediately and enters BUILDING mode.",
+    "- Once exploration ends (after a real write or after turn 10), `read`, `reads`, and `search` are CLOSED — emit `writes[]`, `command`, or FINISH/noChangeReason.",
+    "- During BUILDING turns, write raw file contents (never wrap file content in ``` fences) and verify changes.",
     "- Include FINISH in `message` only when the goal is complete.",
     "",
     goal || "Task Goal: (unspecified)",
@@ -222,13 +322,14 @@ export function createProductionDirectModelTurn(options: ProductionDirectModelTu
   const modelTurn = async (turn: number, context: string): Promise<DirectTurnPlan> => {
     const prompt = buildDirectTurnPrompt(options.goal, turn, context, recentHistory);
     const startMs = Date.now();
+    const samplingOptions = resolveDirectSamplingOptions(options.env ?? process.env);
     const result = await generate({
       model,
       prompt,
       format: "json",
       scope: options.scope,
       signal: options.signal,
-      options: { temperature: 0.1 },
+      options: { ...samplingOptions },
     });
 
     const { promptTokens, outputTokens, durationMs } = extractGenerateUsage(
@@ -265,13 +366,19 @@ export function createProductionDirectModelTurn(options: ProductionDirectModelTu
 
     const plan = parseDirectTurnPlan(rawText);
     const summaryParts: string[] = [`turn ${turn}:`];
-    if (plan.read) summaryParts.push(`read=${plan.read}`);
-    if (plan.search) summaryParts.push(`search=${plan.search}`);
-    if (plan.command) summaryParts.push(`cmd=${plan.command}`);
-    if (plan.writes && plan.writes.length > 0) {
-      summaryParts.push(`writes=[${plan.writes.map((w) => w.path).join(", ")}]`);
+    if (plan.parseError) {
+      summaryParts.push(`parse_error=${plan.parseError.slice(0, 120)}`);
+    } else {
+      if (plan.read) summaryParts.push(`read=${plan.read}`);
+      if (plan.reads && plan.reads.length > 0)
+        summaryParts.push(`reads=[${plan.reads.join(", ")}]`);
+      if (plan.search) summaryParts.push(`search=${plan.search}`);
+      if (plan.command) summaryParts.push(`cmd=${plan.command}`);
+      if (plan.writes && plan.writes.length > 0) {
+        summaryParts.push(`writes=[${plan.writes.map((w) => w.path).join(", ")}]`);
+      }
+      if (plan.message) summaryParts.push(`msg=${plan.message.slice(0, 120)}`);
     }
-    if (plan.message) summaryParts.push(`msg=${plan.message.slice(0, 120)}`);
     recentHistory.push(summaryParts.join(" "));
 
     return plan;
@@ -300,6 +407,10 @@ function mapEventToPhase(event: DirectLoopEvent): { phase: BuilderActivityPhase;
       return { phase: "editing", tool: "workspace_patch_file" };
     case "finish":
       return { phase: "testing", tool: "finish_gate" };
+    case "parse_error":
+      return { phase: "thinking" };
+    case "guardrail":
+      return { phase: "planning" };
   }
 }
 
@@ -338,7 +449,7 @@ export function createDirectStreamEmitter(
       task.journal = task.journal || [];
       task.journal.push({
         timestamp: hb.lastActivityAt,
-        role: event.type === "injection" ? "supervisor" : "builder",
+        role: event.type === "injection" || event.type === "guardrail" ? "supervisor" : "builder",
         action: `direct:${event.type}`,
         message: event.message,
         data: {

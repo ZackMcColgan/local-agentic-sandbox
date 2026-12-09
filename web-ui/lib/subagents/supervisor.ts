@@ -113,7 +113,7 @@ import {
   type VerificationAdapters,
 } from "../finishVerification";
 import { evaluatePrePrGate } from "../prePrPipeline";
-import { WorkerGitOps, ensureIsolatedWorktree } from "../git/workerGitOps";
+import { WorkerGitOps, StaleWorktreeBaseError, ensureIsolatedWorktree } from "../git/workerGitOps";
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
 import {
@@ -212,6 +212,8 @@ export interface DispatchTaskExecutorOptions {
   onHooksCreated?: (getUsage: () => DirectModelTurnUsage) => void;
   /** Optional env override for tests. */
   env?: NodeJS.ProcessEnv;
+  /** Explicit override for whether the direct loop skips its read-only exploration runway. */
+  skipExplorationRunway?: boolean;
 }
 
 /**
@@ -256,7 +258,15 @@ export function dispatchTaskExecutor(
   }
   options?.onHooksCreated?.(getUsage);
 
-  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, directHooks: hooks }, options?.env);
+  // Deliverable 3(b): The read-only runway applies once per task, not per step.
+  const skipExplorationRunway =
+    options?.skipExplorationRunway ?? Boolean(task.directExplorationRunwayUsed);
+  task.directExplorationRunwayUsed = true;
+
+  return routeTaskExecutor(
+    { cwd, taskId: task.taskId, goal, skipExplorationRunway, directHooks: hooks },
+    options?.env
+  );
 }
 
 export interface SupervisorOptions {
@@ -887,8 +897,12 @@ export class OvernightSupervisor {
         }
       } catch (gErr: unknown) {
         const errMsg = gErr instanceof Error ? gErr.message : String(gErr);
+        const isStaleBase = gErr instanceof StaleWorktreeBaseError;
         console.error(`[supervisor] GitOps bootstrap failed:`, errMsg);
-        task.status = "failed";
+        task.status = isStaleBase ? "blocked" : "failed";
+        if (isStaleBase) {
+          task.autoResumeBlocked = true;
+        }
         task.errorSummary = errMsg;
         task.parkedReason = errMsg;
         task.completedAt = new Date().toISOString();
@@ -898,7 +912,7 @@ export class OvernightSupervisor {
           message: errMsg,
         });
         this.saveCheckpoint(task);
-        console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${errMsg}`);
+        console.log(`[task:${task.taskId}] phase=terminal status=${task.status} reason=${errMsg}`);
         return task;
       }
     }
@@ -1380,7 +1394,8 @@ export class OvernightSupervisor {
                   const failReason = gateFailed
                     ? `Direct finish gate failed (${directResult.finish?.failedStep?.step || "gate"}): ${directResult.finish?.failedStep?.output || "unknown failure"}`
                     : blocked
-                      ? "Direct loop blocked after repeated finish gate failures."
+                      ? directResult.state.blockedReason ||
+                        "Direct loop blocked after repeated finish gate failures."
                       : unfinished
                         ? `Direct loop exited after ${directResult.state.turn} turns without FINISH.`
                         : undefined;

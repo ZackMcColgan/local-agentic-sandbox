@@ -412,4 +412,172 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
+
+  it("Test 8: worktree base invariant fails loudly when freshest base is older than running build SHA and parks supervisor blocked", async () => {
+    const { execFileSync } = await import("child_process");
+    const { ensureIsolatedWorktree, StaleWorktreeBaseError } =
+      await import("../lib/git/workerGitOps.js");
+    const { OvernightSupervisor } = await import("../lib/subagents/supervisor.js");
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "gitops-wt-stale-base-"));
+    const originDir = path.join(tmpBase, "origin.git");
+    const seedDir = path.join(tmpBase, "seed");
+    const localRepo = path.join(tmpBase, "local");
+    const checkpointsDir = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(checkpointsDir, { recursive: true });
+
+    const prevDeployedSha = process.env.DEPLOYED_COMMIT_SHA;
+    try {
+      execFileSync("git", ["init", "--bare", "-q", originDir]);
+      execFileSync("git", ["clone", "-q", originDir, seedDir]);
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: seedDir });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: seedDir });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: seedDir });
+      execFileSync("git", ["checkout", "-q", "-b", "develop"], { cwd: seedDir });
+      fs.writeFileSync(path.join(seedDir, "README.md"), "v1\n");
+      execFileSync("git", ["add", "."], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v1"], { cwd: seedDir });
+      execFileSync("git", ["push", "-q", "-u", "origin", "develop"], { cwd: seedDir });
+      const v1Sha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: seedDir,
+        encoding: "utf8",
+      }).trim();
+
+      // Clone localRepo while origin/develop is at v1Sha (simulates stale PVC + local bundle origin).
+      execFileSync("git", ["clone", "-q", "-b", "develop", originDir, localRepo]);
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: localRepo });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: localRepo });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: localRepo });
+
+      // Create v2Sha (the newer commit the running image was built from) on a separate branch,
+      // leaving origin/develop stuck at v1Sha.
+      fs.writeFileSync(path.join(seedDir, "feature.txt"), "v2\n");
+      execFileSync("git", ["add", "feature.txt"], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v2"], { cwd: seedDir });
+      const v2Sha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: seedDir,
+        encoding: "utf8",
+      }).trim();
+
+      // 1. Freshest origin/develop (v1Sha) is older than running build SHA (v2Sha via env) -> throws StaleWorktreeBaseError.
+      assert.throws(
+        () =>
+          ensureIsolatedWorktree({
+            baseRepoDir: localRepo,
+            taskId: "task-stale-env",
+            branchName: "feat/task-stale-env",
+            env: { DEPLOYED_COMMIT_SHA: v2Sha },
+          }),
+        (err: unknown) =>
+          err instanceof StaleWorktreeBaseError &&
+          err.message.includes(v1Sha.slice(0, 12)) &&
+          err.message.includes(v2Sha.slice(0, 12)),
+        "ensureIsolatedWorktree must throw StaleWorktreeBaseError when base is older than DEPLOYED_COMMIT_SHA"
+      );
+      assert.equal(
+        fs.existsSync(path.join(localRepo, ".worktrees", "task-stale-env")),
+        false,
+        "stale base failure must not create a worktree on disk"
+      );
+
+      // 2. Also enforced via persisted deploy-record.json image tag `v-<shortSha>-<ts>` (proof run 2 scenario).
+      const agentDir = path.join(localRepo, ".agent");
+      fs.mkdirSync(agentDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(agentDir, "deploy-record.json"),
+        JSON.stringify({
+          status: "deployed",
+          targetImage: `local-agentic-sandbox-web-ui:v-${v2Sha.slice(0, 8)}-ml9x0q`,
+          suspended: false,
+          updatedAt: new Date().toISOString(),
+        }),
+        "utf8"
+      );
+      assert.throws(
+        () =>
+          ensureIsolatedWorktree({
+            baseRepoDir: localRepo,
+            taskId: "task-stale-record",
+            branchName: "feat/task-stale-record",
+            env: {},
+          }),
+        (err: unknown) => err instanceof StaleWorktreeBaseError,
+        "ensureIsolatedWorktree must enforce invariant from deploy-record.json v-<sha> tag"
+      );
+
+      // 3. Supervisor integration: stale worktree base parks the task as blocked with the exact reason.
+      process.env.DEPLOYED_COMMIT_SHA = v2Sha;
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: checkpointsDir });
+      let stepRan = false;
+      const supResult = await supervisor.executeTaskWithRecovery(
+        {
+          taskId: "task-stale-sup",
+          goal: "Should park blocked before running",
+          toolchain: "node:22",
+          branchName: "feat/task-stale-sup",
+          status: "active",
+          enableGitOps: true,
+          milestones: [
+            {
+              id: "M1",
+              title: "Step 1",
+              description: "Never runs",
+              acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
+              status: "pending",
+              builderIterations: 0,
+              criticRounds: 0,
+            },
+          ],
+          currentMilestoneIndex: 0,
+          checkpoints: [],
+          ambiguityFlags: [],
+          journal: [],
+          startedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          repoRoot: localRepo,
+          stepExecutor: async () => {
+            stepRan = true;
+            return { status: "completed", diff: "+should not run" };
+          },
+        }
+      );
+      assert.equal(stepRan, false, "stepExecutor must never run when worktree base is stale");
+      assert.equal(supResult.status, "blocked");
+      assert.equal(supResult.autoResumeBlocked, true);
+      assert.match(supResult.parkedReason || "", /Worktree base blocked:/);
+
+      // 4. Advance origin/develop to v2Sha and v3Sha (equal and descendant of build SHA) -> succeeds!
+      execFileSync("git", ["push", "-q", "origin", "develop"], { cwd: seedDir });
+      const atBuild = ensureIsolatedWorktree({
+        baseRepoDir: localRepo,
+        taskId: "task-at-build",
+        branchName: "feat/task-at-build",
+        env: { DEPLOYED_COMMIT_SHA: v2Sha },
+      });
+      assert.equal(atBuild.baseSha, v2Sha);
+
+      fs.writeFileSync(path.join(seedDir, "newer.txt"), "v3\n");
+      execFileSync("git", ["add", "newer.txt"], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v3"], { cwd: seedDir });
+      execFileSync("git", ["push", "-q", "origin", "develop"], { cwd: seedDir });
+      const v3Sha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: seedDir,
+        encoding: "utf8",
+      }).trim();
+
+      const aheadOfBuild = ensureIsolatedWorktree({
+        baseRepoDir: localRepo,
+        taskId: "task-ahead-of-build",
+        branchName: "feat/task-ahead-of-build",
+        env: { DEPLOYED_COMMIT_SHA: v2Sha },
+      });
+      assert.equal(aheadOfBuild.baseSha, v3Sha);
+    } finally {
+      if (prevDeployedSha === undefined) delete process.env.DEPLOYED_COMMIT_SHA;
+      else process.env.DEPLOYED_COMMIT_SHA = prevDeployedSha;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
 });

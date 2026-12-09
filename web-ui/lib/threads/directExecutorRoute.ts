@@ -28,6 +28,8 @@ export interface ExecutorRouteRequest {
   taskId: string;
   /** Task/milestone goal passed into the direct loop's turn planner context. */
   goal?: string;
+  /** When true, starts the direct loop directly in building mode (skipping the read-only runway). */
+  skipExplorationRunway?: boolean;
   /** Per-run options for the direct loop; ignored by the tower path. */
   directHooks?: DirectLoopHooks;
   /** Mode override for tests; falls back to the environment variable. */
@@ -64,6 +66,14 @@ export function routeTaskExecutor(
     mode: "direct",
     isDirect: true,
     runDirect: () =>
-      runDirectLoop({ cwd: req.cwd, taskId: req.taskId, goal: req.goal }, req.directHooks || {}),
+      runDirectLoop(
+        {
+          cwd: req.cwd,
+          taskId: req.taskId,
+          goal: req.goal,
+          skipExplorationRunway: req.skipExplorationRunway,
+        },
+        req.directHooks || {}
+      ),
   };
 }

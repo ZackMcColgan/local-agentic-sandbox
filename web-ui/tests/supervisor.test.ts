@@ -1015,4 +1015,106 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
+
+  it("Test 6: two sequential direct-loop invocations for one task start the second in building mode (no runway)", async () => {
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-runway-once-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      const task: TaskManifest = {
+        taskId: `task-runway-once-${Date.now()}`,
+        goal: "Complete M1 then M2 without repeating read-only runway",
+        toolchain: "node:22",
+        branchName: "feat/runway-once",
+        status: "active",
+        enableGitOps: false,
+        milestones: [
+          {
+            id: "M1",
+            title: "First step",
+            description: "Write src/step1.ts",
+            plannedFiles: ["src/step1.ts"],
+            acceptanceCriteria: [{ id: "AC-1", assertion: "step1 written" }],
+            status: "pending",
+            builderIterations: 0,
+            criticRounds: 0,
+          },
+          {
+            id: "M2",
+            title: "Second step",
+            description: "Write src/step2.ts",
+            plannedFiles: ["src/step2.ts"],
+            acceptanceCriteria: [{ id: "AC-2", assertion: "step2 written" }],
+            status: "pending",
+            builderIterations: 0,
+            criticRounds: 0,
+          },
+        ],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const contextsByInvocation: string[][] = [];
+      let currentInvocation = -1;
+
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        stepExecutor: async () => {
+          throw new Error("Tower stepExecutor must not run in direct mode");
+        },
+        directHooks: {
+          modelTurn: async (turn, context) => {
+            if (turn === 1) {
+              currentInvocation += 1;
+              contextsByInvocation.push([]);
+            }
+            contextsByInvocation[currentInvocation].push(context);
+            if (currentInvocation === 0) {
+              // M1: write step1.ts and finish on turn 1.
+              return {
+                writes: [{ path: "src/step1.ts", content: "export const step1 = 1;\n" }],
+                message: "M1 done. FINISH",
+              };
+            }
+            // M2: first turn should already be BUILDING (no read-only runway).
+            if (turn === 1) {
+              // Verify a read-only plan on M2 turn 1 is rejected because exploration is already closed.
+              return { read: "src/step1.ts" };
+            }
+            return {
+              writes: [{ path: "src/step2.ts", content: "export const step2 = 2;\n" }],
+              message: "M2 done. FINISH",
+            };
+          },
+          finish: () => ({ ok: true, blocked: false, results: [] }),
+        },
+      });
+
+      assert.equal(result.status, "completed");
+      assert.equal(contextsByInvocation.length, 2, "must execute two direct-loop invocations");
+      // First invocation starts with READ-ONLY EXPLORATION (1/10).
+      assert.match(contextsByInvocation[0][0], /READ-ONLY EXPLORATION \(1\/10\)/);
+      // Second invocation starts immediately in BUILDING mode (no read-only runway).
+      assert.match(contextsByInvocation[1][0], /BUILDING:/);
+      assert.equal(/READ-ONLY EXPLORATION/.test(contextsByInvocation[1][0]), false);
+      // And M2 turn 1's read-only plan was rejected as exploration-closed.
+      assert.match(contextsByInvocation[1][1], /Exploration closed:/);
+      assert.equal(fs.existsSync(path.join(tmpRepo, "src", "step1.ts")), true);
+      assert.equal(fs.existsSync(path.join(tmpRepo, "src", "step2.ts")), true);
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
 });

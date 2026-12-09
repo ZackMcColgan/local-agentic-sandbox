@@ -14,6 +14,11 @@ import { runFinishGate, FinishGateTracker, type FinishGateResult } from "./direc
 
 export const READ_ONLY_TURN_CAP = 10;
 export const MUTATIONS_PER_WIP_COMMIT = 3;
+export const MAX_CONSECUTIVE_NON_WRITE_TURNS = 3;
+export const MAX_CONSECUTIVE_PARSE_FAILURES = 3;
+
+export const EXPLORATION_CLOSED_OBSERVATION =
+  "Exploration closed: emit writes[] (or a command, or finish with noChangeReason) — read/search are disabled.";
 
 export const FORCED_BUILD_INJECTION = [
   "The read-only exploration cap (10 turns) is reached. Stop exploring.",
@@ -23,7 +28,15 @@ export const FORCED_BUILD_INJECTION = [
 
 export interface DirectLoopEvent {
   turn: number;
-  type: "injection" | "heartbeat" | "mutation" | "commit" | "write_reject" | "finish";
+  type:
+    | "injection"
+    | "heartbeat"
+    | "mutation"
+    | "commit"
+    | "write_reject"
+    | "finish"
+    | "parse_error"
+    | "guardrail";
   message: string;
   /** Stream heartbeat payload for the unified thread stream. */
   stallState?: string;
@@ -33,6 +46,8 @@ export interface DirectLoopContext {
   cwd: string;
   taskId: string;
   goal?: string;
+  /** When true, skips the read-only exploration runway and starts immediately in building mode. */
+  skipExplorationRunway?: boolean;
 }
 
 export interface DirectLoopHooks {
@@ -51,11 +66,17 @@ export interface DirectTurnPlan {
   writes?: Array<{ path: string; content: string }>;
   command?: string;
   read?: string;
+  /** Multi-read list executed in the same turn (alongside back-compatible singular `read`). */
+  reads?: string[];
   search?: string;
   plan?: string;
   message?: string;
   /** Explicit justification when finishing with no file mutations. */
   noChangeReason?: string;
+  /** Structured parse failure surfaced by parseDirectTurnPlan / modelTurn. */
+  parseError?: string;
+  /** Truncated raw model output associated with a parseError (for non-silent logging). */
+  rawOutput?: string;
 }
 
 export interface DirectLoopState {
@@ -63,26 +84,47 @@ export interface DirectLoopState {
   mutations: number;
   planWritten: boolean;
   forcedBuildInjected: boolean;
+  explorationEnded: boolean;
   blocked: boolean;
+  blockedReason?: string;
   finished: boolean;
   changedFiles: string[];
   noChangeReason?: string;
+  consecutiveNonWriteTurns: number;
+  consecutiveParseFailures: number;
+  /** Per-run ledger keyed by `${action}:${normalizedTarget}` -> first turn executed. */
+  actionLedger: Map<string, number>;
   gate: FinishGateTracker;
   guard: ThreeStrikeGuard;
 }
 
-export function createDirectLoopState(): DirectLoopState {
+export function actionLedgerKey(action: "read" | "search", target: string): string {
+  return `${action}:${target.trim()}`;
+}
+
+export function createDirectLoopState(options?: {
+  skipExplorationRunway?: boolean;
+}): DirectLoopState {
+  const skipRunway = Boolean(options?.skipExplorationRunway);
   return {
     turn: 0,
     mutations: 0,
     planWritten: false,
-    forcedBuildInjected: false,
+    forcedBuildInjected: skipRunway,
+    explorationEnded: skipRunway,
     blocked: false,
     finished: false,
     changedFiles: [],
+    consecutiveNonWriteTurns: 0,
+    consecutiveParseFailures: 0,
+    actionLedger: new Map<string, number>(),
     gate: new FinishGateTracker(),
     guard: new ThreeStrikeGuard(),
   };
+}
+
+function isPlanFilePath(filePath: string): boolean {
+  return /(^|[\\/])PLAN\.md$/i.test(filePath.trim());
 }
 
 /** Apply one turn's writes through the hybrid land-then-repair gateway. */
@@ -134,8 +176,12 @@ function gitWipCommit(cwd: string, mutations: number): void {
 
 /** Injects PLAN.md requirement in turns 1-3 and the forced-build injection at turn 11. */
 export function turnInjectionForTurn(turn: number, state: DirectLoopState): string | null {
+  if (state.explorationEnded) {
+    return null;
+  }
   if (turn >= READ_ONLY_TURN_CAP + 1 && !state.forcedBuildInjected) {
     state.forcedBuildInjected = true;
+    state.explorationEnded = true;
     return FORCED_BUILD_INJECTION;
   }
   if (turn >= 1 && turn <= 3 && !state.planWritten) {
@@ -160,7 +206,7 @@ export async function runDirectLoop(
       "Direct loop requires a modelTurn hook; refusing to run without a model planner."
     );
   }
-  const state = createDirectLoopState();
+  const state = createDirectLoopState({ skipExplorationRunway: ctx.skipExplorationRunway });
   const emit = hooks.emit || (() => {});
   const finish = hooks.finish;
   const maxTurns = hooks.maxTurns ?? 100;
@@ -185,28 +231,130 @@ export async function runDirectLoop(
     const context = buildTurnContext(state, ctx, injection, lastObservation);
     const plan = await modelTurn(state.turn, context);
 
+    // Deliverable 2(c): Parse-failure strikes (never silent).
+    if (typeof plan.parseError === "string" && plan.parseError.trim().length > 0) {
+      const parseErr = plan.parseError.trim();
+      state.consecutiveParseFailures += 1;
+      const rawSnippet =
+        typeof plan.rawOutput === "string" ? plan.rawOutput.trim().slice(0, 400) : "";
+      emit({
+        turn: state.turn,
+        type: "parse_error",
+        message: `Malformed turn plan (${state.consecutiveParseFailures}/${MAX_CONSECUTIVE_PARSE_FAILURES}): ${parseErr}${rawSnippet ? ` | raw=${rawSnippet}` : ""}`,
+      });
+      lastObservation = `Your last reply was not a valid plan JSON object: ${parseErr}`;
+      if (state.consecutiveParseFailures >= MAX_CONSECUTIVE_PARSE_FAILURES) {
+        state.blocked = true;
+        state.blockedReason = `Direct loop blocked after ${state.consecutiveParseFailures} consecutive malformed plan JSON replies (last error: ${parseErr}).`;
+        emit({
+          turn: state.turn,
+          type: "guardrail",
+          message: state.blockedReason,
+        });
+      }
+      continue;
+    }
+    state.consecutiveParseFailures = 0;
+
     if (typeof plan.noChangeReason === "string" && plan.noChangeReason.trim()) {
       state.noChangeReason = plan.noChangeReason.trim();
     }
 
     // PLAN.md capture in turns 1-3.
-    const wrotePlan = (plan.writes || []).some((w) => /(^|\/)PLAN\.md$/i.test(w.path));
+    const wrotePlan = (plan.writes || []).some((w) => isPlanFilePath(w.path));
     if (wrotePlan) state.planWritten = true;
 
-    // Read-only exploration cap: no writes allowed before turn 11.
-    const explorationOver = state.turn > READ_ONLY_TURN_CAP || state.forcedBuildInjected;
+    // Deliverable 3(a): A pre-cap real (non-PLAN.md) write ends exploration immediately.
+    const hasRealWrite = (plan.writes || []).some((w) => !isPlanFilePath(w.path));
+    if (!state.explorationEnded && hasRealWrite) {
+      state.explorationEnded = true;
+      emit({
+        turn: state.turn,
+        type: "injection",
+        message: "Real write emitted during exploration; entering building mode immediately.",
+      });
+    }
+
+    // Read-only exploration cap: ends at turn 11, on skipExplorationRunway, or on first real write.
+    const explorationOver =
+      state.explorationEnded || state.turn > READ_ONLY_TURN_CAP || state.forcedBuildInjected;
+    if (explorationOver) {
+      state.explorationEnded = true;
+    }
+
+    const hasWrites = Array.isArray(plan.writes) && plan.writes.length > 0;
+    const hasCommand = typeof plan.command === "string" && plan.command.trim().length > 0;
+    const hasFinish = typeof plan.message === "string" && plan.message.includes("FINISH");
+    const hasNoChangeReason =
+      typeof plan.noChangeReason === "string" && plan.noChangeReason.trim().length > 0;
+
+    // Deliverable 2(a): Post-cap enforcement + consecutive non-write streak breaker.
+    if (explorationOver) {
+      if (!hasWrites && !hasCommand && !hasFinish && !hasNoChangeReason) {
+        state.consecutiveNonWriteTurns += 1;
+        lastObservation = EXPLORATION_CLOSED_OBSERVATION;
+        emit({
+          turn: state.turn,
+          type: "guardrail",
+          message: `Post-cap non-write plan rejected (streak ${state.consecutiveNonWriteTurns}/${MAX_CONSECUTIVE_NON_WRITE_TURNS}). ${EXPLORATION_CLOSED_OBSERVATION}`,
+        });
+        if (state.consecutiveNonWriteTurns >= MAX_CONSECUTIVE_NON_WRITE_TURNS) {
+          state.blocked = true;
+          state.blockedReason = `Direct loop blocked: consecutive non-write streak reached ${state.consecutiveNonWriteTurns} after exploration closed.`;
+          emit({
+            turn: state.turn,
+            type: "guardrail",
+            message: state.blockedReason,
+          });
+        }
+        continue;
+      }
+      if (hasWrites || hasCommand) {
+        state.consecutiveNonWriteTurns = 0;
+      }
+    }
+
     const writablePlan: DirectTurnPlan = explorationOver
       ? plan
-      : { ...plan, writes: (plan.writes || []).filter((w) => /(^|\/)PLAN\.md$/i.test(w.path)) };
+      : { ...plan, writes: (plan.writes || []).filter((w) => isPlanFilePath(w.path)) };
 
     const observations: string[] = [];
-    if (writablePlan.read) {
-      const readRes = directReadFile(ctx, writablePlan.read);
-      observations.push(`read(${writablePlan.read}): ${readRes.output.slice(0, 2000)}`);
-    }
-    if (writablePlan.search) {
-      const searchRes = directSearch(ctx, writablePlan.search);
-      observations.push(`search(${writablePlan.search}): ${searchRes.output.slice(0, 2000)}`);
+    if (!explorationOver) {
+      // Deliverable 3(c): Execute singular `read` (back-compatible) and every path in `reads[]`.
+      const requestedReads: string[] = [];
+      if (typeof writablePlan.read === "string" && writablePlan.read.trim()) {
+        requestedReads.push(writablePlan.read.trim());
+      }
+      if (Array.isArray(writablePlan.reads)) {
+        for (const r of writablePlan.reads) {
+          if (typeof r === "string" && r.trim()) {
+            requestedReads.push(r.trim());
+          }
+        }
+      }
+      for (const target of requestedReads) {
+        const key = actionLedgerKey("read", target);
+        const prevTurn = state.actionLedger.get(key);
+        if (prevTurn !== undefined) {
+          observations.push(`Already read ${target} on turn ${prevTurn} — proceed to writes[].`);
+        } else {
+          const readRes = directReadFile(ctx, target);
+          state.actionLedger.set(key, state.turn);
+          observations.push(`read(${target}): ${readRes.output.slice(0, 2000)}`);
+        }
+      }
+      if (writablePlan.search) {
+        const query = writablePlan.search.trim();
+        const key = actionLedgerKey("search", query);
+        const prevTurn = state.actionLedger.get(key);
+        if (prevTurn !== undefined) {
+          observations.push(`Already searched ${query} on turn ${prevTurn} — proceed to writes[].`);
+        } else {
+          const searchRes = directSearch(ctx, query);
+          state.actionLedger.set(key, state.turn);
+          observations.push(`search(${query}): ${searchRes.output.slice(0, 2000)}`);
+        }
+      }
     }
     if (writablePlan.command) {
       const cmdRes = directRunCommand(ctx, writablePlan.command, state.guard);
@@ -234,7 +382,10 @@ export async function runDirectLoop(
       state.finished = true;
       if (!gateResult.ok) {
         const blocked = state.gate.record(gateResult);
-        if (blocked) state.blocked = true;
+        if (blocked) {
+          state.blocked = true;
+          state.blockedReason = "Direct loop blocked after repeated finish gate failures.";
+        }
       }
       return { state, finish: gateResult };
     }
@@ -252,7 +403,7 @@ function buildTurnContext(
   if (ctx.goal && ctx.goal.trim()) {
     parts.push(`goal=${ctx.goal.trim()}`);
   }
-  if (state.turn <= READ_ONLY_TURN_CAP && !state.forcedBuildInjected) {
+  if (!state.explorationEnded && state.turn <= READ_ONLY_TURN_CAP && !state.forcedBuildInjected) {
     parts.push(
       `READ-ONLY EXPLORATION (${state.turn}/${READ_ONLY_TURN_CAP}): no writes except PLAN.md.`
     );
@@ -260,7 +411,9 @@ function buildTurnContext(
     parts.push("BUILDING: write code and verify with pinned tools.");
   }
   if (injection) parts.push(injection);
-  if (!state.planWritten && state.turn >= 1 && state.turn <= 3) parts.push("Write PLAN.md now.");
+  if (!state.explorationEnded && !state.planWritten && state.turn >= 1 && state.turn <= 3) {
+    parts.push("Write PLAN.md now.");
+  }
   if (state.changedFiles.length > 0) {
     parts.push(`changedFiles=${state.changedFiles.join(", ")}`);
   }
