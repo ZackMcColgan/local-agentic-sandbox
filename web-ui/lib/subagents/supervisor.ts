@@ -113,7 +113,7 @@ import {
   type VerificationAdapters,
 } from "../finishVerification";
 import { evaluatePrePrGate } from "../prePrPipeline";
-import { WorkerGitOps, ensureIsolatedWorktree } from "../git/workerGitOps";
+import { WorkerGitOps, StaleWorktreeBaseError, ensureIsolatedWorktree } from "../git/workerGitOps";
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
 import {
@@ -897,8 +897,12 @@ export class OvernightSupervisor {
         }
       } catch (gErr: unknown) {
         const errMsg = gErr instanceof Error ? gErr.message : String(gErr);
+        const isStaleBase = gErr instanceof StaleWorktreeBaseError;
         console.error(`[supervisor] GitOps bootstrap failed:`, errMsg);
-        task.status = "failed";
+        task.status = isStaleBase ? "blocked" : "failed";
+        if (isStaleBase) {
+          task.autoResumeBlocked = true;
+        }
         task.errorSummary = errMsg;
         task.parkedReason = errMsg;
         task.completedAt = new Date().toISOString();
@@ -908,7 +912,7 @@ export class OvernightSupervisor {
           message: errMsg,
         });
         this.saveCheckpoint(task);
-        console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${errMsg}`);
+        console.log(`[task:${task.taskId}] phase=terminal status=${task.status} reason=${errMsg}`);
         return task;
       }
     }

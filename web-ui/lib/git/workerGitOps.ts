@@ -4,6 +4,8 @@ import path from "path";
 import { promisify } from "util";
 import { RunLedger, getSharedRunLedger } from "../ledger/runLedger";
 import { linkGateToolchainIntoWorktree } from "../worktree";
+import { resolveDeployedCommitSha } from "../deploy/selfDeployVerified";
+import { readDeployRecord } from "../deploy/deployRecordStore";
 
 const execFileAsync = promisify(execFile);
 
@@ -38,6 +40,10 @@ export interface IsolatedWorktreeOptions {
   baseRepoDir: string;
   taskId: string;
   branchName: string;
+  /** Optional explicit running build SHA override (otherwise resolved from env / build-info / deploy-record). */
+  runningBuildSha?: string;
+  /** Optional env override for build SHA resolution in tests. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface IsolatedWorktreeResult {
@@ -45,6 +51,123 @@ export interface IsolatedWorktreeResult {
   branchName: string;
   baseSha?: string;
   reused: boolean;
+}
+
+export class StaleWorktreeBaseError extends Error {
+  readonly baseSha: string;
+  readonly runningBuildSha: string;
+
+  constructor(baseSha: string, runningBuildSha: string, detail?: string) {
+    super(
+      `Worktree base blocked: freshest resolvable base commit ${baseSha.slice(0, 12)} is older than running build SHA ${runningBuildSha.slice(0, 12)}${detail ? ` (${detail})` : ""}. Update the workspace checkout/bundle before launching tasks.`
+    );
+    this.name = "StaleWorktreeBaseError";
+    this.baseSha = baseSha;
+    this.runningBuildSha = runningBuildSha;
+  }
+}
+
+/**
+ * Extracts a commit SHA from a deployed image reference/tag such as
+ * `local-agentic-sandbox-web-ui:v-5a216a14-ml9x0q` or `v-d63c477`.
+ */
+export function extractCommitShaFromImageTag(imageRef?: string): string | null {
+  if (typeof imageRef !== "string" || !imageRef.trim()) return null;
+  const tagPart = imageRef.trim().split(":").pop() ?? "";
+  const vPrefixed = /(?:^|[-_])v-([0-9a-f]{7,40})(?:[-_]|$)/i.exec(tagPart);
+  if (vPrefixed) return vPrefixed[1].toLowerCase();
+  const trailing = /(?:^|[-_])([0-9a-f]{7,40})$/i.exec(tagPart);
+  return trailing ? trailing[1].toLowerCase() : null;
+}
+
+/**
+ * Resolves the source commit SHA that the running process was built from.
+ * Checks explicit override, existing `resolveDeployedCommitSha` (DEPLOYED_COMMIT_SHA /
+ * BUILD_COMMIT_SHA / GIT_SHA / build-info.json), image tag env vars, and the persisted
+ * deploy record (`<baseRepoDir>/.agent/deploy-record.json`).
+ */
+export function resolveRunningBuildSha(options?: {
+  runningBuildSha?: string;
+  env?: Record<string, string | undefined>;
+  baseRepoDir?: string;
+  buildInfoPath?: string;
+}): string | null {
+  const explicit = options?.runningBuildSha?.trim() || "";
+  if (/^[0-9a-f]{7,40}$/i.test(explicit)) {
+    return explicit.toLowerCase();
+  }
+  const env = options?.env ?? process.env;
+  const fromDeployed = resolveDeployedCommitSha(env, options?.buildInfoPath);
+  if (fromDeployed) {
+    return fromDeployed;
+  }
+  const fromImageEnv =
+    extractCommitShaFromImageTag(env.DEPLOYED_IMAGE) ||
+    extractCommitShaFromImageTag(env.WEB_UI_IMAGE) ||
+    extractCommitShaFromImageTag(env.IMAGE_TAG);
+  if (fromImageEnv) {
+    return fromImageEnv;
+  }
+  if (options?.baseRepoDir) {
+    const recordPath = path.join(options.baseRepoDir, ".agent", "deploy-record.json");
+    const record = readDeployRecord(recordPath);
+    if (
+      record?.targetImage &&
+      record.status !== "failed" &&
+      record.status !== "rolled_back_suspended"
+    ) {
+      const fromRecord = extractCommitShaFromImageTag(record.targetImage);
+      if (fromRecord) {
+        return fromRecord;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Enforces the Deliverable 4 worktree base invariant: a task worktree's base commit
+ * must not be older than the source commit the running code was built from.
+ * Throws `StaleWorktreeBaseError` if `runningBuildSha` is known and is not an ancestor
+ * of (or equal to) `baseSha` in `repoDir`.
+ */
+export function assertWorktreeBaseNotOlderThanBuild(
+  repoDir: string,
+  baseSha: string | undefined,
+  runningBuildSha: string | null
+): void {
+  if (!runningBuildSha) return;
+  const normBuild = runningBuildSha.trim().toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(normBuild)) return;
+
+  const normBase = (baseSha || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(normBase)) {
+    throw new StaleWorktreeBaseError(
+      baseSha || "unknown",
+      normBuild,
+      "could not resolve worktree base commit SHA"
+    );
+  }
+
+  const minLen = Math.min(normBase.length, normBuild.length);
+  if (minLen >= 7 && normBase.slice(0, minLen) === normBuild.slice(0, minLen)) {
+    return;
+  }
+
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", normBuild, normBase], {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err: unknown) {
+    const e = err as { status?: number };
+    const detail =
+      e?.status === 1
+        ? "running build commit is not an ancestor of base commit"
+        : "running build commit is absent from workspace git history";
+    throw new StaleWorktreeBaseError(normBase, normBuild, detail);
+  }
 }
 
 /**
@@ -57,10 +180,17 @@ export interface IsolatedWorktreeResult {
  *   silently branching from a stale local ref.
  * - When no `origin` remote is configured (e.g. isolated local-only repos in
  *   tests), falls back to local `develop` or `HEAD`.
+ * - Enforces that the resolved base commit is not older than the running build
+ *   SHA (throws `StaleWorktreeBaseError` before creating the worktree if stale).
  * - Idempotent when resuming an existing task worktree (`reused: true`).
  */
 export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): IsolatedWorktreeResult {
   const { baseRepoDir, taskId, branchName } = options;
+  const runningBuildSha = resolveRunningBuildSha({
+    runningBuildSha: options.runningBuildSha,
+    env: options.env,
+    baseRepoDir,
+  });
   const safeId = taskId.replace(/[^a-zA-Z0-9._-]/g, "-");
   const worktreesRoot = path.join(baseRepoDir, ".worktrees");
   const worktreePath = path.join(worktreesRoot, safeId);
@@ -74,6 +204,7 @@ export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): Isolat
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
     } catch {}
+    assertWorktreeBaseNotOlderThanBuild(worktreePath, baseSha, runningBuildSha);
     linkGateToolchainIntoWorktree(worktreePath, { baseRepoDir });
     return { worktreePath, branchName, baseSha, reused: true };
   }
@@ -148,6 +279,8 @@ export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): Isolat
       } catch {}
     }
   }
+
+  assertWorktreeBaseNotOlderThanBuild(baseRepoDir, baseSha, runningBuildSha);
 
   execFileSync("git", ["worktree", "add", "-B", branchName, worktreePath, localRef], {
     cwd: baseRepoDir,
