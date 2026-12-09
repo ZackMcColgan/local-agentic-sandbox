@@ -26,7 +26,11 @@ import {
 } from "@/config/models";
 import { parseAttachment } from "@/lib/fileParser";
 import { TelemetryTracer } from "@/lib/telemetry";
-import { resolveEffectiveReasoningEffort } from "@/lib/chatUtils";
+import {
+  isLegacyGyroModelId,
+  resolveEffectiveReasoningEffort,
+  resolveServableModelId,
+} from "@/lib/chatUtils";
 import { MAX_WEB_RESEARCH_CALLS } from "@/lib/contextBudget";
 import { JobQueue } from "@/lib/jobQueue";
 import { serializeTurn } from "@/lib/chatTurnGate";
@@ -58,7 +62,7 @@ let chatTurnSeq = 0;
 const resolveJobRepoRoot = () =>
   process.env.HOST_REPO_ROOT ||
   path.resolve(process.cwd(), fs.existsSync(path.join(process.cwd(), "web-ui")) ? "." : "..");
-const DEFAULT_MODEL = process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL;
+const resolveDefaultModel = () => resolveServableModelId(process.env.MODEL_NAME);
 const ADVERTISED_TOOLS = new Set([
   "search_web",
   "fetch_webpage_markdown",
@@ -163,6 +167,7 @@ export async function POST(req: NextRequest) {
     });
 
     // 1. Resolve Active Model via Tri-Mode Dispatcher
+    const defaultModel = resolveDefaultModel();
     let activeModel = requestedModel;
     const triageComplexityResult: "SIMPLE_EXECUTION" | "DEEP_SYNTHESIS" | null = null;
     let invalidRequestedModel: string | null = null;
@@ -171,12 +176,13 @@ export async function POST(req: NextRequest) {
       !activeModel ||
       activeModel === "auto" ||
       activeModel === "Swift-1.5-Qwen3.8-27B-IQ3_XS" ||
-      activeModel === "swift-15-27b-mtp"
+      activeModel === "swift-15-27b-mtp" ||
+      isLegacyGyroModelId(activeModel)
     ) {
-      // Zero VRAM eviction: auto, flash, and pro modes route directly to configured DEFAULT_MODEL
-      activeModel = DEFAULT_MODEL;
+      // Zero VRAM eviction: auto, flash, pro, and legacy gyro aliases route directly to configured installed model
+      activeModel = defaultModel;
     } else if (
-      activeModel !== DEFAULT_MODEL &&
+      activeModel !== defaultModel &&
       activeModel !== DEFAULT_PRIMARY_MODEL &&
       activeModel !== DEFAULT_SUBAGENT_MODEL &&
       !getModelProfile(activeModel)

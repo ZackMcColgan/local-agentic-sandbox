@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PRIMARY_MODEL,
   isReasoningEffortSupported,
   getModelProfile,
   type ReasoningEffort,
@@ -355,7 +356,61 @@ export function bufferSentenceStream(accumulatedText: string): {
   };
 }
 
-export function canonicalizeModelId(modelId?: string | null): string {
+/**
+ * Returns true when a model identifier refers to a legacy unserved gyro/flash-next
+ * alias that must resolve to the installed default model.
+ */
+export function isLegacyGyroModelId(modelId?: string | null): boolean {
+  if (!modelId) return false;
+  const lower = modelId
+    .trim()
+    .toLowerCase()
+    .replace(/:latest$/, "");
+  return lower.includes("flash-next") || lower.includes("gyro-s") || lower.includes("gyro");
+}
+
+function resolveDefaultServableModel(fallbackDefault?: string): string {
+  const candidates = [
+    fallbackDefault,
+    typeof process !== "undefined" ? process.env?.MODEL_NAME : undefined,
+    DEFAULT_PRIMARY_MODEL,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === "auto") continue;
+    if (isLegacyGyroModelId(trimmed)) continue;
+    return trimmed;
+  }
+  return DEFAULT_PRIMARY_MODEL;
+}
+
+/**
+ * Resolves a requested or configured model id into a servable engine model id.
+ * Empty values, "auto", legacy swift-1.5 aliases, and legacy gyro/flash-next
+ * names all resolve to the installed default model (honoring MODEL_NAME when
+ * set to a servable id).
+ */
+export function resolveServableModelId(modelId?: string | null, fallbackDefault?: string): string {
+  const defaultModel = resolveDefaultServableModel(fallbackDefault);
+  if (!modelId || !modelId.trim()) {
+    return defaultModel;
+  }
+  const trimmed = modelId.trim();
+  const lower = trimmed.toLowerCase().replace(/:latest$/, "");
+  if (
+    lower === "auto" ||
+    lower === "swift-1.5-qwen3.8-27b-iq3_xs" ||
+    lower === "swift-15-27b-mtp" ||
+    isLegacyGyroModelId(trimmed)
+  ) {
+    return defaultModel;
+  }
+  return trimmed;
+}
+
+export function canonicalizeModelId(modelId?: string | null, fallbackDefault?: string): string {
   if (!modelId) return "";
   const lower = modelId
     .trim()
@@ -364,8 +419,10 @@ export function canonicalizeModelId(modelId?: string | null): string {
   if (lower.includes("swift-1.5") || lower.includes("swift-15") || lower === "swift-1.5") {
     return "swift-1.5-qwen3.8-27b-iq3_xs";
   }
-  if (lower.includes("flash-next") || lower.includes("gyro-s") || lower.includes("gyro")) {
-    return "qwen3.8-flash-next-gyro-gyro-s";
+  if (isLegacyGyroModelId(lower)) {
+    return resolveDefaultServableModel(fallbackDefault)
+      .toLowerCase()
+      .replace(/:latest$/, "");
   }
   if (lower.includes("qwen3.8:27b") || lower === "qwen3.8") {
     return "qwen3.8:27b-q3_k_m";
@@ -377,8 +434,8 @@ export function canonicalizeModelId(modelId?: string | null): string {
 }
 
 export function formatModelDisplayLabel(modelId?: string | null): string {
+  if (isLegacyGyroModelId(modelId)) return "Flash-Next";
   const canon = canonicalizeModelId(modelId);
-  if (canon === "qwen3.8-flash-next-gyro-gyro-s") return "Flash-Next";
   if (canon === "swift-1.5-qwen3.8-27b-iq3_xs") return "Swift-1.5";
   if (canon === "qwen3.8:27b-q3_k_m") return "qwen3.8";
   if (canon === "gemma4:e4b") return "gemma4:e4b";

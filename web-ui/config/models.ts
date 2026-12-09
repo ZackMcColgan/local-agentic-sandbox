@@ -36,29 +36,29 @@ export const AGENT_MODES: Record<AgentMode, AgentModeConfig> = {
     label: "Auto",
     badgeLabel: "Auto (Hierarchical)",
     description:
-      "Hierarchical routing: Flash (~80 t/s) triage with automated escalation to Pro on deep synthesis or test failures.",
-    defaultModel: "qwen3.8-flash-next-gyro-gyro-s",
+      "Hierarchical routing: fast triage with automated escalation on deep synthesis or test failures.",
+    defaultModel: "qwen4-35b-a3b-ud-iq3_xxs",
   },
   flash: {
     id: "flash",
     label: "Flash",
-    badgeLabel: "Flash-Next (Gyro-S)",
-    description: "Ultra-fast execution and native multimodal vision via Flash-Next (Gyro-S).",
-    defaultModel: "qwen3.8-flash-next-gyro-gyro-s",
+    badgeLabel: "Qwen4 35B-A3B",
+    description: "Fast execution and native multimodal vision on the installed local model.",
+    defaultModel: "qwen4-35b-a3b-ud-iq3_xxs",
   },
   pro: {
     id: "pro",
     label: "Pro",
-    badgeLabel: "Pro (Flash-Next)",
+    badgeLabel: "Pro (Qwen4 35B-A3B)",
     description:
-      "Deep reasoning, complete multi-module refactoring, and root-cause analysis via Flash-Next (Gyro-S).",
-    defaultModel: "qwen3.8-flash-next-gyro-gyro-s",
+      "Deep reasoning, complete multi-module refactoring, and root-cause analysis on the installed local model.",
+    defaultModel: "qwen4-35b-a3b-ud-iq3_xxs",
   },
 };
 
 export const DEFAULT_AGENT_MODE: AgentMode = "auto";
-export const DEFAULT_PRIMARY_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
-export const DEFAULT_SUBAGENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
+export const DEFAULT_PRIMARY_MODEL = "qwen4-35b-a3b-ud-iq3_xxs";
+export const DEFAULT_SUBAGENT_MODEL = "qwen4-35b-a3b-ud-iq3_xxs";
 
 export const PRESET_MODEL_PROFILES: ModelProfile[] = [
   {

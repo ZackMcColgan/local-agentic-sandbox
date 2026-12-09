@@ -21,7 +21,7 @@ import { AboutZone } from "./settings/AboutZone";
 import { TracesZone } from "./settings/TracesZone";
 import { DangerZone } from "./settings/DangerZone";
 import { SchedulesPanel } from "./SchedulesPanel";
-import type { ReasoningEffort } from "../config/models";
+import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../config/models";
 
 export {
   getHostCardPresentation,
@@ -30,8 +30,6 @@ export {
   type HostCardPresentation,
   type DeployHistoryItem,
 };
-
-const DEFAULT_PRIMARY_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
 
 export interface SettingsViewProps {
   onBack?: () => void;

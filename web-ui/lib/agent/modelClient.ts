@@ -1,4 +1,5 @@
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
+import { isLegacyGyroModelId, resolveServableModelId } from "../chatUtils";
 import { LlamaCppProvider, resolveLLMEngine, type LLMChatMessage } from "../llm/provider";
 import { resolveLlmBaseUrl, resolveWorkerTimeoutMs } from "../subagents/llmClient";
 
@@ -300,12 +301,13 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
   });
 
   return async (request: AgentModelRequest): Promise<AgentModelTurn> => {
-    const model =
+    const rawModel =
       request.model ||
       options.model ||
       env.BUILDER_MODEL ||
       env.MODEL_NAME ||
       DEFAULT_PRIMARY_MODEL;
+    const model = isLegacyGyroModelId(rawModel) ? resolveServableModelId(env.MODEL_NAME) : rawModel;
 
     const resolvedSampling: AgentSamplingOptions = {
       ...resolveAgentSamplingOptions(env),

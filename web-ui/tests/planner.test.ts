@@ -185,11 +185,11 @@ describe("Phase 1 — Planner Worker Suite", () => {
         generate: mockGenerate,
       });
 
-      // DEFAULT_PRIMARY_MODEL = resident engine (qwen3.8-flash-next-gyro-gyro-s)
+      // DEFAULT_PRIMARY_MODEL = installed local model (qwen4-35b-a3b-ud-iq3_xxs)
       assert.equal(
         capturedModel,
-        "qwen3.8-flash-next-gyro-gyro-s",
-        "Planner must default to qwen3.8-flash-next-gyro-gyro-s"
+        "qwen4-35b-a3b-ud-iq3_xxs",
+        "Planner must default to qwen4-35b-a3b-ud-iq3_xxs"
       );
 
       // Verify no occurrences of qwen3.8 remain in lib/subagents/
