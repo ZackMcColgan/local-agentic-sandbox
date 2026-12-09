@@ -116,14 +116,21 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
   assert.equal(turnInjectionForTurn(state.turn, state), null, "injected once only");
 });
 
-test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations, FINISH runs the gate", async () => {
+test("loop run: 10-turn exploration cap fires forced-build injection at turn 11, WIP commits every 3 mutations, FINISH runs the gate", async () => {
   const root = tmpRoot();
-  const plans: DirectTurnPlan[] = Array.from({ length: 12 }, () => ({
-    writes: [{ path: "src/app.ts", content: "export const a = 1;\n" }],
-    message: "",
-  }));
-  plans[1].writes = [{ path: "PLAN.md", content: "# PLAN\n" }];
-  plans[11].message = "FINISH";
+  const plans: DirectTurnPlan[] = Array.from({ length: 13 }, (_, idx) => {
+    const turn = idx + 1;
+    if (turn === 2) {
+      return { writes: [{ path: "PLAN.md", content: "# PLAN\n" }], message: "" };
+    }
+    if (turn <= READ_ONLY_TURN_CAP) {
+      return { read: `probe-${turn}.txt`, message: "" };
+    }
+    return {
+      writes: [{ path: "src/app.ts", content: `export const a = ${turn};\n` }],
+      message: turn === 13 ? "FINISH" : "",
+    };
+  });
   const events: DirectLoopEvent[] = [];
   let gateCalls = 0;
   const seenContexts: string[] = [];
@@ -131,7 +138,7 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
   const { state, finish } = await runDirectLoop(
     { cwd: root, taskId: "t1", goal: "Implement src/app.ts" },
     {
-      maxTurns: 14,
+      maxTurns: 15,
       modelTurn: (turn, context) => {
         seenContexts.push(context);
         return plans[turn - 1] || {};
@@ -149,14 +156,13 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
   );
 
   assert.equal(state.planWritten, true);
-  assert.equal(state.turn, 12);
+  assert.equal(state.turn, 13);
   assert.equal(state.forcedBuildInjected, true);
   assert.equal(state.finished, true);
   assert.equal(gateCalls, 1);
   assert.equal(finish?.ok, true);
-  // PLAN.md in turn 2, then app.ts from turn 11 onward (read-only cap = 10 turns).
-  assert.ok(state.mutations >= 1 + (12 - READ_ONLY_TURN_CAP), "only post-cap app.ts writes count");
-  assert.ok(state.mutations >= 3, "at least one mutation threshold was crossed");
+  // PLAN.md in turn 2, then app.ts on turns 11, 12, 13 (4 total mutations -> crosses WIP commit threshold 3).
+  assert.equal(state.mutations, 4, "PLAN.md plus 3 post-cap app.ts writes");
   assert.ok(
     seenContexts.some((c) => /READ-ONLY EXPLORATION \(10\/10\)/.test(c)),
     "turn 10 context is still read-only"
@@ -716,4 +722,113 @@ test("Test 4: malformed model reply produces parse-error observation on next tur
   assert.equal(parseEvents.length, 4);
   assert.ok(parseEvents[0].message.includes("{broken-first"));
   assert.ok(parseEvents[3].message.includes("{broken-final"));
+});
+
+test("Test 2: pre-cap plan with a real (non-PLAN.md) write ends exploration immediately while PLAN.md does not", async () => {
+  const root = tmpRoot();
+  fs.writeFileSync(path.join(root, "later.txt"), "SHOULD_NOT_READ_AFTER_EARLY_END\n", "utf8");
+  const seenContexts: string[] = [];
+
+  const { state, finish } = await runDirectLoop(
+    { cwd: root, taskId: "t-early-write", goal: "Write src/early.ts immediately" },
+    {
+      maxTurns: 8,
+      modelTurn: (turn, context) => {
+        seenContexts.push(context);
+        if (turn === 1) {
+          // PLAN.md write must NOT end exploration early.
+          return { writes: [{ path: "PLAN.md", content: "# PLAN\n- src/early.ts\n" }] };
+        }
+        if (turn === 2) {
+          // Real non-PLAN.md write on turn 2 must land immediately AND end exploration.
+          return {
+            writes: [{ path: "src/early.ts", content: "export const early = true;\n" }],
+          };
+        }
+        if (turn === 3) {
+          // Now exploration is closed, so a read-only plan must be rejected.
+          return { read: "later.txt" };
+        }
+        return {
+          writes: [{ path: "src/early.ts", content: "export const early = 2;\n" }],
+          message: "Done. FINISH",
+        };
+      },
+      finish: () => ({ ok: true, blocked: false, results: [] }),
+    }
+  );
+
+  // Turn 2 context is still READ-ONLY EXPLORATION (PLAN.md on turn 1 did not end it).
+  assert.match(seenContexts[1], /READ-ONLY EXPLORATION \(2\/10\)/);
+  // Turn 3 context is BUILDING because turn 2's real write ended exploration immediately.
+  assert.match(seenContexts[2], /BUILDING:/);
+  // Turn 4 context saw EXPLORATION_CLOSED_OBSERVATION from turn 3's rejected read.
+  assert.ok(
+    seenContexts[3].includes(EXPLORATION_CLOSED_OBSERVATION),
+    `expected exploration-closed observation on turn 4, got:\n${seenContexts[3]}`
+  );
+  assert.equal(
+    seenContexts.some((c) => c.includes("SHOULD_NOT_READ_AFTER_EARLY_END")),
+    false
+  );
+  assert.equal(state.explorationEnded, true);
+  assert.equal(state.finished, true);
+  assert.equal(finish?.ok, true);
+  assert.equal(fs.existsSync(path.join(root, "src", "early.ts")), true);
+  assert.match(fs.readFileSync(path.join(root, "src", "early.ts"), "utf8"), /early = 2/);
+});
+
+test("Test 7: a plan with reads: [a, b] returns both files' observations in one turn and modelTurn prompt documents reads + closed exploration", async () => {
+  const { createProductionDirectModelTurn, parseDirectTurnPlan } =
+    await import("../lib/subagents/directModelTurn");
+  const root = tmpRoot();
+  fs.writeFileSync(path.join(root, "a.txt"), "CONTENT_A_LINE\n", "utf8");
+  fs.writeFileSync(path.join(root, "b.txt"), "CONTENT_B_LINE\n", "utf8");
+
+  const parsed = parseDirectTurnPlan(JSON.stringify({ reads: ["a.txt", "b.txt"] }));
+  assert.deepEqual(parsed.reads, ["a.txt", "b.txt"]);
+
+  const seenPrompts: string[] = [];
+  let call = 0;
+  const { modelTurn } = createProductionDirectModelTurn({
+    goal: "Read both a.txt and b.txt in one turn",
+    cwd: root,
+    taskId: "t-multi-read",
+    model: "test-model",
+    generate: async (req) => {
+      call += 1;
+      seenPrompts.push(req.prompt);
+      if (call === 1) {
+        return { text: JSON.stringify({ reads: ["a.txt", "b.txt"] }), model: req.model };
+      }
+      return {
+        text: JSON.stringify({
+          writes: [{ path: "out.ts", content: "export const combined = true;\n" }],
+          message: "Combined. FINISH",
+        }),
+        model: req.model,
+      };
+    },
+  });
+
+  const { state, finish } = await runDirectLoop(
+    { cwd: root, taskId: "t-multi-read", goal: "Read both a.txt and b.txt in one turn" },
+    {
+      maxTurns: 5,
+      modelTurn,
+      finish: () => ({ ok: true, blocked: false, results: [] }),
+    }
+  );
+
+  assert.equal(call, 2);
+  assert.equal(state.finished, true);
+  assert.equal(finish?.ok, true);
+  // Turn 1 prompt schema documents `reads` and exploration closure.
+  assert.match(seenPrompts[0], /"reads":/);
+  assert.match(seenPrompts[0], /CLOSED/i);
+  // Turn 2 prompt carries BOTH files' observations from turn 1 in separate blocks.
+  assert.match(seenPrompts[1], /read\(a\.txt\):[\s\S]*CONTENT_A_LINE/);
+  assert.match(seenPrompts[1], /read\(b\.txt\):[\s\S]*CONTENT_B_LINE/);
+  assert.equal(state.actionLedger.get("read:a.txt"), 1);
+  assert.equal(state.actionLedger.get("read:b.txt"), 1);
 });

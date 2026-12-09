@@ -212,6 +212,8 @@ export interface DispatchTaskExecutorOptions {
   onHooksCreated?: (getUsage: () => DirectModelTurnUsage) => void;
   /** Optional env override for tests. */
   env?: NodeJS.ProcessEnv;
+  /** Explicit override for whether the direct loop skips its read-only exploration runway. */
+  skipExplorationRunway?: boolean;
 }
 
 /**
@@ -256,7 +258,15 @@ export function dispatchTaskExecutor(
   }
   options?.onHooksCreated?.(getUsage);
 
-  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, directHooks: hooks }, options?.env);
+  // Deliverable 3(b): The read-only runway applies once per task, not per step.
+  const skipExplorationRunway =
+    options?.skipExplorationRunway ?? Boolean(task.directExplorationRunwayUsed);
+  task.directExplorationRunwayUsed = true;
+
+  return routeTaskExecutor(
+    { cwd, taskId: task.taskId, goal, skipExplorationRunway, directHooks: hooks },
+    options?.env
+  );
 }
 
 export interface SupervisorOptions {

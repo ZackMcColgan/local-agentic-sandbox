@@ -46,6 +46,8 @@ export interface DirectLoopContext {
   cwd: string;
   taskId: string;
   goal?: string;
+  /** When true, skips the read-only exploration runway and starts immediately in building mode. */
+  skipExplorationRunway?: boolean;
 }
 
 export interface DirectLoopHooks {
@@ -64,6 +66,8 @@ export interface DirectTurnPlan {
   writes?: Array<{ path: string; content: string }>;
   command?: string;
   read?: string;
+  /** Multi-read list executed in the same turn (alongside back-compatible singular `read`). */
+  reads?: string[];
   search?: string;
   plan?: string;
   message?: string;
@@ -98,13 +102,16 @@ export function actionLedgerKey(action: "read" | "search", target: string): stri
   return `${action}:${target.trim()}`;
 }
 
-export function createDirectLoopState(): DirectLoopState {
+export function createDirectLoopState(options?: {
+  skipExplorationRunway?: boolean;
+}): DirectLoopState {
+  const skipRunway = Boolean(options?.skipExplorationRunway);
   return {
     turn: 0,
     mutations: 0,
     planWritten: false,
-    forcedBuildInjected: false,
-    explorationEnded: false,
+    forcedBuildInjected: skipRunway,
+    explorationEnded: skipRunway,
     blocked: false,
     finished: false,
     changedFiles: [],
@@ -114,6 +121,10 @@ export function createDirectLoopState(): DirectLoopState {
     gate: new FinishGateTracker(),
     guard: new ThreeStrikeGuard(),
   };
+}
+
+function isPlanFilePath(filePath: string): boolean {
+  return /(^|[\\/])PLAN\.md$/i.test(filePath.trim());
 }
 
 /** Apply one turn's writes through the hybrid land-then-repair gateway. */
@@ -165,8 +176,12 @@ function gitWipCommit(cwd: string, mutations: number): void {
 
 /** Injects PLAN.md requirement in turns 1-3 and the forced-build injection at turn 11. */
 export function turnInjectionForTurn(turn: number, state: DirectLoopState): string | null {
+  if (state.explorationEnded) {
+    return null;
+  }
   if (turn >= READ_ONLY_TURN_CAP + 1 && !state.forcedBuildInjected) {
     state.forcedBuildInjected = true;
+    state.explorationEnded = true;
     return FORCED_BUILD_INJECTION;
   }
   if (turn >= 1 && turn <= 3 && !state.planWritten) {
@@ -191,7 +206,7 @@ export async function runDirectLoop(
       "Direct loop requires a modelTurn hook; refusing to run without a model planner."
     );
   }
-  const state = createDirectLoopState();
+  const state = createDirectLoopState({ skipExplorationRunway: ctx.skipExplorationRunway });
   const emit = hooks.emit || (() => {});
   const finish = hooks.finish;
   const maxTurns = hooks.maxTurns ?? 100;
@@ -246,10 +261,21 @@ export async function runDirectLoop(
     }
 
     // PLAN.md capture in turns 1-3.
-    const wrotePlan = (plan.writes || []).some((w) => /(^|\/)PLAN\.md$/i.test(w.path));
+    const wrotePlan = (plan.writes || []).some((w) => isPlanFilePath(w.path));
     if (wrotePlan) state.planWritten = true;
 
-    // Read-only exploration cap: no writes allowed before turn 11 (or until exploration ends).
+    // Deliverable 3(a): A pre-cap real (non-PLAN.md) write ends exploration immediately.
+    const hasRealWrite = (plan.writes || []).some((w) => !isPlanFilePath(w.path));
+    if (!state.explorationEnded && hasRealWrite) {
+      state.explorationEnded = true;
+      emit({
+        turn: state.turn,
+        type: "injection",
+        message: "Real write emitted during exploration; entering building mode immediately.",
+      });
+    }
+
+    // Read-only exploration cap: ends at turn 11, on skipExplorationRunway, or on first real write.
     const explorationOver =
       state.explorationEnded || state.turn > READ_ONLY_TURN_CAP || state.forcedBuildInjected;
     if (explorationOver) {
@@ -290,12 +316,23 @@ export async function runDirectLoop(
 
     const writablePlan: DirectTurnPlan = explorationOver
       ? plan
-      : { ...plan, writes: (plan.writes || []).filter((w) => /(^|\/)PLAN\.md$/i.test(w.path)) };
+      : { ...plan, writes: (plan.writes || []).filter((w) => isPlanFilePath(w.path)) };
 
     const observations: string[] = [];
     if (!explorationOver) {
-      if (writablePlan.read) {
-        const target = writablePlan.read.trim();
+      // Deliverable 3(c): Execute singular `read` (back-compatible) and every path in `reads[]`.
+      const requestedReads: string[] = [];
+      if (typeof writablePlan.read === "string" && writablePlan.read.trim()) {
+        requestedReads.push(writablePlan.read.trim());
+      }
+      if (Array.isArray(writablePlan.reads)) {
+        for (const r of writablePlan.reads) {
+          if (typeof r === "string" && r.trim()) {
+            requestedReads.push(r.trim());
+          }
+        }
+      }
+      for (const target of requestedReads) {
         const key = actionLedgerKey("read", target);
         const prevTurn = state.actionLedger.get(key);
         if (prevTurn !== undefined) {
@@ -374,7 +411,9 @@ function buildTurnContext(
     parts.push("BUILDING: write code and verify with pinned tools.");
   }
   if (injection) parts.push(injection);
-  if (!state.planWritten && state.turn >= 1 && state.turn <= 3) parts.push("Write PLAN.md now.");
+  if (!state.explorationEnded && !state.planWritten && state.turn >= 1 && state.turn <= 3) {
+    parts.push("Write PLAN.md now.");
+  }
   if (state.changedFiles.length > 0) {
     parts.push(`changedFiles=${state.changedFiles.join(", ")}`);
   }

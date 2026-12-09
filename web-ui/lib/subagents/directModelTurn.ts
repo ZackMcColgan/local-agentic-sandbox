@@ -232,6 +232,14 @@ export function parseDirectTurnPlan(rawText: string): DirectTurnPlan {
   if (typeof obj.read === "string" && obj.read.trim()) {
     plan.read = obj.read.trim();
   }
+  if (Array.isArray(obj.reads)) {
+    const validReads = obj.reads
+      .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+      .map((r) => r.trim());
+    if (validReads.length > 0) {
+      plan.reads = validReads;
+    }
+  }
   if (typeof obj.search === "string" && obj.search.trim()) {
     plan.search = obj.search.trim();
   }
@@ -266,7 +274,8 @@ function buildDirectTurnPrompt(
     "You are an autonomous software engineer executing inside an isolated git worktree.",
     "Respond ONLY with a single valid JSON object matching this schema (no markdown fences, no prose outside JSON):",
     "{",
-    '  "read": "optional relative file path to read",',
+    '  "read": "optional relative file path to read (single file)",',
+    '  "reads": ["optional array of relative file paths to read in one turn"],',
     '  "search": "optional fixed-string query to search with git grep",',
     '  "command": "optional shell command to run in worktree",',
     '  "writes": [{ "path": "relative/path.ts", "content": "raw file text without markdown code fences" }],',
@@ -275,8 +284,10 @@ function buildDirectTurnPrompt(
     "}",
     "",
     "Rules:",
-    "- During READ-ONLY EXPLORATION turns (turns 1-10), only PLAN.md may be written; use read/search/command to understand the codebase.",
-    "- During BUILDING turns (turn 11+), write raw file contents (never wrap file content in ``` fences) and verify changes.",
+    "- During READ-ONLY EXPLORATION turns (turns 1-10), use `read`, `reads` (batch multiple files in one turn), `search`, or `command` to understand the codebase, and write PLAN.md.",
+    "- Emitting a write to any path other than PLAN.md ends exploration immediately and enters BUILDING mode.",
+    "- Once exploration ends (after a real write or after turn 10), `read`, `reads`, and `search` are CLOSED — emit `writes[]`, `command`, or FINISH/noChangeReason.",
+    "- During BUILDING turns, write raw file contents (never wrap file content in ``` fences) and verify changes.",
     "- Include FINISH in `message` only when the goal is complete.",
     "",
     goal || "Task Goal: (unspecified)",
@@ -359,6 +370,8 @@ export function createProductionDirectModelTurn(options: ProductionDirectModelTu
       summaryParts.push(`parse_error=${plan.parseError.slice(0, 120)}`);
     } else {
       if (plan.read) summaryParts.push(`read=${plan.read}`);
+      if (plan.reads && plan.reads.length > 0)
+        summaryParts.push(`reads=[${plan.reads.join(", ")}]`);
       if (plan.search) summaryParts.push(`search=${plan.search}`);
       if (plan.command) summaryParts.push(`cmd=${plan.command}`);
       if (plan.writes && plan.writes.length > 0) {
