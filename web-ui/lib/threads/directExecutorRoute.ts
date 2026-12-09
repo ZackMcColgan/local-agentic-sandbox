@@ -26,6 +26,8 @@ export interface ExecutorRouteRequest {
   cwd: string;
   /** Stable task identifier surfaced on stream events. */
   taskId: string;
+  /** Task/milestone goal passed into the direct loop's turn planner context. */
+  goal?: string;
   /** Per-run options for the direct loop; ignored by the tower path. */
   directHooks?: DirectLoopHooks;
   /** Mode override for tests; falls back to the environment variable. */
@@ -37,7 +39,7 @@ export interface ExecutorRoute {
   /** True when this route is handled by the direct loop. */
   isDirect: boolean;
   /** Runs the direct loop. Only present when mode === "direct". */
-  runDirect?: () => DirectLoopRunResult;
+  runDirect?: () => Promise<DirectLoopRunResult>;
 }
 
 /** Reads the flag from the environment, normalizing to a known executor mode. */
@@ -61,6 +63,7 @@ export function routeTaskExecutor(
   return {
     mode: "direct",
     isDirect: true,
-    runDirect: () => runDirectLoop({ cwd: req.cwd, taskId: req.taskId }, req.directHooks || {}),
+    runDirect: () =>
+      runDirectLoop({ cwd: req.cwd, taskId: req.taskId, goal: req.goal }, req.directHooks || {}),
   };
 }
