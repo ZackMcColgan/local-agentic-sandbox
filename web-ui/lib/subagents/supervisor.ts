@@ -116,7 +116,19 @@ import { evaluatePrePrGate } from "../prePrPipeline";
 import { WorkerGitOps, ensureIsolatedWorktree } from "../git/workerGitOps";
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
-import { routeTaskExecutor, type ExecutorRoute } from "../threads/directExecutorRoute";
+import {
+  readExecutorMode,
+  routeTaskExecutor,
+  type ExecutorRoute,
+} from "../threads/directExecutorRoute";
+import type { DirectLoopHooks } from "./directLoop";
+import {
+  buildDirectTaskGoal,
+  createProductionDirectHooks,
+  type DirectModelTurnUsage,
+} from "./directModelTurn";
+import type { GenerateFn } from "./llmClient";
+import type { WorkerUsageEvent } from "./workerPool";
 
 /**
  * Resolves genuine Git commit SHA via getResolvedGitSha.
@@ -126,18 +138,74 @@ export function getRealGitSha(repoRoot?: string): string {
   return getResolvedGitSha(repoRoot);
 }
 
+export interface DispatchTaskExecutorOptions {
+  /** Override worktree/cwd (e.g. effectiveRepoRoot after worktree provisioning). */
+  cwd?: string;
+  /** Active milestone context to include alongside task.goal in the direct loop. */
+  milestone?: Milestone;
+  /** Model override for the direct turn planner. */
+  model?: string;
+  /** AbortSignal for cancellation. */
+  signal?: AbortSignal;
+  /** Optional LLM generate transport override for tests (defaults to createLlmGenerate). */
+  generate?: GenerateFn;
+  /** Live token usage observer for direct loop turns. */
+  onUsage?: (usage: WorkerUsageEvent) => void;
+  /** Optional threads directory for unified stream persistence. */
+  threadsDirectory?: string;
+  /** Optional checkpoint persistence callback on state-changing direct events. */
+  onPersist?: () => void;
+  /** Optional hook overrides for tests (cannot silently strip modelTurn). */
+  directHooks?: Partial<DirectLoopHooks>;
+  /** Optional callback receiving the direct loop's usage getter. */
+  onHooksCreated?: (getUsage: () => DirectModelTurnUsage) => void;
+  /** Optional env override for tests. */
+  env?: NodeJS.ProcessEnv;
+}
+
 /**
  * Routes one queued task's dispatch through the executor flag router.
- * Returns a direct route when TASK_EXECUTOR_MODE=direct; the caller then runs
- * route.runDirect() and skips the tower execution path for that task.
+ * Returns a direct route when TASK_EXECUTOR_MODE=direct with production hooks
+ * (modelTurn backed by createLlmGenerate, finish backed by runFinishGate, emit
+ * bridged to the unified thread stream); the caller then awaits route.runDirect()
+ * and skips the tower execution path for that task.
  * Exported as the minimal test seam for the dispatch wiring.
  */
-export function dispatchTaskExecutor(task: TaskManifest): ExecutorRoute {
+export function dispatchTaskExecutor(
+  task: TaskManifest,
+  options?: DispatchTaskExecutorOptions
+): ExecutorRoute {
   const cwd =
+    options?.cwd ||
     (task as TaskManifest & { worktreePath?: string }).worktreePath ||
     process.env.WORKSPACE_DIR ||
     process.cwd();
-  return routeTaskExecutor({ cwd, taskId: task.taskId });
+  const goal = buildDirectTaskGoal(task, options?.milestone);
+  const mode = readExecutorMode(options?.env);
+  if (mode !== "direct") {
+    return routeTaskExecutor({ cwd, taskId: task.taskId, goal }, options?.env);
+  }
+
+  const { hooks, getUsage } = createProductionDirectHooks({
+    task,
+    cwd,
+    milestone: options?.milestone,
+    model: options?.model,
+    signal: options?.signal,
+    generate: options?.generate,
+    onUsage: options?.onUsage,
+    threadsDirectory: options?.threadsDirectory,
+    onPersist: options?.onPersist,
+    overrides: options?.directHooks,
+  });
+  if (!hooks.modelTurn) {
+    throw new Error(
+      "Direct dispatch requires a modelTurn hook; refusing to dispatch without a model planner."
+    );
+  }
+  options?.onHooksCreated?.(getUsage);
+
+  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, directHooks: hooks }, options?.env);
 }
 
 export interface SupervisorOptions {
@@ -157,6 +225,10 @@ export interface StepExecutorOptions {
   signal?: AbortSignal;
   /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
   bankIntervalMs?: number;
+  /** Optional model transport override for direct mode tests. */
+  directGenerate?: GenerateFn;
+  /** Optional direct-loop hook overrides for tests. */
+  directHooks?: Partial<DirectLoopHooks>;
 }
 
 interface GlobalSupervisorState {
@@ -1221,15 +1293,66 @@ export class OvernightSupervisor {
                 // Executor dispatch point: when TASK_EXECUTOR_MODE=direct this
                 // task is handled by the anchored direct loop and the tower
                 // step executor path is skipped for this task.
-                const route = dispatchTaskExecutor(task);
+                const directUsageRef: { getUsage?: () => DirectModelTurnUsage } = {};
+                const route = dispatchTaskExecutor(task, {
+                  cwd: effectiveRepoRoot,
+                  milestone,
+                  signal,
+                  generate: options?.directGenerate,
+                  directHooks: options?.directHooks,
+                  threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
+                  onUsage: (usage) => {
+                    execCtx.onUsage?.({ ...usage, milestoneId: milestone.id });
+                  },
+                  onPersist: () => {
+                    try {
+                      this.saveCheckpoint(task);
+                    } catch {
+                      // Best-effort checkpoint during direct loop progress
+                    }
+                  },
+                  onHooksCreated: (getUsage) => {
+                    directUsageRef.getUsage = getUsage;
+                  },
+                });
                 if (route.isDirect && route.runDirect) {
-                  const directResult = route.runDirect();
+                  const directResult = await route.runDirect();
+                  const directUsage = directUsageRef.getUsage?.();
+                  const gateFailed = Boolean(directResult.finish && !directResult.finish.ok);
+                  const blocked = Boolean(directResult.state.blocked);
+                  const unfinished = !directResult.state.finished;
+                  const directFailed = gateFailed || blocked || unfinished;
+                  const failReason = gateFailed
+                    ? `Direct finish gate failed (${directResult.finish?.failedStep?.step || "gate"}): ${directResult.finish?.failedStep?.output || "unknown failure"}`
+                    : blocked
+                      ? "Direct loop blocked after repeated finish gate failures."
+                      : unfinished
+                        ? `Direct loop exited after ${directResult.state.turn} turns without FINISH.`
+                        : undefined;
                   res = {
-                    status:
-                      directResult && directResult.finish && !directResult.finish.ok
-                        ? "failed"
-                        : "completed",
-                    modifiedFiles: directResult ? directResult.state.changedFiles : undefined,
+                    status: directFailed ? "failed" : "completed",
+                    modifiedFiles: directResult.state.changedFiles,
+                    ...(directResult.state.changedFiles.length > 0
+                      ? {
+                          targetFile:
+                            directResult.state.changedFiles[
+                              directResult.state.changedFiles.length - 1
+                            ],
+                        }
+                      : {}),
+                    ...(directResult.state.noChangeReason
+                      ? { noChangeReason: directResult.state.noChangeReason }
+                      : {}),
+                    ...(failReason ? { reason: failReason } : {}),
+                    ...(directUsage && directUsage.rounds > 0
+                      ? {
+                          rounds: directUsage.rounds,
+                          promptTokens: directUsage.promptTokens,
+                          outputTokens: directUsage.outputTokens,
+                          roundPromptTokens: directUsage.roundPromptTokens,
+                          builderModel: directUsage.model,
+                        }
+                      : {}),
                   };
                 } else {
                   res = await executor(milestone, attempt, execCtx);
@@ -1408,7 +1531,11 @@ export class OvernightSupervisor {
               `[supervisor] stepExecutor threw for milestone ${milestone.id}:`,
               errStack || err
             );
-            if (errMsg && /no stepExecutor provided/i.test(errMsg)) {
+            if (
+              errMsg &&
+              (/no stepExecutor provided/i.test(errMsg) ||
+                /requires a modelTurn hook/i.test(errMsg))
+            ) {
               throw err;
             }
             // Worker crashed mid-milestone: record crash in journal and resume from checkpoint
