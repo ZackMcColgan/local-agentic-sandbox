@@ -227,12 +227,21 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
       execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
       fs.writeFileSync(path.join(tcDir, "ok.txt"), "ok\n");
 
-      // In test/dev env (NODE_ENV !== "production"), ensureIsolatedWorktree must not link
-      const created = ensureIsolatedWorktree({
-        baseRepoDir: repoDir,
-        taskId: "task-tc-1",
-        branchName: "feat/task-tc-1",
-      });
+      // In dev env (NODE_ENV !== "production"), ensureIsolatedWorktree must not link
+      const envMap = process.env as Record<string, string | undefined>;
+      const prevNodeEnv = envMap.NODE_ENV;
+      let created: ReturnType<typeof ensureIsolatedWorktree>;
+      try {
+        envMap.NODE_ENV = "development";
+        created = ensureIsolatedWorktree({
+          baseRepoDir: repoDir,
+          taskId: "task-tc-1",
+          branchName: "feat/task-tc-1",
+        });
+      } finally {
+        if (prevNodeEnv === undefined) delete envMap.NODE_ENV;
+        else envMap.NODE_ENV = prevNodeEnv;
+      }
       assert.equal(created.reused, false);
       assert.equal(fs.existsSync(path.join(created.worktreePath, "web-ui", "node_modules")), false);
 
