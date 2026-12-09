@@ -84,7 +84,7 @@ RUN --mount=type=bind,from=deps,source=/build/node_modules,target=/src-nm \
         "dist/dynamicIconImports.d.ts", "dist/lucide-react.suffixed.d.ts", "dist/lucide-react.prefixed.d.ts" \
       ]); \
       const PRETTIER_SKIP = new Set(["flow.mjs","angular.mjs","glimmer.mjs","graphql.mjs","meriyah.mjs"]); \
-      const LANGSMITH_LIB_SKIP = new Set(["sandbox","experimental","wrappers","evaluation","vitest","jest"]); \
+      const LANGSMITH_LIB_SKIP = new Set(["sandbox","wrappers","evaluation","vitest","jest"]); \
       const DOC_RE = /^(README|CHANGELOG|HISTORY|CONTRIBUTING|SECURITY)\.(md|txt)$/i; \
       const shouldSkip = (pkg, rel) => { \
         if (rel.endsWith(".map") || DOC_RE.test(path.basename(rel))) return true; \
