@@ -25,12 +25,14 @@ import {
 } from "@/lib/chatDiffs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { DEFAULT_PRIMARY_MODEL, AgentMode } from "@/config/models";
+import { AgentMode } from "@/config/models";
 import { TelemetryTracer } from "@/lib/telemetry";
 import { parseToolCallsFromText, cleanResidualToolTags } from "@/lib/toolParser";
 import { getMcpUrl, getBrowserMcpUrl, connectMcpClient } from "@/lib/chat/mcpClients";
 import {
+  isLegacyGyroModelId,
   resolveEffectiveReasoningEffort,
+  resolveServableModelId,
   shouldConsultLocalOracle,
   joinNarrationChunks,
 } from "@/lib/chatUtils";
@@ -448,6 +450,9 @@ export async function runChatTurn(
   const turnStartMs = deps.turnStartMs ?? Date.now();
   const effectiveRoundBackstop = deps.roundBackstop ?? TOOL_ROUND_BACKSTOP;
   turnState.cumulativeOutputTokens = turnState.cumulativeOutputTokens ?? 0;
+  if (isLegacyGyroModelId(turnState.activeModel)) {
+    turnState.activeModel = resolveServableModelId(process.env.MODEL_NAME);
+  }
 
   let effectiveReasoningEffort = deps.initialEffectiveReasoningEffort;
   let threadData: ChatThreadData | null = deps.initialThreadData;
@@ -1909,15 +1914,16 @@ export async function runChatTurn(
         }
 
         // Auto-Escalation Check: If 2 consecutive failures, ensure turnState.activeModel escalates to Primary model
+        const escalationModel = resolveServableModelId(process.env.MODEL_NAME);
         if (
           mode === "auto" &&
           consecutiveFailures >= 2 &&
-          turnState.activeModel !== DEFAULT_PRIMARY_MODEL
+          turnState.activeModel !== escalationModel
         ) {
           console.log(
             "[Auto-Escalation] 2 consecutive failures detected. Escalating to Primary model..."
           );
-          turnState.activeModel = DEFAULT_PRIMARY_MODEL;
+          turnState.activeModel = escalationModel;
           effectiveReasoningEffort = resolveEffectiveReasoningEffort(
             turnState.activeModel,
             requestedReasoning

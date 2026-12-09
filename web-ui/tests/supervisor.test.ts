@@ -788,13 +788,25 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         (result.tokenEconomics?.outputTokens ?? 0) > 0,
         "real output tokens must be recorded"
       );
-      assert.ok(
+      assert.equal(
         result.journal.some((j) => j.action === "agent:tool_result"),
-        "agent loop tool events must emit into the unified task journal stream"
+        false,
+        "per-turn tool strings must not clutter task.journal (they populate ChatMessage.traces[])"
       );
       assert.ok(
         result.journal.some((j) => j.action === "agent:finished"),
         "agent loop finish event must emit into the unified task journal stream"
+      );
+      const persistedThread = await store.getThread(thread.id);
+      assert.ok(persistedThread, "direct task thread must exist");
+      const assistantMsg = persistedThread.messages.find(
+        (m) => m.role === "assistant" && m.taskId === task.taskId
+      );
+      assert.ok(assistantMsg, "direct run must upsert an assistant ChatMessage on the thread");
+      assert.equal(assistantMsg.status, "completed");
+      assert.ok(
+        assistantMsg.traces?.some((t) => t.tool === "write_file"),
+        "assistant ChatMessage.traces[] must record write_file execution"
       );
     } finally {
       if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;

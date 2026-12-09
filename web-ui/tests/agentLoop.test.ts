@@ -14,9 +14,21 @@ import {
   type AgentMessage,
   type AgentModelClient,
 } from "../lib/agent/modelClient";
-import { executeAgentTool, READ_FILE_CAP_CHARS, RUN_COMMAND_CAP_CHARS } from "../lib/agent/tools";
-import { COMPACTION_THRESHOLD_CHARS, measureMessagesChars } from "../lib/agent/context";
-import { runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import {
+  AGENT_TOOL_SCHEMAS,
+  executeAgentTool,
+  READ_FILE_CAP_CHARS,
+  RUN_COMMAND_CAP_CHARS,
+} from "../lib/agent/tools";
+import {
+  buildAgentSystemPrompt,
+  compactAgentMessages,
+  COMPACTION_THRESHOLD_CHARS,
+  measureMessagesChars,
+} from "../lib/agent/context";
+import { createAgentStreamEmitter, runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import { ThreadStore } from "../lib/threads/threadStore";
+import type { TaskManifest } from "../lib/subagents/types";
 import {
   collectChangedFiles,
   filterCollectedChangedFiles,
@@ -696,7 +708,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxTotalTokens -> budget_exhausted", async () => {
+  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxCompletionTokens/turnBudgetTokens -> budget_exhausted", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hard-stops-"));
     try {
       // (a) 3 identical consecutive call sets -> blocked
@@ -769,11 +781,11 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(maxTurnsRes.status, "budget_exhausted");
       assert.equal(maxTurnsRes.turns, 2);
 
-      // (d) Exceeding maxTotalTokens -> budget_exhausted
-      const maxTokensRes = await runAgentLoop({
+      // (d) Exceeding maxCompletionTokens -> budget_exhausted (cumulative completion tokens)
+      const maxCompletionRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Exceed maxTotalTokens",
-        maxTotalTokens: 100,
+        taskGoal: "Exceed maxCompletionTokens",
+        maxCompletionTokens: 100,
         modelClient: async () => ({
           content: "",
           toolCalls: [
@@ -784,12 +796,121 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
               arguments: { path: "a.txt" },
             },
           ],
-          usage: { promptTokens: 80, completionTokens: 40, totalTokens: 120 },
+          usage: { promptTokens: 5000, completionTokens: 120, totalTokens: 5120 },
         }),
       });
-      assert.equal(maxTokensRes.status, "budget_exhausted");
-      assert.equal(maxTokensRes.turns, 1);
-      assert.equal(maxTokensRes.usage.totalTokens, 120);
+      assert.equal(maxCompletionRes.status, "budget_exhausted");
+      assert.equal(maxCompletionRes.turns, 1);
+      assert.equal(maxCompletionRes.usage.completionTokens, 120);
+      assert.match(maxCompletionRes.reason || "", /maxCompletionTokens/);
+
+      // (e) Exceeding per-round turnBudgetTokens -> budget_exhausted
+      const contextPressureRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Exceed per-round context pressure budget",
+        turnBudgetTokens: 2000,
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "ctx_1",
+              name: "read_file",
+              rawArguments: '{"path":"a.txt"}',
+              arguments: { path: "a.txt" },
+            },
+          ],
+          usage: { promptTokens: 2500, completionTokens: 20, totalTokens: 2520 },
+        }),
+      });
+      assert.equal(contextPressureRes.status, "budget_exhausted");
+      assert.equal(contextPressureRes.turns, 1);
+      assert.match(contextPressureRes.reason || "", /per-round context budget/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("7b. Budget accounting: 30 turns with large cached prompt_tokens and small completion_tokens finishes; AGENT_MAX_COMPLETION_TOKENS env override trips budget", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-budget-cached-"));
+    try {
+      let step = 0;
+      const manyTurnsRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Run 30 turns with large cached prompt tokens",
+        modelClient: async () => {
+          step += 1;
+          if (step < 30) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `cached_${step}`,
+                  name: "read_file",
+                  rawArguments: JSON.stringify({ path: `missing_${step}.txt` }),
+                  arguments: { path: `missing_${step}.txt` },
+                },
+              ],
+              // 15,000 prompt tokens/turn * 30 = 450,000 cumulative prompt tokens (> old 250k kill)
+              // while per-round context (15,000) << 100,000 and completion (3,000) << 32,000.
+              usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+            };
+          }
+          return {
+            content: "Completed after 30 turns; no file changes required.",
+            toolCalls: [],
+            usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+          };
+        },
+        verifier: () => ({
+          ok: true,
+          changedFiles: [],
+          summary: "verified",
+          output: "",
+          noChangesNeeded: true,
+        }),
+      });
+
+      assert.equal(
+        manyTurnsRes.status,
+        "finished",
+        `Large cached prompt_tokens across many turns must NOT trip budget; got: ${manyTurnsRes.reason}`
+      );
+      assert.equal(manyTurnsRes.turns, 30);
+      assert.equal(manyTurnsRes.usage.promptTokens, 450_000);
+      assert.equal(manyTurnsRes.usage.completionTokens, 3_000);
+
+      // AGENT_MAX_COMPLETION_TOKENS env override triggers budget_exhausted with event
+      let envStep = 0;
+      const envEvents: AgentLoopEvent[] = [];
+      const envCapRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Trip AGENT_MAX_COMPLETION_TOKENS env cap",
+        env: { AGENT_MAX_COMPLETION_TOKENS: "500" },
+        onEvent: (ev) => envEvents.push(ev),
+        modelClient: async () => {
+          envStep += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `env_cap_${envStep}`,
+                name: "read_file",
+                rawArguments: JSON.stringify({ path: `f_${envStep}.txt` }),
+                arguments: { path: `f_${envStep}.txt` },
+              },
+            ],
+            usage: { promptTokens: 10_000, completionTokens: 200, totalTokens: 10_200 },
+          };
+        },
+      });
+
+      assert.equal(envCapRes.status, "budget_exhausted");
+      assert.equal(envCapRes.turns, 3);
+      assert.equal(envCapRes.usage.completionTokens, 600);
+      assert.ok(
+        envEvents.some((e) => e.type === "budget_exhausted" && e.ok === false),
+        "budget_exhausted event must be emitted when completion cap trips"
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -925,7 +1046,197 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("9. Sampling defaults, DIRECT_SAMPLING_* overrides, max_tokens, finish_reason length annotation, and /v1/chat/completions JSON wire client", async () => {
+  it("8b. Compaction elides superseded write_file/edit_file arguments and batches sweeps with hysteresis so prefix stays byte-identical between compactions", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-compaction-hysteresis-"));
+    try {
+      // (a) Direct check: superseded write_file arguments are replaced with a compact stub
+      // carrying path + byte/line counts while the latest write stays verbatim.
+      const largeV1 =
+        Array.from({ length: 40 }, (_, i) => `export const v1_${i} = "${"a".repeat(80)}";`).join(
+          "\n"
+        ) + "\n";
+      const largeV2 =
+        Array.from({ length: 40 }, (_, i) => `export const v2_${i} = "${"b".repeat(80)}";`).join(
+          "\n"
+        ) + "\n";
+
+      const msgs: AgentMessage[] = [
+        { role: "system", content: "sys" },
+        { role: "user", content: "goal" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "w1",
+              type: "function",
+              function: {
+                name: "write_file",
+                arguments: JSON.stringify({ path: "src/app.ts", content: largeV1 }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "w1", name: "write_file", content: "ok: wrote src/app.ts" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "w2",
+              type: "function",
+              function: {
+                name: "write_file",
+                arguments: JSON.stringify({ path: "src/app.ts", content: largeV2 }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "w2", name: "write_file", content: "ok: wrote src/app.ts" },
+      ];
+
+      const swept = compactAgentMessages(msgs, {
+        thresholdChars: 2_000,
+        keepRecentTurns: 6,
+        rearmDeltaChars: 3_000,
+      });
+      assert.equal(swept.compactedCount, 1, "superseded write_file args must be stubbed");
+      assert.ok(swept.nextRearmFloorChars && swept.nextRearmFloorChars > swept.totalChars);
+
+      const firstAssistant = swept.messages[2];
+      assert.equal(firstAssistant.role, "assistant");
+      const firstArgs = JSON.parse(firstAssistant.tool_calls![0].function.arguments) as {
+        path: string;
+        content: string;
+      };
+      assert.equal(firstArgs.path, "src/app.ts");
+      assert.match(
+        firstArgs.content,
+        /^\[compacted: write_file src\/app\.ts, \d+ bytes, 40 lines\]$/,
+        "earlier write_file arguments must be stubbed with path + byte/line counts"
+      );
+
+      const secondAssistant = swept.messages[4];
+      assert.equal(secondAssistant.role, "assistant");
+      const secondArgs = JSON.parse(secondAssistant.tool_calls![0].function.arguments) as {
+        path: string;
+        content: string;
+      };
+      assert.equal(secondArgs.content, largeV2, "latest write_file arguments must stay verbatim");
+
+      // (b) End-to-end loop hysteresis check: between compaction events, the existing
+      // message prefix must remain byte-identical turn over turn (no per-turn KV thrash).
+      const snapshots: AgentMessage[][] = [];
+      const compactionTurns: number[] = [];
+      let turn = 0;
+
+      const loopRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Rewrite target.ts several times with hysteresis compaction",
+        compactionThresholdChars: 3_500,
+        compactionKeepRecentTurns: 2,
+        compactionRearmDeltaChars: 4_500,
+        onEvent: (ev) => {
+          if (ev.type === "compaction") compactionTurns.push(ev.turn);
+        },
+        modelClient: async (req) => {
+          snapshots.push(JSON.parse(JSON.stringify(req.messages)) as AgentMessage[]);
+          turn += 1;
+          if (turn <= 8) {
+            const payload =
+              `// turn ${turn}\n` + `export const s_${turn} = "${"x".repeat(1200)}";\n`;
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `wt_${turn}`,
+                  name: "write_file",
+                  rawArguments: JSON.stringify({ path: "target.ts", content: payload }),
+                  arguments: { path: "target.ts", content: payload },
+                },
+              ],
+              usage: { promptTokens: 2_000, completionTokens: 50, totalTokens: 2_050 },
+            };
+          }
+          return {
+            content: "Rewrote target.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 2_000, completionTokens: 25, totalTokens: 2_025 },
+          };
+        },
+        verifier: () => ({
+          ok: true,
+          changedFiles: ["target.ts"],
+          summary: "verified",
+          output: "",
+        }),
+      });
+
+      assert.equal(loopRes.status, "finished");
+      assert.ok(compactionTurns.length >= 1, "at least one batch compaction sweep must fire");
+      assert.ok(
+        compactionTurns.length <= 3,
+        `hysteresis must batch compactions instead of firing every turn (fired on turns: ${compactionTurns.join(", ")})`
+      );
+
+      // On every turn where compaction did NOT fire, the entire previous message list
+      // must be a byte-identical prefix of the new message list.
+      const compactionTurnSet = new Set(compactionTurns);
+      let checkedByteIdenticalTurns = 0;
+      for (let t = 1; t < snapshots.length; t++) {
+        const turnNumber = t + 1;
+        if (compactionTurnSet.has(turnNumber)) continue;
+        const prev = snapshots[t - 1];
+        const currPrefix = snapshots[t].slice(0, prev.length);
+        assert.equal(
+          JSON.stringify(currPrefix),
+          JSON.stringify(prev),
+          `turn ${turnNumber} (no compaction) must keep prior messages byte-identical`
+        );
+        checkedByteIdenticalTurns += 1;
+      }
+      assert.ok(
+        checkedByteIdenticalTurns >= 4,
+        "must verify multiple byte-identical turns between sweeps"
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("8c. System prompt command guidance explicitly states commands run from web-ui (cd web-ui && ...)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-prompt-guidance-"));
+    try {
+      const defaultPrompt = buildAgentSystemPrompt(tmpDir);
+      assert.match(defaultPrompt, /cd web-ui && npx tsc --noEmit/);
+      assert.match(defaultPrompt, /cd web-ui && npx tsx --test/);
+
+      const customPrompt = buildAgentSystemPrompt(tmpDir, {
+        repoInstructions: "Custom instructions without commands.",
+      });
+      assert.match(customPrompt, /cd web-ui &&/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("9. Model transport via LlamaCppProvider.streamChat: stream:true, n_keep, parallel_tool_calls:true, settled sampling + DIRECT_SAMPLING_* overrides, split usage, and finish_reason length annotation", async () => {
+    const createSseResponse = (lines: string[]): Response => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const line of lines) {
+            controller.enqueue(encoder.encode(line));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
     assert.deepEqual(DEFAULT_AGENT_SAMPLING_OPTIONS, {
       temperature: 1.0,
       top_p: 0.95,
@@ -965,46 +1276,33 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
         capturedUrl = String(url);
         capturedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            model: "unit-test-model",
-            choices: [
-              {
-                finish_reason: "tool_calls",
-                message: {
-                  role: "assistant",
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "tc_1",
-                      type: "function",
-                      function: { name: "read_file", arguments: '{"path":"README.md"}' },
-                    },
-                    {
-                      id: "tc_bad",
-                      type: "function",
-                      function: { name: "read_file", arguments: "{broken" },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 111, completion_tokens: 22, total_tokens: 133 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
+        return createSseResponse([
+          'data: {"model":"unit-test-model","choices":[{"delta":{"content":"Inspecting "}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"content":"files."}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":1,"id":"tc_bad","type":"function","function":{"name":"read_file","arguments":"{broken"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[],"usage":{"prompt_tokens":111,"completion_tokens":22}}\n\n',
+          "data: [DONE]\n\n",
+        ]);
       }) as typeof fetch,
     });
 
     const turn = await client({
       messages: [
-        { role: "system", content: "sys" },
+        { role: "system", content: "You are a software engineering agent working in a repo." },
         { role: "user", content: "goal" },
       ],
-      tools: [],
+      tools: AGENT_TOOL_SCHEMAS,
     });
 
     assert.equal(capturedUrl, "http://127.0.0.1:9999/v1/chat/completions");
+    assert.equal(capturedBody.stream, true, "task transport must stream via LlamaCppProvider");
+    assert.equal(capturedBody.parallel_tool_calls, true, "parallel_tool_calls must be enabled");
+    assert.ok(
+      typeof capturedBody.n_keep === "number" && capturedBody.n_keep >= 64,
+      "n_keep prefix pinning must be sent"
+    );
     assert.equal(capturedBody.max_tokens, 16384);
     assert.equal(capturedBody.temperature, 1.0);
     assert.equal(capturedBody.top_p, 0.95);
@@ -1012,6 +1310,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     assert.equal(capturedBody.min_p, 0.0);
     assert.equal(capturedBody.presence_penalty, 1.5);
     assert.equal(capturedBody.repetition_penalty, 1.0);
+    assert.equal(turn.content, "Inspecting files.");
     assert.equal(turn.toolCalls.length, 2);
     assert.deepEqual(turn.toolCalls[0].arguments, { path: "README.md" });
     assert.ok(turn.toolCalls[1].parseError, "malformed tool call JSON must populate parseError");
@@ -1021,37 +1320,23 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       totalTokens: 133,
     });
 
-    // Env override for max_tokens and finish_reason === "length" parseError annotation
+    // Env overrides (DIRECT_SAMPLING_* + AGENT_MAX_OUTPUT_TOKENS) and finish_reason === "length" parseError annotation
     let truncatedBody: Record<string, unknown> = {};
     const truncatedClient = createOpenAiModelClient({
       baseUrl: "http://127.0.0.1:9999",
       model: "unit-test-model",
-      env: { AGENT_MAX_OUTPUT_TOKENS: "4096" },
+      env: {
+        AGENT_MAX_OUTPUT_TOKENS: "4096",
+        DIRECT_SAMPLING_TEMPERATURE: "0.7",
+        DIRECT_SAMPLING_TOP_K: "40",
+      },
       fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
         truncatedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            model: "unit-test-model",
-            choices: [
-              {
-                finish_reason: "length",
-                message: {
-                  role: "assistant",
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "tc_trunc",
-                      type: "function",
-                      function: { name: "write_file", arguments: '{"path":"a.ts","content":"cut' },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 100, completion_tokens: 4096, total_tokens: 4196 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
+        return createSseResponse([
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_trunc","type":"function","function":{"name":"write_file","arguments":"{\\"path\\":\\"a.ts\\",\\"content\\":\\"cut"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":4096}}\n\n',
+          "data: [DONE]\n\n",
+        ]);
       }) as typeof fetch,
     });
 
@@ -1060,11 +1345,18 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         { role: "system", content: "sys" },
         { role: "user", content: "goal" },
       ],
-      tools: [],
+      tools: AGENT_TOOL_SCHEMAS,
     });
 
     assert.equal(truncatedBody.max_tokens, 4096);
+    assert.equal(truncatedBody.temperature, 0.7);
+    assert.equal(truncatedBody.top_k, 40);
     assert.equal(truncatedTurn.finishReason, "length");
+    assert.deepEqual(truncatedTurn.usage, {
+      promptTokens: 100,
+      completionTokens: 4096,
+      totalTokens: 4196,
+    });
     assert.match(
       truncatedTurn.toolCalls[0].parseError || "",
       /finish_reason="length".*max_tokens=4096/,
@@ -1218,6 +1510,225 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.match(res.output, /start_line 10/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("14. Emitter: scripted run upserts one assistant ChatMessage with traces[], thought, and settled status/content on finish and block", async () => {
+    const threadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-emitter-"));
+    try {
+      const store = new ThreadStore(threadsDir);
+
+      // (a) Finish path
+      const finishThread = store.createThread({
+        id: "thread-emitter-finish",
+        title: "Emitter finish test",
+      });
+      const finishTask: TaskManifest = {
+        taskId: "task-emitter-finish",
+        threadId: finishThread.id,
+        goal: "Write file and verify",
+        toolchain: "node:22",
+        branchName: "feat/emitter-finish",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const emitFinish = createAgentStreamEmitter({
+        task: finishTask,
+        threadId: finishThread.id,
+        threadsDirectory: threadsDir,
+      });
+
+      // Immediately after emitter creation: one streaming assistant message with empty traces/thought/content
+      let thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      let assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1, "must seed exactly one assistant ChatMessage");
+      assert.equal(assistantMsgs[0].status, "streaming");
+      assert.deepEqual(assistantMsgs[0].traces, []);
+      assert.equal(assistantMsgs[0].thought, "");
+      assert.equal(assistantMsgs[0].content, "");
+
+      // Assistant prose -> appends to thought
+      emitFinish({
+        type: "assistant",
+        turn: 1,
+        message: "Reading existing config before editing.",
+      });
+
+      // tool_start -> running ExecutionTraceItem
+      emitFinish({
+        type: "tool_start",
+        turn: 1,
+        toolName: "write_file",
+        targetPath: "web-ui/lib/demo.ts",
+        message: "Running write_file (web-ui/lib/demo.ts)",
+      });
+
+      thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1);
+      assert.equal(assistantMsgs[0].traces?.length, 1);
+      const runningTrace = assistantMsgs[0].traces![0] as {
+        tool: string;
+        args: Record<string, unknown>;
+        status?: string;
+        timestamp: string;
+      };
+      assert.equal(runningTrace.tool, "write_file");
+      assert.equal(runningTrace.args.path, "web-ui/lib/demo.ts");
+      assert.equal(runningTrace.status, "running");
+      assert.ok(runningTrace.timestamp.length > 0);
+
+      // tool_result -> updates trace item to completed with first-line summary
+      emitFinish({
+        type: "tool_result",
+        turn: 1,
+        toolName: "write_file",
+        targetPath: "web-ui/lib/demo.ts",
+        ok: true,
+        message: "ok: wrote web-ui/lib/demo.ts (120 bytes, 4 lines)\nextra line ignored",
+      });
+
+      // verify -> records verifier trace
+      emitFinish({
+        type: "verify",
+        turn: 2,
+        ok: true,
+        message: "Verified web-ui/lib/demo.ts (1 passed, 0 failed)",
+      });
+
+      // finished -> settles status to completed and writes final summary to content
+      emitFinish({
+        type: "finished",
+        turn: 2,
+        ok: true,
+        message: "Created web-ui/lib/demo.ts and verified tests pass.",
+      });
+
+      thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1, "must keep exactly one assistant ChatMessage");
+      const settled = assistantMsgs[0];
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.content, "Created web-ui/lib/demo.ts and verified tests pass.");
+      assert.equal(settled.thought, "Reading existing config before editing.");
+      assert.equal(settled.traces?.length, 2);
+      const writeTrace = settled.traces![0] as {
+        tool: string;
+        result: unknown;
+        status?: string;
+        isError?: boolean;
+      };
+      assert.equal(writeTrace.tool, "write_file");
+      assert.equal(writeTrace.status, "completed");
+      assert.equal(writeTrace.isError, false);
+      assert.equal(writeTrace.result, "ok: wrote web-ui/lib/demo.ts (120 bytes, 4 lines)");
+      const verifyTrace = settled.traces![1] as {
+        tool: string;
+        result: unknown;
+        status?: string;
+        isError?: boolean;
+      };
+      assert.equal(verifyTrace.tool, "verifier");
+      assert.equal(verifyTrace.status, "completed");
+      assert.equal(verifyTrace.isError, false);
+      assert.equal(verifyTrace.result, "Verified web-ui/lib/demo.ts (1 passed, 0 failed)");
+
+      // task.journal must only contain terminal milestones, not per-turn tool/assistant strings
+      assert.equal(
+        finishTask.journal.some(
+          (j) => j.action === "agent:tool_result" || j.action === "agent:assistant"
+        ),
+        false,
+        "per-turn strings must not be pushed into task.journal"
+      );
+      assert.equal(
+        finishTask.journal.some((j) => j.action === "agent:finished"),
+        true,
+        "terminal finished milestone must remain in task.journal"
+      );
+
+      // (b) Block path
+      const blockThread = store.createThread({
+        id: "thread-emitter-block",
+        title: "Emitter block test",
+      });
+      const blockTask: TaskManifest = {
+        taskId: "task-emitter-block",
+        threadId: blockThread.id,
+        goal: "Fail verification",
+        toolchain: "node:22",
+        branchName: "feat/emitter-block",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const emitBlock = createAgentStreamEmitter({
+        task: blockTask,
+        threadId: blockThread.id,
+        threadsDirectory: threadsDir,
+      });
+
+      emitBlock({
+        type: "tool_start",
+        turn: 1,
+        toolName: "run_command",
+        message: "Running run_command",
+      });
+      emitBlock({
+        type: "tool_result",
+        turn: 1,
+        toolName: "run_command",
+        ok: false,
+        message: "exit=1\nTS2322: Type error",
+      });
+      emitBlock({
+        type: "blocked",
+        turn: 1,
+        ok: false,
+        message: "Verification failed 3/3 times: typecheck errors remain.",
+      });
+
+      const settledBlockThread = await store.getThread(blockThread.id);
+      assert.ok(settledBlockThread);
+      const blockAssistantMsgs = settledBlockThread.messages.filter((m) => m.role === "assistant");
+      assert.equal(blockAssistantMsgs.length, 1);
+      const blockMsg = blockAssistantMsgs[0];
+      assert.equal(blockMsg.status, "completed");
+      assert.equal(blockMsg.content, "Verification failed 3/3 times: typecheck errors remain.");
+      assert.equal(blockMsg.traces?.length, 1);
+      const errTrace = blockMsg.traces![0] as {
+        tool: string;
+        status?: string;
+        isError?: boolean;
+        result: unknown;
+      };
+      assert.equal(errTrace.tool, "run_command");
+      assert.equal(errTrace.status, "error");
+      assert.equal(errTrace.isError, true);
+      assert.equal(errTrace.result, "exit=1");
+      assert.equal(
+        blockTask.journal.some((j) => j.action === "agent:blocked"),
+        true,
+        "terminal blocked milestone must remain in task.journal"
+      );
+    } finally {
+      fs.rmSync(threadsDir, { recursive: true, force: true });
     }
   });
 });

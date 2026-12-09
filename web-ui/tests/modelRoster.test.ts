@@ -11,7 +11,7 @@ describe("Phase 2 — Item 4: Model Roster Refresh Suite", () => {
     process.env = { ...savedEnv };
   });
 
-  it("resolveModelRosterFromEnv defaults all roles to qwen3.8-flash-next-gyro-gyro-s", () => {
+  it("resolveModelRosterFromEnv defaults all roles to qwen4-35b-a3b-ud-iq3_xxs", () => {
     delete process.env.BUILDER_MODEL;
     delete process.env.CRITIC_MODEL;
     delete process.env.EXPLORER_MODEL;
@@ -19,13 +19,13 @@ describe("Phase 2 — Item 4: Model Roster Refresh Suite", () => {
     delete process.env.RECORDER_MODEL;
     delete process.env.MODEL_NAME;
 
-    // DEFAULT_PRIMARY_MODEL = resident engine (qwen3.8-flash-next-gyro-gyro-s)
+    // DEFAULT_PRIMARY_MODEL = installed local model (qwen4-35b-a3b-ud-iq3_xxs)
     const roster = resolveModelRosterFromEnv();
-    assert.equal(roster.builder, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.critic, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.explorer, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.planner, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.recorder, "qwen3.8-flash-next-gyro-gyro-s");
+    assert.equal(roster.builder, "qwen4-35b-a3b-ud-iq3_xxs");
+    assert.equal(roster.critic, "qwen4-35b-a3b-ud-iq3_xxs");
+    assert.equal(roster.explorer, "qwen4-35b-a3b-ud-iq3_xxs");
+    assert.equal(roster.planner, "qwen4-35b-a3b-ud-iq3_xxs");
+    assert.equal(roster.recorder, "qwen4-35b-a3b-ud-iq3_xxs");
   });
 
   it("resolveModelRosterFromEnv honors MODEL_NAME when role-specific env vars are unset", () => {
@@ -34,38 +34,38 @@ describe("Phase 2 — Item 4: Model Roster Refresh Suite", () => {
     delete process.env.EXPLORER_MODEL;
     delete process.env.PLANNER_MODEL;
     delete process.env.RECORDER_MODEL;
-    process.env.MODEL_NAME = "qwen3.8-flash-next-gyro-gyro-s";
+    process.env.MODEL_NAME = "qwen4-35b-a3b-q4_k_m";
 
     const roster = resolveModelRosterFromEnv();
-    assert.equal(roster.builder, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.critic, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.explorer, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.planner, "qwen3.8-flash-next-gyro-gyro-s");
-    assert.equal(roster.recorder, "qwen3.8-flash-next-gyro-gyro-s");
+    assert.equal(roster.builder, "qwen4-35b-a3b-q4_k_m");
+    assert.equal(roster.critic, "qwen4-35b-a3b-q4_k_m");
+    assert.equal(roster.explorer, "qwen4-35b-a3b-q4_k_m");
+    assert.equal(roster.planner, "qwen4-35b-a3b-q4_k_m");
+    assert.equal(roster.recorder, "qwen4-35b-a3b-q4_k_m");
   });
 
-  it("getModelForRole('builder') returns qwen3.8-flash-next-gyro-gyro-s", () => {
+  it("getModelForRole('builder') returns qwen4-35b-a3b-ud-iq3_xxs", () => {
     delete process.env.MODEL_NAME;
     delete process.env.BUILDER_MODEL;
     const pool = new WorkerPool();
     // DEFAULT_PRIMARY_MODEL = resident engine
-    assert.equal(pool.getModelForRole("builder"), "qwen3.8-flash-next-gyro-gyro-s");
+    assert.equal(pool.getModelForRole("builder"), "qwen4-35b-a3b-ud-iq3_xxs");
   });
 
-  it("getModelForRole('critic') returns qwen3.8-flash-next-gyro-gyro-s", () => {
+  it("getModelForRole('critic') returns qwen4-35b-a3b-ud-iq3_xxs", () => {
     delete process.env.MODEL_NAME;
     delete process.env.CRITIC_MODEL;
     const pool = new WorkerPool();
     // DEFAULT_PRIMARY_MODEL = resident engine
-    assert.equal(pool.getModelForRole("critic"), "qwen3.8-flash-next-gyro-gyro-s");
+    assert.equal(pool.getModelForRole("critic"), "qwen4-35b-a3b-ud-iq3_xxs");
   });
 
-  it("getModelForRole('explorer') returns qwen3.8-flash-next-gyro-gyro-s", () => {
+  it("getModelForRole('explorer') returns qwen4-35b-a3b-ud-iq3_xxs", () => {
     delete process.env.MODEL_NAME;
     delete process.env.EXPLORER_MODEL;
     const pool = new WorkerPool();
     // DEFAULT_PRIMARY_MODEL = resident engine
-    assert.equal(pool.getModelForRole("explorer"), "qwen3.8-flash-next-gyro-gyro-s");
+    assert.equal(pool.getModelForRole("explorer"), "qwen4-35b-a3b-ud-iq3_xxs");
   });
 
   it("No references to qwen3.8 or gemma4 or hermes3 remain in workerPool.ts", () => {

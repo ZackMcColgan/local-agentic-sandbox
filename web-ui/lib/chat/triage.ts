@@ -1,4 +1,5 @@
 import { DEFAULT_SUBAGENT_MODEL } from "@/config/models";
+import { isLegacyGyroModelId, resolveServableModelId } from "@/lib/chatUtils";
 import { getLLMProvider } from "@/lib/llm/provider";
 
 export type TriageComplexity = "SIMPLE_EXECUTION" | "DEEP_SYNTHESIS";
@@ -32,9 +33,12 @@ export async function _triageComplexity(
 ): Promise<TriageComplexity> {
   const chat = deps.chat ?? ((baseUrl, req) => getLLMProvider().chat(baseUrl, req));
   const warn = deps.warn ?? console.warn;
+  const resolvedTriageModel = isLegacyGyroModelId(triageModel)
+    ? resolveServableModelId(process.env.MODEL_NAME)
+    : triageModel;
   try {
     const data = await chat(llmBaseUrl, {
-      model: triageModel,
+      model: resolvedTriageModel,
       messages: [
         {
           role: "system",

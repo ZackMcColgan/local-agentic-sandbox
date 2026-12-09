@@ -4,6 +4,7 @@ import { resolveCompactionStrategy } from "@/lib/conversationCompaction";
 import { getLLMProvider } from "@/lib/llm/provider";
 import { resolveEngineContextBudget } from "@/lib/engineContextBudget";
 import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
+import { isLegacyGyroModelId, resolveServableModelId } from "@/lib/chatUtils";
 import { isValidSafeId } from "@/lib/securityHardening";
 
 const getLlmBaseUrl = () =>
@@ -22,7 +23,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     }
 
     if (resolveCompactionStrategy() === "hybrid") {
-      const activeModel = thread.model || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL;
+      const rawModel = thread.model || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL;
+      const activeModel = isLegacyGyroModelId(rawModel)
+        ? resolveServableModelId(process.env.MODEL_NAME)
+        : rawModel;
       const provider = getLLMProvider();
       const engineBudget = await resolveEngineContextBudget({ baseUrl: getLlmBaseUrl() });
       const result = await threadStore.compactThreadIncrementalHybrid(thread, {

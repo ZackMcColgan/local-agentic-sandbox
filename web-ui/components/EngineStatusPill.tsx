@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { Play, Square } from "lucide-react";
+import { DEFAULT_PRIMARY_MODEL } from "../config/models";
 
 export interface EngineStatusData {
   status: "running" | "stopped" | "starting" | "unknown";
@@ -101,7 +102,7 @@ export function EngineStatusPill({
       <div
         onClick={onOpenSettings}
         className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-emerald-300/80 dark:border-emerald-500/30 bg-emerald-50/90 dark:bg-emerald-500/10 text-xs font-semibold text-emerald-900 dark:text-emerald-300 shadow-2xs min-h-[44px] sm:min-h-[32px] ${className}`}
-        title={`LLM Engine: Running (PID ${data.pid || "active"}, ${data.model || "qwen3.8-flash-next-gyro-gyro-s"}) · Click Stop to turn off`}
+        title={`LLM Engine: Running (PID ${data.pid || "active"}, ${data.model || DEFAULT_PRIMARY_MODEL}) · Click Stop to turn off`}
         role="status"
         aria-label="Engine running"
       >

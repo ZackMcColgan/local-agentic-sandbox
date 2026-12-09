@@ -1,4 +1,6 @@
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
+import { isLegacyGyroModelId, resolveServableModelId } from "../chatUtils";
+import { LlamaCppProvider, resolveLLMEngine, type LLMChatMessage } from "../llm/provider";
 import { resolveLlmBaseUrl, resolveWorkerTimeoutMs } from "../subagents/llmClient";
 
 export interface AgentSamplingOptions {
@@ -174,23 +176,6 @@ interface RawOpenAiToolCall {
   };
 }
 
-interface RawOpenAiChatResponse {
-  model?: unknown;
-  choices?: Array<{
-    finish_reason?: unknown;
-    message?: {
-      role?: unknown;
-      content?: unknown;
-      tool_calls?: RawOpenAiToolCall[];
-    };
-  }>;
-  usage?: {
-    prompt_tokens?: unknown;
-    completion_tokens?: unknown;
-    total_tokens?: unknown;
-  };
-}
-
 function toNonNegativeInt(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return 0;
   return Math.floor(value);
@@ -217,7 +202,7 @@ export function normalizeToolCall(raw: RawOpenAiToolCall, index: number): AgentT
       ? rawArgsField
       : rawArgsField === undefined || rawArgsField === null
         ? "{}"
-        : String(rawArgsField);
+        : JSON.stringify(rawArgsField);
 
   if (!rawArguments.trim()) {
     return {
@@ -299,23 +284,30 @@ function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
 }
 
 /**
- * Creates a model client speaking OpenAI-compatible POST /v1/chat/completions
- * with tools/tool_calls against the base URL from resolveLlmBaseUrl().
+ * Creates a model client routed through LlamaCppProvider.streamChat so the task
+ * executor gets streaming, prompt-prefix pinning (n_keep), parallel_tool_calls,
+ * settled sampling defaults (with DIRECT_SAMPLING_* overrides), and split
+ * prompt/completion token usage.
  */
 export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}): AgentModelClient {
   const baseUrl = resolveLlmBaseUrl(options.baseUrl).replace(/\/+$/, "");
-  const endpoint = `${baseUrl}/v1/chat/completions`;
-  const fetchFn = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? resolveWorkerTimeoutMs();
   const env = options.env ?? process.env;
+  const resolvedEngine = resolveLLMEngine(env.LLM_ENGINE);
+  const providerEngine = resolvedEngine === "strata" ? "strata" : "llamacpp";
+  const provider = new LlamaCppProvider(providerEngine, {
+    fetchImpl: options.fetchImpl,
+    useExplicitBaseUrl: Boolean(options.baseUrl),
+  });
 
   return async (request: AgentModelRequest): Promise<AgentModelTurn> => {
-    const model =
+    const rawModel =
       request.model ||
       options.model ||
       env.BUILDER_MODEL ||
       env.MODEL_NAME ||
       DEFAULT_PRIMARY_MODEL;
+    const model = isLegacyGyroModelId(rawModel) ? resolveServableModelId(env.MODEL_NAME) : rawModel;
 
     const resolvedSampling: AgentSamplingOptions = {
       ...resolveAgentSamplingOptions(env),
@@ -323,21 +315,6 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
     };
 
     const maxTokens = request.maxTokens ?? options.maxTokens ?? resolveAgentMaxOutputTokens(env);
-
-    const body = {
-      model,
-      messages: request.messages.map(serializeMessageForWire),
-      tools: request.tools,
-      tool_choice: "auto",
-      stream: false,
-      max_tokens: maxTokens,
-      temperature: resolvedSampling.temperature,
-      top_p: resolvedSampling.top_p,
-      top_k: resolvedSampling.top_k,
-      min_p: resolvedSampling.min_p,
-      presence_penalty: resolvedSampling.presence_penalty,
-      repetition_penalty: resolvedSampling.repetition_penalty,
-    };
 
     const controller = new AbortController();
     const onExternalAbort = () => controller.abort();
@@ -353,40 +330,58 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
       timer.unref();
     }
 
-    let response: Response;
+    let content = "";
+    let finishReason: string | undefined;
+    let responseModel: string | undefined;
+    let promptTokens = 0;
+    let completionTokens = 0;
+    const rawToolCalls: RawOpenAiToolCall[] = [];
+
     try {
-      response = await fetchFn(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      for await (const chunk of provider.streamChat(baseUrl, {
+        model,
+        messages: request.messages.map(serializeMessageForWire) as LLMChatMessage[],
+        tools: request.tools,
+        tool_choice: "auto",
+        stream_options: { include_usage: true },
         signal: controller.signal,
-      });
+        options: {
+          temperature: resolvedSampling.temperature,
+          top_p: resolvedSampling.top_p,
+          top_k: resolvedSampling.top_k,
+          min_p: resolvedSampling.min_p,
+          presence_penalty: resolvedSampling.presence_penalty,
+          repetition_penalty: resolvedSampling.repetition_penalty,
+          num_predict: maxTokens,
+        },
+      })) {
+        if (typeof chunk.model === "string" && chunk.model.trim().length > 0) {
+          responseModel = chunk.model.trim();
+        }
+        if (typeof chunk.finish_reason === "string" && chunk.finish_reason.trim().length > 0) {
+          finishReason = chunk.finish_reason.trim();
+        }
+        if (typeof chunk.message?.content === "string") {
+          content += chunk.message.content;
+        }
+        if (Array.isArray(chunk.message?.tool_calls)) {
+          rawToolCalls.push(...chunk.message.tool_calls);
+        }
+        const chunkPrompt = toNonNegativeInt(chunk.promptTokens ?? chunk.prompt_eval_count);
+        if (chunkPrompt > promptTokens) {
+          promptTokens = chunkPrompt;
+        }
+        const chunkCompletion = toNonNegativeInt(chunk.outputTokens ?? chunk.eval_count);
+        if (chunkCompletion > completionTokens) {
+          completionTokens = chunkCompletion;
+        }
+      }
     } finally {
       clearTimeout(timer);
       request.signal?.removeEventListener("abort", onExternalAbort);
     }
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      throw new Error(
-        `Agent model request failed (${response.status} ${response.statusText}) at ${endpoint}: ${errText.slice(0, 400)}`
-      );
-    }
-
-    const payload = (await response.json()) as RawOpenAiChatResponse;
-    const choice = payload?.choices?.[0];
-    const message = choice?.message;
-    if (!message) {
-      throw new Error(`Agent model response at ${endpoint} contained no choices[0].message`);
-    }
-
-    const finishReason =
-      typeof choice.finish_reason === "string" && choice.finish_reason.trim().length > 0
-        ? choice.finish_reason.trim()
-        : undefined;
     const truncatedByLength = finishReason === "length";
-    const content = typeof message.content === "string" ? message.content : "";
-    const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     const toolCalls = rawToolCalls.map((tc, idx) => {
       const normalized = normalizeToolCall(tc, idx);
       if (!truncatedByLength) return normalized;
@@ -413,10 +408,7 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
       return normalized;
     });
 
-    const promptTokens = toNonNegativeInt(payload.usage?.prompt_tokens);
-    const completionTokens = toNonNegativeInt(payload.usage?.completion_tokens);
-    const reportedTotal = toNonNegativeInt(payload.usage?.total_tokens);
-    const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + completionTokens;
+    const totalTokens = promptTokens + completionTokens;
 
     return {
       content,
@@ -426,7 +418,7 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
         completionTokens,
         totalTokens,
       },
-      model: typeof payload.model === "string" && payload.model ? payload.model : model,
+      model: responseModel || model,
       ...(finishReason ? { finishReason } : {}),
     };
   };

@@ -5,6 +5,7 @@ import type { AgentMessage } from "./modelClient";
 export const REPO_INSTRUCTIONS_CAP_CHARS = 2_000;
 export const COMPACTION_THRESHOLD_CHARS = 32_000;
 export const COMPACTION_KEEP_RECENT_TURNS = 6;
+export const COMPACTION_REARM_DELTA_CHARS = 8_000;
 
 const DEFAULT_REPO_INSTRUCTIONS = [
   "Repository layout:",
@@ -14,8 +15,8 @@ const DEFAULT_REPO_INSTRUCTIONS = [
   "- scripts/: repository automation and test gate scripts.",
   "",
   "Canonical commands (via run_command from repo root):",
-  "- Typecheck: npx tsc --noEmit (in web-ui/)",
-  "- Unit test: npx tsx --test <file> (in web-ui/)",
+  "- Typecheck: cd web-ui && npx tsc --noEmit",
+  "- Unit test: cd web-ui && npx tsx --test <file>",
   "- Format: npx prettier --write <files>",
 ].join("\n");
 
@@ -59,7 +60,7 @@ export function buildAgentSystemPrompt(
     "Working rules:",
     "1. Read relevant files before editing them.",
     "2. Prefer edit_file for existing files and write_file for new files.",
-    "3. Verify your work with typecheck and tests via run_command.",
+    "3. Verify your work with typecheck and tests via run_command from the web-ui directory (cd web-ui && npx tsc --noEmit, cd web-ui && npx tsx --test <file>).",
     "4. Never wrap file contents in markdown fences.",
     "5. Do not run git commit (the host commits once, after verification).",
     "",
@@ -73,6 +74,8 @@ export function measureMessagesChars(messages: readonly AgentMessage[]): number 
 }
 
 const COMPACTED_STUB_RE = /^\[compacted: .+ -> (?:ok|error), \d+ chars\]$/;
+const COMPACTED_ARGS_STUB_RE = /^\[compacted: (?:write_file|edit_file) .+, \d+ bytes, \d+ lines\]$/;
+const FILE_MUTATION_TOOL_NAMES = new Set(["write_file", "edit_file"]);
 
 function inferToolStatus(content: string): "ok" | "error" {
   if (
@@ -83,6 +86,84 @@ function inferToolStatus(content: string): "ok" | "error" {
     return "error";
   }
   return "ok";
+}
+
+function normalizeTargetFilePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/{2,}/g, "/");
+}
+
+function countTextLines(text: string): number {
+  if (text.length === 0) return 0;
+  return text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").length;
+}
+
+function parseMutationToolArgs(
+  rawArgs: string
+): { path: string; parsed: Record<string, unknown> } | null {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const rawPath = typeof record.path === "string" ? record.path.trim() : "";
+    if (!rawPath) return null;
+    return { path: rawPath, parsed: record };
+  } catch {
+    return null;
+  }
+}
+
+function isMutationArgsAlreadyCompacted(parsed: Record<string, unknown>): boolean {
+  if (typeof parsed.content === "string" && COMPACTED_ARGS_STUB_RE.test(parsed.content)) {
+    return true;
+  }
+  if (typeof parsed.edit === "string" && COMPACTED_ARGS_STUB_RE.test(parsed.edit)) {
+    return true;
+  }
+  return false;
+}
+
+function buildCompactedMutationArgs(
+  toolName: string,
+  rawPath: string,
+  parsed: Record<string, unknown>
+): string {
+  if (toolName === "write_file") {
+    const content = typeof parsed.content === "string" ? parsed.content : "";
+    const bytes = Buffer.byteLength(content, "utf8");
+    const lines = countTextLines(content);
+    return JSON.stringify({
+      path: rawPath,
+      content: `[compacted: write_file ${rawPath}, ${bytes} bytes, ${lines} lines]`,
+    });
+  }
+  const oldStr = typeof parsed.old_string === "string" ? parsed.old_string : "";
+  const newStr = typeof parsed.new_string === "string" ? parsed.new_string : "";
+  const bytes = Buffer.byteLength(oldStr, "utf8") + Buffer.byteLength(newStr, "utf8");
+  const lines = countTextLines(oldStr) + countTextLines(newStr);
+  return JSON.stringify({
+    path: rawPath,
+    edit: `[compacted: edit_file ${rawPath}, ${bytes} bytes, ${lines} lines]`,
+  });
+}
+
+function isPairedToolCallError(
+  messages: readonly AgentMessage[],
+  assistantIdx: number,
+  callId: string
+): boolean {
+  for (let i = assistantIdx + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "assistant" || m.role === "user") break;
+    if (m.role !== "tool") continue;
+    if (m.tool_call_id === callId) {
+      return inferToolStatus(m.content) === "error";
+    }
+  }
+  return false;
 }
 
 function buildToolNameIndex(messages: readonly AgentMessage[]): Map<string, string> {
@@ -102,21 +183,35 @@ function buildToolNameIndex(messages: readonly AgentMessage[]): Map<string, stri
 export interface CompactionOptions {
   thresholdChars?: number;
   keepRecentTurns?: number;
+  /** Minimum serialized char count required before compacting again (hysteresis rearm floor). */
+  rearmFloorChars?: number;
+  /** Delta added to post-compaction size to compute nextRearmFloorChars (default 8,000). */
+  rearmDeltaChars?: number;
 }
 
 export interface CompactionResult {
   messages: AgentMessage[];
   compactedCount: number;
   totalChars: number;
+  /** Next rearm floor (totalChars + rearmDeltaChars) when a sweep compacted >= 1 item. */
+  nextRearmFloorChars?: number;
+  /** True when compaction was deferred under the rearm floor to preserve prefix cache. */
+  deferredForPrefixCache?: boolean;
 }
 
 /**
- * Compacts older tool messages when total serialized length exceeds the threshold.
+ * Batch-compacts older tool outputs and superseded/aged write_file/edit_file
+ * tool_call arguments with hysteresis so history remains byte-identical between
+ * compaction sweeps (preserving engine KV prefix-cache reuse).
  * - messages[0] and messages[1] are never mutated.
- * - While total serialized length <= 32,000 chars, history is strictly append-only.
- * - Above that, compacts ONLY role "tool" messages older than the last 6 turns,
- *   each replaced once with "[compacted: <tool_name> -> <ok|error>, <N> chars]".
- * - Assistant messages (including tool_calls) are always preserved verbatim.
+ * - While total serialized length <= max(thresholdChars, rearmFloorChars),
+ *   history is strictly append-only.
+ * - On sweep:
+ *   1. Superseded write_file/edit_file tool_call arguments (a later successful
+ *      write/edit targets the same file) are replaced with a compact JSON stub
+ *      recording path, bytes, and lines.
+ *   2. Aged write_file/edit_file tool_call arguments and role "tool" messages
+ *      older than the last `keepRecentTurns` turns are compacted to stubs.
  */
 export function compactAgentMessages(
   messages: readonly AgentMessage[],
@@ -124,17 +219,25 @@ export function compactAgentMessages(
 ): CompactionResult {
   const thresholdChars = options.thresholdChars ?? COMPACTION_THRESHOLD_CHARS;
   const keepRecentTurns = options.keepRecentTurns ?? COMPACTION_KEEP_RECENT_TURNS;
+  const rearmDeltaChars = options.rearmDeltaChars ?? COMPACTION_REARM_DELTA_CHARS;
+  const rearmFloorChars =
+    typeof options.rearmFloorChars === "number" && Number.isFinite(options.rearmFloorChars)
+      ? Math.max(0, Math.floor(options.rearmFloorChars))
+      : 0;
+  const effectiveThresholdChars = Math.max(thresholdChars, rearmFloorChars);
 
   const currentChars = measureMessagesChars(messages);
-  if (currentChars <= thresholdChars) {
+  if (currentChars <= effectiveThresholdChars) {
     return {
       messages: [...messages],
       compactedCount: 0,
       totalChars: currentChars,
+      deferredForPrefixCache: currentChars > thresholdChars,
     };
   }
 
-  // Each assistant message begins a turn. Keep the last `keepRecentTurns` turns verbatim.
+  // Each assistant message begins a turn. Keep the last `keepRecentTurns` turns verbatim
+  // (except earlier write/edit payloads already superseded by a later write/edit to the same file).
   const assistantIndices: number[] = [];
   for (let i = 2; i < messages.length; i++) {
     if (messages[i].role === "assistant") {
@@ -142,38 +245,100 @@ export function compactAgentMessages(
     }
   }
 
-  if (assistantIndices.length <= keepRecentTurns) {
-    return {
-      messages: [...messages],
-      compactedCount: 0,
-      totalChars: currentChars,
-    };
+  const cutoffIndex =
+    assistantIndices.length > keepRecentTurns
+      ? assistantIndices[assistantIndices.length - keepRecentTurns]
+      : -1;
+
+  // Identify superseded write_file/edit_file calls per normalized path.
+  const mutationsByPath = new Map<string, Array<{ msgIdx: number; callIdx: number }>>();
+  for (let i = 2; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
+    for (let c = 0; c < msg.tool_calls.length; c++) {
+      const tc = msg.tool_calls[c];
+      const toolName = tc.function?.name || "";
+      if (!FILE_MUTATION_TOOL_NAMES.has(toolName)) continue;
+      if (isPairedToolCallError(messages, i, tc.id)) continue;
+      const parsed = parseMutationToolArgs(tc.function.arguments);
+      if (!parsed) continue;
+      const normPath = normalizeTargetFilePath(parsed.path);
+      const list = mutationsByPath.get(normPath) ?? [];
+      list.push({ msgIdx: i, callIdx: c });
+      mutationsByPath.set(normPath, list);
+    }
   }
 
-  const cutoffIndex = assistantIndices[assistantIndices.length - keepRecentTurns];
-  const toolNameByCallId = buildToolNameIndex(messages);
+  const supersededCalls = new Set<string>();
+  for (const refs of mutationsByPath.values()) {
+    if (refs.length < 2) continue;
+    for (let k = 0; k < refs.length - 1; k++) {
+      supersededCalls.add(`${refs[k].msgIdx}:${refs[k].callIdx}`);
+    }
+  }
 
+  const toolNameByCallId = buildToolNameIndex(messages);
   const next: AgentMessage[] = [...messages];
   let compactedCount = 0;
 
-  for (let i = 2; i < cutoffIndex; i++) {
+  for (let i = 2; i < next.length; i++) {
     const msg = next[i];
-    if (msg.role !== "tool") continue;
-    if (COMPACTED_STUB_RE.test(msg.content)) continue;
+    const isOlderThanWindow = cutoffIndex !== -1 && i < cutoffIndex;
 
-    const toolName = msg.name || toolNameByCallId.get(msg.tool_call_id) || "tool";
-    const status = inferToolStatus(msg.content);
-    const charCount = msg.content.length;
-    next[i] = {
-      ...msg,
-      content: `[compacted: ${toolName} -> ${status}, ${charCount} chars]`,
-    };
-    compactedCount += 1;
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      let updatedToolCalls: typeof msg.tool_calls | null = null;
+      for (let c = 0; c < msg.tool_calls.length; c++) {
+        const tc = msg.tool_calls[c];
+        const toolName = tc.function?.name || "";
+        if (!FILE_MUTATION_TOOL_NAMES.has(toolName)) continue;
+        const isSuperseded = supersededCalls.has(`${i}:${c}`);
+        if (!isSuperseded && !isOlderThanWindow) continue;
+
+        const parsed = parseMutationToolArgs(tc.function.arguments);
+        if (!parsed || isMutationArgsAlreadyCompacted(parsed.parsed)) continue;
+
+        const stubbedArguments = buildCompactedMutationArgs(toolName, parsed.path, parsed.parsed);
+        if (!updatedToolCalls) {
+          updatedToolCalls = msg.tool_calls.slice();
+        }
+        updatedToolCalls[c] = {
+          ...tc,
+          function: {
+            ...tc.function,
+            arguments: stubbedArguments,
+          },
+        };
+        compactedCount += 1;
+      }
+      if (updatedToolCalls) {
+        next[i] = {
+          ...msg,
+          tool_calls: updatedToolCalls,
+        };
+      }
+      continue;
+    }
+
+    if (msg.role === "tool" && isOlderThanWindow) {
+      if (COMPACTED_STUB_RE.test(msg.content)) continue;
+
+      const toolName = msg.name || toolNameByCallId.get(msg.tool_call_id) || "tool";
+      const status = inferToolStatus(msg.content);
+      const charCount = msg.content.length;
+      next[i] = {
+        ...msg,
+        content: `[compacted: ${toolName} -> ${status}, ${charCount} chars]`,
+      };
+      compactedCount += 1;
+    }
   }
 
+  const totalChars = measureMessagesChars(next);
   return {
     messages: next,
     compactedCount,
-    totalChars: measureMessagesChars(next),
+    totalChars,
+    ...(compactedCount > 0 ? { nextRearmFloorChars: totalChars + rearmDeltaChars } : {}),
+    deferredForPrefixCache: false,
   };
 }

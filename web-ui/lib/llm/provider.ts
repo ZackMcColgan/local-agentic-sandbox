@@ -48,6 +48,7 @@ export interface LLMStreamChunk {
     tool_calls?: LLMToolCall[];
   };
   done?: boolean;
+  model?: string;
   finish_reason?: string;
   outputTokens?: number;
   /** TOKEN ECONOMICS (a): prompt tokens from usage.prompt_tokens on the finish chunk. */
@@ -616,9 +617,16 @@ export function normalizeOpenAIMessages(messages: LLMChatMessage[]): LLMChatMess
 
 export class LlamaCppProvider implements LLMProvider {
   engine: LLMEngine = "llamacpp";
+  private fetchImpl?: typeof fetch;
+  private useExplicitBaseUrl: boolean;
 
-  constructor(engine: LLMEngine = "llamacpp") {
+  constructor(
+    engine: LLMEngine = "llamacpp",
+    options?: { fetchImpl?: typeof fetch; useExplicitBaseUrl?: boolean }
+  ) {
     this.engine = engine;
+    this.fetchImpl = options?.fetchImpl;
+    this.useExplicitBaseUrl = Boolean(options?.useExplicitBaseUrl);
   }
 
   private getHeaders(): Record<string, string> {
@@ -631,7 +639,10 @@ export class LlamaCppProvider implements LLMProvider {
 
   async *streamChat(baseUrl: string, payload: LLMChatRequest): AsyncGenerator<LLMStreamChunk> {
     const signal = payload.signal;
-    const effectiveBase = (process.env.LLAMACPP_BASE_URL || baseUrl).replace(/\/$/, "");
+    const fetchFn = this.fetchImpl ?? globalThis.fetch;
+    const effectiveBase = (
+      this.useExplicitBaseUrl ? baseUrl : process.env.LLAMACPP_BASE_URL || baseUrl
+    ).replace(/\/$/, "");
     const targetUrl = `${effectiveBase}/v1/chat/completions`;
 
     // Prompt-prefix protection: compute n_keep so llama-server never evicts system prompt
@@ -667,8 +678,26 @@ export class LlamaCppProvider implements LLMProvider {
     if (payload.options?.temperature !== undefined) {
       requestBody.temperature = payload.options.temperature;
     }
+    if (payload.options?.top_p !== undefined) {
+      requestBody.top_p = payload.options.top_p;
+    }
+    if (payload.options?.top_k !== undefined) {
+      requestBody.top_k = payload.options.top_k;
+    }
+    if (payload.options?.min_p !== undefined) {
+      requestBody.min_p = payload.options.min_p;
+    }
+    if (payload.options?.presence_penalty !== undefined) {
+      requestBody.presence_penalty = payload.options.presence_penalty;
+    }
+    if (payload.options?.repetition_penalty !== undefined) {
+      requestBody.repetition_penalty = payload.options.repetition_penalty;
+    }
     if (payload.options?.num_predict !== undefined) {
       requestBody.max_tokens = payload.options.num_predict;
+    }
+    if (payload.stream_options !== undefined) {
+      requestBody.stream_options = payload.stream_options;
     }
     const effort = payload.reasoning_effort || payload.options?.reasoning_effort;
     if (effort) {
@@ -680,7 +709,7 @@ export class LlamaCppProvider implements LLMProvider {
 
     let res: Response;
     try {
-      res = await fetch(targetUrl, {
+      res = await fetchFn(targetUrl, {
         method: "POST",
         headers: this.getHeaders(),
         body: JSON.stringify(requestBody),
@@ -695,7 +724,7 @@ export class LlamaCppProvider implements LLMProvider {
       if (effectiveBase !== cleanBase && cleanBase) {
         const fallbackUrl = `${cleanBase}/v1/chat/completions`;
         try {
-          res = await fetch(fallbackUrl, {
+          res = await fetchFn(fallbackUrl, {
             method: "POST",
             headers: this.getHeaders(),
             body: JSON.stringify(requestBody),
@@ -772,8 +801,10 @@ export class LlamaCppProvider implements LLMProvider {
           }
 
           let parsed: {
+            model?: string;
             finish_reason?: string;
             usage?: { completion_tokens?: number; prompt_tokens?: number };
+            timings?: { prompt_n?: number; predicted_n?: number };
             choices?: Array<{
               finish_reason?: string;
               delta?: {
@@ -804,15 +835,30 @@ export class LlamaCppProvider implements LLMProvider {
           }
 
           const choice = parsed.choices?.[0];
-          const usageOutputTokens = parsed.usage?.completion_tokens;
+          const parsedModel =
+            typeof parsed.model === "string" && parsed.model.trim().length > 0
+              ? parsed.model.trim()
+              : undefined;
+          const usageOutputTokens =
+            typeof parsed.usage?.completion_tokens === "number"
+              ? parsed.usage.completion_tokens
+              : typeof parsed.timings?.predicted_n === "number"
+                ? parsed.timings.predicted_n
+                : undefined;
           // TOKEN ECONOMICS (a): same PR #63 usage extraction site now also carries
           // prompt_tokens so per-round prompt cost rides the existing plumbing.
-          const usagePromptTokens = parsed.usage?.prompt_tokens;
+          const usagePromptTokens =
+            typeof parsed.usage?.prompt_tokens === "number"
+              ? parsed.usage.prompt_tokens
+              : typeof parsed.timings?.prompt_n === "number"
+                ? parsed.timings.prompt_n
+                : undefined;
 
           if (!choice) {
             // Standalone pre-EOF usage chunk (choices: [], usage: { prompt_tokens, completion_tokens })
             if (typeof usageOutputTokens === "number" || typeof usagePromptTokens === "number") {
               yield {
+                ...(parsedModel ? { model: parsedModel } : {}),
                 finish_reason: parsed.finish_reason || undefined,
                 outputTokens: usageOutputTokens,
                 promptTokens: usagePromptTokens,
@@ -827,6 +873,7 @@ export class LlamaCppProvider implements LLMProvider {
           const reasoning = choice.delta?.reasoning_content ?? choice.delta?.reasoning;
           if (reasoning) {
             yield {
+              ...(parsedModel ? { model: parsedModel } : {}),
               message: { thinking: reasoning },
               finish_reason: finishReason || undefined,
               outputTokens: usageOutputTokens,
@@ -840,7 +887,10 @@ export class LlamaCppProvider implements LLMProvider {
             if (!insideThinking && content.includes("<think>")) {
               const parts = content.split("<think>");
               if (parts[0]) {
-                yield { message: { content: parts[0] } };
+                yield {
+                  ...(parsedModel ? { model: parsedModel } : {}),
+                  message: { content: parts[0] },
+                };
               }
               insideThinking = true;
               content = parts.slice(1).join("<think>");
@@ -852,6 +902,7 @@ export class LlamaCppProvider implements LLMProvider {
                 const after = parts.slice(1).join("</think>");
                 if (parts[0]) {
                   yield {
+                    ...(parsedModel ? { model: parsedModel } : {}),
                     message: { thinking: parts[0] },
                     ...(after
                       ? {}
@@ -865,6 +916,7 @@ export class LlamaCppProvider implements LLMProvider {
                 insideThinking = false;
                 if (after) {
                   yield {
+                    ...(parsedModel ? { model: parsedModel } : {}),
                     message: { content: after },
                     finish_reason: finishReason || undefined,
                     outputTokens: usageOutputTokens,
@@ -873,6 +925,7 @@ export class LlamaCppProvider implements LLMProvider {
                 }
               } else if (content) {
                 yield {
+                  ...(parsedModel ? { model: parsedModel } : {}),
                   message: { thinking: content },
                   finish_reason: finishReason || undefined,
                   outputTokens: usageOutputTokens,
@@ -881,6 +934,7 @@ export class LlamaCppProvider implements LLMProvider {
               }
             } else if (content) {
               yield {
+                ...(parsedModel ? { model: parsedModel } : {}),
                 message: { content },
                 finish_reason: finishReason || undefined,
                 outputTokens: usageOutputTokens,
@@ -893,6 +947,7 @@ export class LlamaCppProvider implements LLMProvider {
               (typeof usageOutputTokens === "number" || typeof usagePromptTokens === "number"))
           ) {
             yield {
+              ...(parsedModel ? { model: parsedModel } : {}),
               finish_reason: finishReason || undefined,
               outputTokens: usageOutputTokens,
               promptTokens: usagePromptTokens,
