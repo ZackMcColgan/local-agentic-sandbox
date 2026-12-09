@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   getBridgeManifest,
   computeBridgeSourceSha256,
+  computeProtocolContractSha256,
   PROTOCOL_VERSION,
 } from "../../host-bridge/manifest";
 
@@ -70,9 +71,22 @@ describe("Architecture Deletion & Provenance Conformance Suite", () => {
     }
   );
 
-  it("Test 4: asserts host-bridge/manifest.ts exports protocolVersion: 1 and deterministic SHA-256 matching manifest.json", () => {
+  it("Test 4: asserts host-bridge/manifest.ts and build-host-runner.js share protocolContractSha256 and bridgeSourceSha256 matching manifest.json", () => {
     const hostBridgeDir = path.join(repoRoot, "host-bridge");
     const manifestJsonPath = path.join(hostBridgeDir, "manifest.json");
+    const contractJsonPath = path.join(hostBridgeDir, "protocol-contract.json");
+
+    assert.strictEqual(
+      fs.existsSync(contractJsonPath),
+      true,
+      "host-bridge/protocol-contract.json must exist"
+    );
+    const contractJson = JSON.parse(fs.readFileSync(contractJsonPath, "utf8"));
+    assert.strictEqual(
+      contractJson.protocolVersion,
+      PROTOCOL_VERSION,
+      "protocol-contract.json protocolVersion must match PROTOCOL_VERSION"
+    );
 
     assert.strictEqual(
       fs.existsSync(manifestJsonPath),
@@ -85,10 +99,27 @@ describe("Architecture Deletion & Provenance Conformance Suite", () => {
 
     const manifest = getBridgeManifest(hostBridgeDir);
     assert.strictEqual(manifest.protocolVersion, 1, "manifest.protocolVersion must equal 1");
+    assert.match(
+      manifest.protocolContractSha256 ?? "",
+      /^[0-9a-f]{64}$/i,
+      "manifest.protocolContractSha256 must be a valid 64-hex SHA-256"
+    );
+    assert.strictEqual(
+      manifest.protocolContractSha256,
+      manifestJson.protocolContractSha256,
+      "manifest.protocolContractSha256 must match manifest.json"
+    );
     assert.strictEqual(
       manifest.bridgeSourceSha256,
       manifestJson.bridgeSourceSha256,
       "manifest.bridgeSourceSha256 must match manifest.json"
+    );
+
+    const computedContractSha = computeProtocolContractSha256(hostBridgeDir);
+    assert.strictEqual(
+      computedContractSha,
+      manifestJson.protocolContractSha256,
+      `Deterministic protocolContractSha256 (${computedContractSha}) must match manifest.json (${manifestJson.protocolContractSha256})`
     );
 
     const computedSha = computeBridgeSourceSha256(hostBridgeDir);
@@ -96,6 +127,25 @@ describe("Architecture Deletion & Provenance Conformance Suite", () => {
       computedSha,
       manifestJson.bridgeSourceSha256,
       `Deterministic SHA-256 (${computedSha}) must match manifest.json (${manifestJson.bridgeSourceSha256})`
+    );
+
+    // Verify scripts/build-host-runner.js uses the same shared digest computation
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const buildRunner = require("../../scripts/build-host-runner.js");
+    assert.strictEqual(
+      buildRunner.computeProtocolContractSha256(hostBridgeDir),
+      computedContractSha,
+      "build-host-runner.js must produce the exact same protocolContractSha256"
+    );
+    assert.strictEqual(
+      buildRunner.computeBridgeSourceSha256(hostBridgeDir),
+      computedSha,
+      "build-host-runner.js must produce the exact same bridgeSourceSha256"
+    );
+    assert.deepStrictEqual(
+      buildRunner.buildBridgeManifest(hostBridgeDir),
+      manifestJson,
+      "build-host-runner.js buildBridgeManifest must match manifest.json"
     );
   });
 

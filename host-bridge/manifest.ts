@@ -1,69 +1,49 @@
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import manifestJson from "./manifest.json";
+import protocolContractJson from "./protocol-contract.json";
+import {
+  PROTOCOL_VERSION,
+  PROTOCOL_CONTRACT_FILENAME,
+  canonicalizeJson,
+  computeBridgeSourceSha256 as computeBridgeSourceSha256Shared,
+  computeProtocolContractSha256 as computeProtocolContractSha256FromDir,
+  computeProtocolContractSha256FromObject,
+  buildBridgeManifest,
+  type BridgeManifest,
+} from "./manifestDigest";
 
-export interface BridgeManifest {
-  protocolVersion: number;
-  bridgeSourceSha256: string;
-}
-
-export const PROTOCOL_VERSION = 1;
+export {
+  PROTOCOL_VERSION,
+  PROTOCOL_CONTRACT_FILENAME,
+  canonicalizeJson,
+  computeProtocolContractSha256FromObject,
+  buildBridgeManifest,
+  type BridgeManifest,
+};
 
 /**
  * Deterministically computes the SHA-256 digest of source files in host-bridge.
- * Source files are collected, sorted by relative POSIX path, excluding build outputs and generated manifests.
+ * Informational provenance digest only; compatibility is gated on protocolContractSha256.
  */
 export function computeBridgeSourceSha256(targetDir?: string): string {
-  const baseDir = targetDir || __dirname;
-  const sourceFiles: string[] = [];
+  return computeBridgeSourceSha256Shared(targetDir || __dirname);
+}
 
-  function scan(dir: string) {
-    if (!fs.existsSync(dir)) return;
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      const relPath = path.relative(baseDir, fullPath).replace(/\\/g, "/");
-
-      // Skip non-source directories and generated files
-      if (
-        entry.name === "node_modules" ||
-        entry.name === "dist" ||
-        entry.name === "bin" ||
-        entry.name === ".git" ||
-        entry.name === "manifest.json" ||
-        entry.name === "manifest.ts" ||
-        relPath.startsWith("dist/") ||
-        relPath.startsWith("bin/") ||
-        relPath.startsWith("scripts/")
-      ) {
-        continue;
-      }
-
-      if (entry.isDirectory()) {
-        scan(fullPath);
-      } else if (
-        entry.isFile() &&
-        (entry.name.endsWith(".ts") || entry.name.endsWith(".js") || entry.name.endsWith(".json"))
-      ) {
-        sourceFiles.push(relPath);
-      }
-    }
+/**
+ * Computes the SHA-256 digest over the canonical (normalized) protocol-contract.json.
+ * Uses the shared computation in manifestDigest.js; falls back to the bundled contract
+ * JSON when called without targetDir in packaged runtimes (standalone web-ui / SEA exe).
+ */
+export function computeProtocolContractSha256(targetDir?: string): string {
+  if (targetDir) {
+    return computeProtocolContractSha256FromDir(targetDir);
   }
-
-  scan(baseDir);
-  sourceFiles.sort();
-
-  const hash = crypto.createHash("sha256");
-  for (const rel of sourceFiles) {
-    const fullPath = path.join(baseDir, rel);
-    const content = fs.readFileSync(fullPath, "utf8").replace(/\r\n/g, "\n");
-    hash.update(`FILE:${rel}\n`);
-    hash.update(content);
-    hash.update("\n");
+  const contractPath = path.join(__dirname, PROTOCOL_CONTRACT_FILENAME);
+  if (fs.existsSync(contractPath)) {
+    return computeProtocolContractSha256FromDir(__dirname);
   }
-
-  return hash.digest("hex");
+  return computeProtocolContractSha256FromObject(protocolContractJson);
 }
 
 export function getBridgeManifest(baseDir?: string): BridgeManifest {
@@ -71,7 +51,7 @@ export function getBridgeManifest(baseDir?: string): BridgeManifest {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(baseDir, "manifest.json"), "utf8"));
       if (parsed.protocolVersion && parsed.bridgeSourceSha256) {
-        return parsed;
+        return parsed as BridgeManifest;
       }
     } catch {}
   }
@@ -80,9 +60,18 @@ export function getBridgeManifest(baseDir?: string): BridgeManifest {
     return manifestJson as BridgeManifest;
   }
 
-  const sha = computeBridgeSourceSha256(baseDir || __dirname);
+  const target = baseDir || __dirname;
+  const sha = computeBridgeSourceSha256Shared(target);
+  const contractPath = path.join(target, PROTOCOL_CONTRACT_FILENAME);
+  const protocolContractSha256 = fs.existsSync(contractPath)
+    ? computeProtocolContractSha256FromDir(target)
+    : !baseDir
+      ? computeProtocolContractSha256FromObject(protocolContractJson)
+      : undefined;
+
   return {
     protocolVersion: PROTOCOL_VERSION,
+    ...(protocolContractSha256 ? { protocolContractSha256 } : {}),
     bridgeSourceSha256: sha,
   };
 }

@@ -1,0 +1,236 @@
+{
+  "protocolVersion": 1,
+  "transport": {
+    "bindHost": "127.0.0.1",
+    "defaultPort": 8765,
+    "allowedHostHeaders": ["127.0.0.1", "localhost", "host.docker.internal", "host-runner-service"],
+    "corsHeaders": false,
+    "rejectedBrowserHeaders": ["origin", "access-control-request-*", "sec-fetch-*"],
+    "invalidHostStatus": 400,
+    "browserOriginStatus": 403
+  },
+  "auth": {
+    "header": "X-Host-Runner-Secret",
+    "minSecretLength": 32,
+    "comparison": "sha256-timing-safe",
+    "preParseEnforcement": true,
+    "unauthorizedStatus": 401
+  },
+  "approvalToken": {
+    "header": "X-Host-Approval-Id",
+    "format": "<nonce>.<issuedAt>.<expiresAt>.<signature>",
+    "signatureAlgorithm": "hmac-sha256",
+    "signatureInput": "tool|payloadHash|nonce|issuedAt|expiresAt",
+    "payloadHashAlgorithm": "sha256-canonical-json",
+    "maxTtlMs": 300000,
+    "singleUse": true,
+    "missingOrInvalidStatus": 403,
+    "replayStatus": 409
+  },
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/health",
+      "auth": false,
+      "response": {
+        "200": [
+          "status",
+          "protocolVersion",
+          "protocolContractSha256",
+          "bridgeSourceSha256",
+          "pid",
+          "allowUnattendedGit"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/git-ops/logs",
+      "auth": true,
+      "query": ["limit"],
+      "response": {
+        "200": ["logs"],
+        "401": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/execute",
+      "auth": true,
+      "approvalHeaderOnDestructive": "X-Host-Approval-Id",
+      "maxBodyBytes": 5242880,
+      "request": ["tool", "args", "capability", "mergeGrant"],
+      "response": {
+        "200": ["success", "error", "stdout", "stderr", "output", "exitCode"],
+        "400": ["error"],
+        "401": ["error"],
+        "403": ["error", "reason"],
+        "409": ["error", "approvalId"],
+        "413": ["error"],
+        "500": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/execute-async",
+      "auth": true,
+      "approvalHeaderOnDestructive": "X-Host-Approval-Id",
+      "maxBodyBytes": 5242880,
+      "request": ["tool", "args", "capability", "mergeGrant", "ownerKey"],
+      "response": {
+        "202": ["jobId", "status"],
+        "400": ["error"],
+        "401": ["error"],
+        "403": ["error", "reason"],
+        "409": ["error", "approvalId"],
+        "413": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/jobs/cancel-owner",
+      "auth": true,
+      "request": ["ownerKey"],
+      "response": {
+        "200": ["ownerKey", "cancelled", "count"],
+        "400": ["error"],
+        "401": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/jobs/:id/cancel",
+      "auth": true,
+      "pathParams": ["id"],
+      "response": {
+        "200": ["jobId", "cancelled", "status"],
+        "401": ["error"],
+        "404": ["error"]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/jobs/:id",
+      "auth": true,
+      "pathParams": ["id"],
+      "response": {
+        "200": [
+          "jobId",
+          "tool",
+          "status",
+          "ownerKey",
+          "createdAt",
+          "startedAt",
+          "finishedAt",
+          "exitCode",
+          "timedOut",
+          "error",
+          "timeoutMs"
+        ],
+        "401": ["error"],
+        "404": ["error"]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/jobs/:id/output",
+      "auth": true,
+      "pathParams": ["id"],
+      "query": ["stream", "offset", "limit"],
+      "response": {
+        "200": ["jobId", "stream", "chunk", "nextOffset", "totalLength", "status"],
+        "401": ["error"],
+        "404": ["error"]
+      }
+    }
+  ],
+  "tools": {
+    "host_run_powershell": {
+      "request": ["command", "cwd", "timeoutSeconds"],
+      "response": [
+        "success",
+        "exitCode",
+        "stdout",
+        "stderr",
+        "output",
+        "truncated",
+        "originalLength",
+        "timedOut",
+        "timeoutSeconds",
+        "error"
+      ]
+    },
+    "host_read_file": {
+      "request": [
+        "path",
+        "paths",
+        "cwd",
+        "start_line",
+        "end_line",
+        "offset",
+        "limit",
+        "max_total_chars"
+      ],
+      "response": [
+        "success",
+        "path",
+        "total_lines",
+        "total_bytes",
+        "showing_lines",
+        "has_more",
+        "next_start_line",
+        "truncated",
+        "content",
+        "files",
+        "error"
+      ]
+    },
+    "host_write_file": {
+      "request": ["path", "content", "cwd"],
+      "response": [
+        "success",
+        "path",
+        "preImageExists",
+        "preImageContent",
+        "preImageTruncated",
+        "preImageSha256",
+        "error"
+      ]
+    },
+    "host_replace_string": {
+      "request": ["path", "oldString", "newString", "replaceAll", "cwd"],
+      "response": [
+        "success",
+        "path",
+        "replacements",
+        "occurrences",
+        "preImageExists",
+        "preImageContent",
+        "preImageTruncated",
+        "preImageSha256",
+        "error"
+      ]
+    },
+    "host_list_dir": {
+      "request": ["path", "cwd"],
+      "response": ["success", "items", "truncated", "originalCount", "error"]
+    },
+    "host_delete_path": {
+      "request": ["path", "recursive", "cwd"],
+      "response": ["success", "path", "error"]
+    },
+    "gitVerbs": [
+      "host_git_status",
+      "host_git_fetch",
+      "host_git_pull_ff",
+      "host_git_branch_create",
+      "host_git_checkout",
+      "host_git_add",
+      "host_git_commit",
+      "host_git_push",
+      "host_git_pr_create",
+      "host_git_pr_status",
+      "host_git_pr_merge"
+    ]
+  }
+}

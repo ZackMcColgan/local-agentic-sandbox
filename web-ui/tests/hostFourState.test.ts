@@ -75,8 +75,9 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
       }
     });
 
-    it("returns MISMATCH when protocolVersion or SHA256 does not match manifest", async () => {
-      // Start a temporary mock server returning mismatched digest
+    it("returns MISMATCH when protocolContractSha256 does not match manifest", async () => {
+      const manifest = getBridgeManifest();
+      const mismatchedContract = "0000000000000000000000000000000000000000000000000000000000000000";
       const mockServer = http.createServer((req, res) => {
         if (req.url === "/health") {
           res.writeHead(200, { "Content-Type": "application/json" });
@@ -84,8 +85,8 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
             JSON.stringify({
               status: "ok",
               protocolVersion: PROTOCOL_VERSION,
-              bridgeSourceSha256:
-                "0000000000000000000000000000000000000000000000000000000000000000",
+              protocolContractSha256: mismatchedContract,
+              bridgeSourceSha256: manifest.bridgeSourceSha256,
             })
           );
           return;
@@ -104,12 +105,133 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
         assert.equal(status.runnerState, "MISMATCH");
         assert.equal(status.runnerAvailable, false);
         assert.ok(status.reason?.includes("mismatch"));
-        assert.equal(
-          status.actualSha,
-          "0000000000000000000000000000000000000000000000000000000000000000"
-        );
-        const manifest = getBridgeManifest();
+        assert.equal(status.expectedContractSha, manifest.protocolContractSha256);
+        assert.equal(status.actualContractSha, mismatchedContract);
         assert.equal(status.expectedSha, manifest.bridgeSourceSha256);
+        assert.equal(status.actualSha, manifest.bridgeSourceSha256);
+      } finally {
+        if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
+        else delete process.env.HOST_RUNNER_URL;
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+    });
+
+    it("returns MISMATCH (fail closed) when daemon /health lacks protocolContractSha256", async () => {
+      const manifest = getBridgeManifest();
+      const mockServer = http.createServer((req, res) => {
+        if (req.url === "/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "ok",
+              protocolVersion: PROTOCOL_VERSION,
+              bridgeSourceSha256: manifest.bridgeSourceSha256,
+            })
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => mockServer.listen(59994, "127.0.0.1", resolve));
+      const origUrl = process.env.HOST_RUNNER_URL;
+      process.env.HOST_RUNNER_URL = "http://127.0.0.1:59994";
+
+      try {
+        const status = await determineHostRunnerState(true);
+        assert.equal(status.hostAccess, true);
+        assert.equal(status.runnerState, "MISMATCH");
+        assert.equal(status.runnerAvailable, false);
+        assert.equal(
+          status.reason,
+          "Host runner daemon version/digest mismatch. Run AI-ON.ps1 to update."
+        );
+        assert.equal(status.expectedContractSha, manifest.protocolContractSha256);
+        assert.equal(status.actualContractSha, undefined);
+      } finally {
+        if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
+        else delete process.env.HOST_RUNNER_URL;
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+    });
+
+    it("returns MISMATCH (fail closed) when web-ui manifest lacks protocolContractSha256", async () => {
+      const manifest = getBridgeManifest();
+      const mockServer = http.createServer((req, res) => {
+        if (req.url === "/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "ok",
+              protocolVersion: PROTOCOL_VERSION,
+              protocolContractSha256: manifest.protocolContractSha256,
+              bridgeSourceSha256: manifest.bridgeSourceSha256,
+            })
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => mockServer.listen(59993, "127.0.0.1", resolve));
+      const origUrl = process.env.HOST_RUNNER_URL;
+      process.env.HOST_RUNNER_URL = "http://127.0.0.1:59993";
+
+      try {
+        const status = await determineHostRunnerState(true, {
+          protocolVersion: PROTOCOL_VERSION,
+          bridgeSourceSha256: manifest.bridgeSourceSha256,
+        });
+        assert.equal(status.hostAccess, true);
+        assert.equal(status.runnerState, "MISMATCH");
+        assert.equal(status.runnerAvailable, false);
+        assert.equal(
+          status.reason,
+          "Host runner daemon version/digest mismatch. Run AI-ON.ps1 to update."
+        );
+      } finally {
+        if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
+        else delete process.env.HOST_RUNNER_URL;
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+    });
+
+    it("returns READY when protocolVersion and protocolContractSha256 match even if bridgeSourceSha256 differs", async () => {
+      const manifest = getBridgeManifest();
+      const differentSourceSha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+      const mockServer = http.createServer((req, res) => {
+        if (req.url === "/health") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "ok",
+              protocolVersion: PROTOCOL_VERSION,
+              protocolContractSha256: manifest.protocolContractSha256,
+              bridgeSourceSha256: differentSourceSha,
+            })
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => mockServer.listen(59992, "127.0.0.1", resolve));
+      const origUrl = process.env.HOST_RUNNER_URL;
+      process.env.HOST_RUNNER_URL = "http://127.0.0.1:59992";
+
+      try {
+        const status = await determineHostRunnerState(true);
+        assert.equal(status.hostAccess, true);
+        assert.equal(status.runnerState, "READY");
+        assert.equal(status.runnerAvailable, true);
+        assert.equal(status.expectedContractSha, manifest.protocolContractSha256);
+        assert.equal(status.actualContractSha, manifest.protocolContractSha256);
+        // bridgeSourceSha256 remains exposed as informational expectedSha/actualSha diagnostics
+        assert.equal(status.expectedSha, manifest.bridgeSourceSha256);
+        assert.equal(status.actualSha, differentSourceSha);
       } finally {
         if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
         else delete process.env.HOST_RUNNER_URL;
@@ -126,6 +248,7 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
             JSON.stringify({
               status: "ok",
               protocolVersion: PROTOCOL_VERSION,
+              protocolContractSha256: manifest.protocolContractSha256,
               bridgeSourceSha256: manifest.bridgeSourceSha256,
             })
           );
@@ -146,6 +269,8 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
         assert.equal(status.runnerAvailable, true);
         assert.equal(status.expectedSha, manifest.bridgeSourceSha256);
         assert.equal(status.actualSha, manifest.bridgeSourceSha256);
+        assert.equal(status.expectedContractSha, manifest.protocolContractSha256);
+        assert.equal(status.actualContractSha, manifest.protocolContractSha256);
       } finally {
         if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
         else delete process.env.HOST_RUNNER_URL;

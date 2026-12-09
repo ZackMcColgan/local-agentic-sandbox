@@ -877,6 +877,7 @@ describe("Host Mode F3 Status, Tool Gating, Approval & Scratch File Acceptance S
           json: async () => ({
             status: "ok",
             protocolVersion: PROTOCOL_VERSION,
+            protocolContractSha256: manifest.protocolContractSha256,
             bridgeSourceSha256: manifest.bridgeSourceSha256,
           }),
         }) as unknown as Response) as typeof fetch;

@@ -111,6 +111,7 @@ describe("Defect #0: Host Mode Global Settings Default Suite", () => {
           JSON.stringify({
             status: "ok",
             protocolVersion: PROTOCOL_VERSION,
+            protocolContractSha256: manifest.protocolContractSha256,
             bridgeSourceSha256: manifest.bridgeSourceSha256,
           })
         );

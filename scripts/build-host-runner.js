@@ -10,6 +10,11 @@
 const fs = require("fs");
 const path = require("path");
 const { execSync } = require("child_process");
+const {
+  computeBridgeSourceSha256,
+  computeProtocolContractSha256,
+  buildBridgeManifest,
+} = require("../host-bridge/manifestDigest.js");
 
 const repoRoot = path.resolve(__dirname, "..");
 const hostBridgeDir = path.resolve(repoRoot, "host-bridge");
@@ -17,55 +22,14 @@ const distDir = path.resolve(hostBridgeDir, "dist");
 const aiControlBinDir = "C:\\AI\\ai-control\\bin";
 const aiControlBinExe = path.join(aiControlBinDir, "host-runner.exe");
 
-function computeSha256() {
-  const crypto = require("crypto");
-  const sourceFiles = [];
-
-  function scan(dir) {
-    if (!fs.existsSync(dir)) return;
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      const relPath = path.relative(hostBridgeDir, fullPath).replace(/\\/g, "/");
-
-      if (
-        entry.name === "node_modules" ||
-        entry.name === "dist" ||
-        entry.name === "bin" ||
-        entry.name === ".git" ||
-        entry.name === "manifest.json" ||
-        entry.name === "manifest.ts" ||
-        relPath.startsWith("dist/") ||
-        relPath.startsWith("bin/") ||
-        relPath.startsWith("scripts/")
-      ) {
-        continue;
-      }
-
-      if (entry.isDirectory()) {
-        scan(fullPath);
-      } else if (
-        entry.isFile() &&
-        (entry.name.endsWith(".ts") || entry.name.endsWith(".js") || entry.name.endsWith(".json"))
-      ) {
-        sourceFiles.push(relPath);
-      }
-    }
-  }
-
-  scan(hostBridgeDir);
-  sourceFiles.sort();
-
-  const hash = crypto.createHash("sha256");
-  for (const rel of sourceFiles) {
-    const fullPath = path.join(hostBridgeDir, rel);
-    const content = fs.readFileSync(fullPath, "utf8").replace(/\r\n/g, "\n");
-    hash.update(`FILE:${rel}\n`);
-    hash.update(content);
-    hash.update("\n");
-  }
-
-  return hash.digest("hex");
+function writeHostBridgeManifest(targetDir = hostBridgeDir) {
+  const manifestData = buildBridgeManifest(targetDir);
+  fs.writeFileSync(
+    path.join(targetDir, "manifest.json"),
+    JSON.stringify(manifestData, null, 2) + "\n",
+    "utf8"
+  );
+  return manifestData;
 }
 
 // Rename-then-swap: the deployed exe is locked while the daemon runs, so a
@@ -94,12 +58,30 @@ function swapFileIntoPlace(srcPath, destPath) {
   }
 }
 
-module.exports = { swapBinary: swapFileIntoPlace };
+module.exports = {
+  swapBinary: swapFileIntoPlace,
+  computeBridgeSourceSha256,
+  computeProtocolContractSha256,
+  buildBridgeManifest,
+  writeHostBridgeManifest,
+};
 
 if (require.main === module) {
   if (process.argv.includes("--get-digest")) {
-    const digest = computeSha256();
+    const digest = computeBridgeSourceSha256(hostBridgeDir);
     process.stdout.write(digest);
+    process.exit(0);
+  }
+
+  if (process.argv.includes("--get-contract-digest")) {
+    const digest = computeProtocolContractSha256(hostBridgeDir);
+    process.stdout.write(digest);
+    process.exit(0);
+  }
+
+  if (process.argv.includes("--write-manifest")) {
+    const manifestData = writeHostBridgeManifest(hostBridgeDir);
+    process.stdout.write(JSON.stringify(manifestData, null, 2) + "\n");
     process.exit(0);
   }
 
@@ -115,21 +97,13 @@ if (require.main === module) {
     fs.mkdirSync(aiControlBinDir, { recursive: true });
   }
 
-  // 2. Compute Bridge Source SHA-256 and write manifest.json
-  console.log("[1/6] Computing bridgeSourceSha256 provenance manifest...");
+  // 2. Compute protocol contract + source SHA-256 and write manifest.json
+  console.log("[1/6] Computing protocolContractSha256 and bridgeSourceSha256 manifest...");
 
-  const sha256 = computeSha256();
-  const manifestData = {
-    protocolVersion: 1,
-    bridgeSourceSha256: sha256,
-  };
-  fs.writeFileSync(
-    path.join(hostBridgeDir, "manifest.json"),
-    JSON.stringify(manifestData, null, 2) + "\n",
-    "utf8"
-  );
-  console.log(`      Protocol Version: 1`);
-  console.log(`      bridgeSourceSha256: ${sha256}`);
+  const manifestData = writeHostBridgeManifest(hostBridgeDir);
+  console.log(`      Protocol Version: ${manifestData.protocolVersion}`);
+  console.log(`      protocolContractSha256: ${manifestData.protocolContractSha256}`);
+  console.log(`      bridgeSourceSha256: ${manifestData.bridgeSourceSha256}`);
 
   // 3. Bundle TypeScript daemon into single JS bundle using esbuild
   console.log("[2/6] Bundling TypeScript daemon with esbuild...");

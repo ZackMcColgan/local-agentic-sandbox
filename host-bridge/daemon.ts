@@ -2,7 +2,12 @@ import http from "http";
 import { createHostServer } from "./server";
 import { getBridgeManifest } from "./manifest";
 
-async function probeHealth(port: number): Promise<{ ok: boolean; sha?: string }> {
+async function probeHealth(port: number): Promise<{
+  ok: boolean;
+  protocolVersion?: number;
+  protocolContractSha256?: string;
+  sha?: string;
+}> {
   return new Promise((resolve) => {
     const req = http.get(
       {
@@ -19,7 +24,12 @@ async function probeHealth(port: number): Promise<{ ok: boolean; sha?: string }>
           try {
             const parsed = JSON.parse(data);
             if (res.statusCode === 200 && parsed.status === "ok") {
-              resolve({ ok: true, sha: parsed.bridgeSourceSha256 });
+              resolve({
+                ok: true,
+                protocolVersion: parsed.protocolVersion,
+                protocolContractSha256: parsed.protocolContractSha256,
+                sha: parsed.bridgeSourceSha256,
+              });
               return;
             }
           } catch {}
@@ -41,6 +51,7 @@ export async function runDaemon() {
 
   console.log(`[HostRunner] Starting Host Runner Daemon (Node 22 SEA)`);
   console.log(`[HostRunner] Protocol Version: ${manifest.protocolVersion}`);
+  console.log(`[HostRunner] Protocol Contract SHA-256: ${manifest.protocolContractSha256}`);
   console.log(`[HostRunner] Bridge Source SHA-256: ${manifest.bridgeSourceSha256}`);
 
   // Create server (will fail closed if HOST_RUNNER_SHARED_SECRET is invalid)
@@ -63,14 +74,19 @@ export async function runDaemon() {
         `[HostRunner] Port ${port} is already in use. Probing running instance /health...`
       );
       const probe = await probeHealth(port);
-      if (probe.ok && probe.sha === manifest.bridgeSourceSha256) {
+      const contractMatches =
+        probe.ok &&
+        probe.protocolVersion === manifest.protocolVersion &&
+        Boolean(manifest.protocolContractSha256) &&
+        probe.protocolContractSha256 === manifest.protocolContractSha256;
+      if (contractMatches) {
         console.log(
-          `[HostRunner] Compatible daemon already running with matching SHA-256 (${manifest.bridgeSourceSha256}). Exiting cleanly (0).`
+          `[HostRunner] Compatible daemon already running with matching protocol contract SHA-256 (${manifest.protocolContractSha256}). Exiting cleanly (0).`
         );
         process.exit(0);
       } else {
         console.error(
-          `[HostRunner] Existing process on port ${port} has mismatched SHA-256 (${probe.sha} vs current ${manifest.bridgeSourceSha256}) or failed health check. Exiting (1).`
+          `[HostRunner] Existing process on port ${port} has mismatched protocol contract SHA-256 (${probe.protocolContractSha256} vs current ${manifest.protocolContractSha256}) or failed health check. Exiting (1).`
         );
         process.exit(1);
       }

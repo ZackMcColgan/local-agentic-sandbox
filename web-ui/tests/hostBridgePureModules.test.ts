@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   computeBridgeSourceSha256,
+  computeProtocolContractSha256,
   getBridgeManifest,
   PROTOCOL_VERSION,
 } from "../../host-bridge/manifest";
@@ -32,7 +33,7 @@ describe("Host Bridge Pure Modules (T-2)", () => {
       fs.writeFileSync(path.join(dirA, "dist", "bundle.js"), "console.log('ignored');", "utf8");
       fs.writeFileSync(
         path.join(dirA, "manifest.json"),
-        '{"protocolVersion":1,"bridgeSourceSha256":"abc"}',
+        '{"protocolVersion":1,"protocolContractSha256":"contract-abc","bridgeSourceSha256":"abc"}',
         "utf8"
       );
 
@@ -53,7 +54,82 @@ describe("Host Bridge Pure Modules (T-2)", () => {
       // getBridgeManifest reads manifest.json when present in baseDir
       const manifest = getBridgeManifest(dirA);
       assert.equal(manifest.protocolVersion, PROTOCOL_VERSION);
+      assert.equal(manifest.protocolContractSha256, "contract-abc");
       assert.equal(manifest.bridgeSourceSha256, "abc");
+    } finally {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it("computeProtocolContractSha256 ignores internal source edits and formatting, but changes on contract edits", () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "hb-contract-a-"));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "hb-contract-b-"));
+    try {
+      const contractA = {
+        protocolVersion: 1,
+        auth: { header: "X-Host-Runner-Secret", minSecretLength: 32 },
+        routes: [{ method: "GET", path: "/health" }],
+      };
+      // Semantically identical contract with reordered keys, different indentation, and CRLF
+      const contractBText =
+        '{\r\n  "routes": [{"path": "/health", "method": "GET"}],\r\n  "auth": {"minSecretLength": 32, "header": "X-Host-Runner-Secret"},\r\n  "protocolVersion": 1\r\n}\r\n';
+
+      fs.writeFileSync(
+        path.join(dirA, "protocol-contract.json"),
+        JSON.stringify(contractA, null, 2) + "\n",
+        "utf8"
+      );
+      fs.writeFileSync(path.join(dirB, "protocol-contract.json"), contractBText, "utf8");
+      fs.writeFileSync(path.join(dirA, "server.ts"), "export const v = 1;\n", "utf8");
+      fs.writeFileSync(path.join(dirB, "server.ts"), "export const v = 1;\n", "utf8");
+
+      const contractShaA = computeProtocolContractSha256(dirA);
+      const contractShaB = computeProtocolContractSha256(dirB);
+      assert.match(contractShaA, /^[0-9a-f]{64}$/);
+      assert.equal(
+        contractShaA,
+        contractShaB,
+        "Canonical contract digest must ignore key order, whitespace, and line endings"
+      );
+
+      // Internal host-bridge source edit changes bridgeSourceSha256 but NOT protocolContractSha256
+      const sourceShaBefore = computeBridgeSourceSha256(dirA);
+      fs.writeFileSync(
+        path.join(dirA, "server.ts"),
+        "export const v = 2; // internal refactor\n",
+        "utf8"
+      );
+      fs.writeFileSync(path.join(dirA, "helper.ts"), "export const h = true;\n", "utf8");
+      const sourceShaAfter = computeBridgeSourceSha256(dirA);
+      const contractShaAfterSourceEdit = computeProtocolContractSha256(dirA);
+      assert.notEqual(
+        sourceShaAfter,
+        sourceShaBefore,
+        "Internal source edit must change informational bridgeSourceSha256"
+      );
+      assert.equal(
+        contractShaAfterSourceEdit,
+        contractShaA,
+        "Internal host-bridge source edit must NOT change protocolContractSha256"
+      );
+
+      // Modifying protocol-contract.json DOES change protocolContractSha256
+      const mutatedContract = {
+        ...contractA,
+        routes: [...contractA.routes, { method: "POST", path: "/execute-v2" }],
+      };
+      fs.writeFileSync(
+        path.join(dirA, "protocol-contract.json"),
+        JSON.stringify(mutatedContract, null, 2) + "\n",
+        "utf8"
+      );
+      const contractShaAfterContractEdit = computeProtocolContractSha256(dirA);
+      assert.notEqual(
+        contractShaAfterContractEdit,
+        contractShaA,
+        "Modifying protocol-contract.json must change protocolContractSha256"
+      );
     } finally {
       fs.rmSync(dirA, { recursive: true, force: true });
       fs.rmSync(dirB, { recursive: true, force: true });
