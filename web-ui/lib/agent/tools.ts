@@ -248,9 +248,18 @@ function execReadFile(
     return { ok: false, blocked: false, output: `ERROR: Path is a directory: ${filePath}` };
   }
 
-  const lines = fs.readFileSync(resolved, "utf8").split(/\r?\n/);
+  const raw = fs.readFileSync(resolved, "utf8");
+  const lines = raw.length === 0 ? [] : raw.replace(/\r?\n$/, "").split(/\r?\n/);
+  const totalLines = lines.length;
   const from = Math.max(1, startLine ?? 1);
-  const to = Math.min(lines.length, endLine ?? lines.length);
+  if (startLine !== undefined && from > totalLines) {
+    return {
+      ok: true,
+      blocked: false,
+      output: `Note: start_line ${from} is beyond the end of ${filePath} (file has ${totalLines} ${totalLines === 1 ? "line" : "lines"}).`,
+    };
+  }
+  const to = Math.min(totalLines, endLine ?? totalLines);
   const numbered =
     from > to
       ? ""

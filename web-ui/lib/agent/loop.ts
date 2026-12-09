@@ -45,6 +45,8 @@ export interface AgentRunResult {
   usage: AgentRunUsage;
   finalMessage?: string;
   noChangesNeeded?: boolean;
+  verifierTestGatePassed?: boolean;
+  verifierSummary?: string;
 }
 
 export type AgentLoopEventType =
@@ -119,8 +121,41 @@ function parsePositiveIntEnv(raw: string | undefined, fallback: number): number 
   return parsed;
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue);
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = canonicalizeJsonValue(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function normalizedCallArgsSignature(call: AgentToolCall): string {
+  if (call.arguments !== undefined && !call.parseError) {
+    return JSON.stringify(canonicalizeJsonValue(call.arguments));
+  }
+  const trimmed = (call.rawArguments ?? "").trim();
+  if (!call.parseError && trimmed) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return JSON.stringify(canonicalizeJsonValue(parsed));
+      }
+    } catch {
+      // Fall back to trimmed rawArguments below
+    }
+  }
+  return trimmed;
+}
+
 function toolCallSetSignature(calls: readonly AgentToolCall[]): string {
-  return JSON.stringify(calls.map((c) => [c.name, c.rawArguments]));
+  return JSON.stringify(calls.map((c) => [c.name, normalizedCallArgsSignature(c)]));
 }
 
 function extractTargetPath(call: AgentToolCall): string | undefined {
@@ -458,12 +493,17 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         ok: true,
         message: verification.summary,
       });
+      const verifierTestGatePassed =
+        verification.testGatePassed ??
+        (!verification.noChangesNeeded && verification.changedFiles.length > 0);
       return {
         status: "finished",
         changedFiles: verification.changedFiles,
         turns,
         usage,
         finalMessage: turnResult.content,
+        verifierTestGatePassed,
+        verifierSummary: verification.summary,
         ...(verification.noChangesNeeded ? { noChangesNeeded: true } : {}),
       };
     }

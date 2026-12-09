@@ -312,4 +312,64 @@ describe("BUILD-2: Build Launch Visibility, Listing, and Streamed Thinking", () 
       "Journal reasoning message must not be truncated to 180 chars"
     );
   });
+
+  it("Test F: TASK_EXECUTOR_MODE=direct skips tower LLM planner on POST /api/threads launchTask", async () => {
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+    let plannerCalled = false;
+    let executorCalled = false;
+    let seenStatusAtEntry = "";
+    let resolveExec: (() => void) | null = null;
+    const execPromise = new Promise<void>((resolve) => {
+      resolveExec = resolve;
+    });
+
+    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (task: TaskManifest) {
+      executorCalled = true;
+      seenStatusAtEntry = task.status;
+      task.status = "completed";
+      resolveExec?.();
+      return task;
+    };
+
+    setPlanSpecGenerator(async () => {
+      plannerCalled = true;
+      throw new Error("Tower planner must not be invoked when TASK_EXECUTOR_MODE=direct");
+    });
+
+    try {
+      const req = new Request("http://localhost:3000/api/threads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "launchTask",
+          goal: "Execute directly without tower planning",
+          enableGitOps: false,
+        }),
+      });
+
+      const res = await threadsPost(req);
+      assert.equal(res.status, 201);
+      const data = await res.json();
+      assert.ok(data.task, "Response must include task manifest");
+
+      await Promise.race([
+        execPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("executeTaskWithRecovery was not invoked")), 2500)
+        ),
+      ]);
+
+      assert.equal(
+        seenStatusAtEntry,
+        "active",
+        "direct mode task must enter executeTaskWithRecovery as active without planning"
+      );
+      assert.equal(plannerCalled, false, "tower LLM planner must be skipped in direct mode");
+      assert.equal(executorCalled, true, "executeTaskWithRecovery must run directly");
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+    }
+  });
 });

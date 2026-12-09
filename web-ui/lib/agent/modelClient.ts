@@ -19,6 +19,8 @@ export const DEFAULT_AGENT_SAMPLING_OPTIONS: Readonly<AgentSamplingOptions> = {
   repetition_penalty: 1.0,
 };
 
+export const DEFAULT_AGENT_MAX_OUTPUT_TOKENS = 16_384;
+
 function parseSamplingNumber(
   raw: string | undefined,
   fallback: number,
@@ -74,6 +76,20 @@ export function resolveAgentSamplingOptions(
   };
 }
 
+/**
+ * Resolves per-request max_tokens for /v1/chat/completions (default 16,384,
+ * env-overridable via AGENT_MAX_OUTPUT_TOKENS or DIRECT_SAMPLING_MAX_TOKENS).
+ */
+export function resolveAgentMaxOutputTokens(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const raw = env.AGENT_MAX_OUTPUT_TOKENS ?? env.DIRECT_SAMPLING_MAX_TOKENS;
+  return parseSamplingNumber(raw, DEFAULT_AGENT_MAX_OUTPUT_TOKENS, {
+    integer: true,
+    min: 1,
+  });
+}
+
 export interface AgentToolSchema {
   type: "function";
   function: {
@@ -126,12 +142,14 @@ export interface AgentModelTurn {
   toolCalls: AgentToolCall[];
   usage: AgentUsage;
   model?: string;
+  finishReason?: string;
 }
 
 export interface AgentModelRequest {
   messages: AgentMessage[];
   tools: AgentToolSchema[];
   sampling?: Partial<AgentSamplingOptions>;
+  maxTokens?: number;
   model?: string;
   signal?: AbortSignal;
 }
@@ -141,6 +159,7 @@ export type AgentModelClient = (request: AgentModelRequest) => Promise<AgentMode
 export interface OpenAiModelClientOptions {
   baseUrl?: string;
   model?: string;
+  maxTokens?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   env?: Record<string, string | undefined>;
@@ -158,6 +177,7 @@ interface RawOpenAiToolCall {
 interface RawOpenAiChatResponse {
   model?: unknown;
   choices?: Array<{
+    finish_reason?: unknown;
     message?: {
       role?: unknown;
       content?: unknown;
@@ -302,12 +322,15 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
       ...(request.sampling || {}),
     };
 
+    const maxTokens = request.maxTokens ?? options.maxTokens ?? resolveAgentMaxOutputTokens(env);
+
     const body = {
       model,
       messages: request.messages.map(serializeMessageForWire),
       tools: request.tools,
       tool_choice: "auto",
       stream: false,
+      max_tokens: maxTokens,
       temperature: resolvedSampling.temperature,
       top_p: resolvedSampling.top_p,
       top_k: resolvedSampling.top_k,
@@ -351,14 +374,44 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
     }
 
     const payload = (await response.json()) as RawOpenAiChatResponse;
-    const message = payload?.choices?.[0]?.message;
+    const choice = payload?.choices?.[0];
+    const message = choice?.message;
     if (!message) {
       throw new Error(`Agent model response at ${endpoint} contained no choices[0].message`);
     }
 
+    const finishReason =
+      typeof choice.finish_reason === "string" && choice.finish_reason.trim().length > 0
+        ? choice.finish_reason.trim()
+        : undefined;
+    const truncatedByLength = finishReason === "length";
     const content = typeof message.content === "string" ? message.content : "";
     const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    const toolCalls = rawToolCalls.map((tc, idx) => normalizeToolCall(tc, idx));
+    const toolCalls = rawToolCalls.map((tc, idx) => {
+      const normalized = normalizeToolCall(tc, idx);
+      if (!truncatedByLength) return normalized;
+      if (normalized.parseError) {
+        return {
+          ...normalized,
+          parseError: `${normalized.parseError} (truncated: finish_reason="length", max_tokens=${maxTokens})`,
+        };
+      }
+      const rawArgsField = tc.function?.arguments;
+      const isTrailingEmptyArgs =
+        idx === rawToolCalls.length - 1 &&
+        (rawArgsField === undefined ||
+          rawArgsField === null ||
+          (typeof rawArgsField === "string" && !rawArgsField.trim()));
+      if (isTrailingEmptyArgs) {
+        return {
+          id: normalized.id,
+          name: normalized.name,
+          rawArguments: normalized.rawArguments,
+          parseError: `tool call arguments truncated (finish_reason="length", max_tokens=${maxTokens})`,
+        };
+      }
+      return normalized;
+    });
 
     const promptTokens = toNonNegativeInt(payload.usage?.prompt_tokens);
     const completionTokens = toNonNegativeInt(payload.usage?.completion_tokens);
@@ -374,6 +427,7 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
         totalTokens,
       },
       model: typeof payload.model === "string" && payload.model ? payload.model : model,
+      ...(finishReason ? { finishReason } : {}),
     };
   };
 }

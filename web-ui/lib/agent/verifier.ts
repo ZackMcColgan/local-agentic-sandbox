@@ -9,6 +9,7 @@ export interface AgentVerificationResult {
   summary: string;
   output: string;
   noChangesNeeded?: boolean;
+  testGatePassed?: boolean;
 }
 
 export interface VerifyAgentWorkInput {
@@ -36,10 +37,94 @@ export function getGitHeadSha(repoRoot: string): string | undefined {
   }
 }
 
+export function hasNodeModulesSegment(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return false;
+  return normalized.split("/").includes("node_modules");
+}
+
+function getGitIgnoredPaths(repoRoot: string, candidates: readonly string[]): Set<string> {
+  const ignored = new Set<string>();
+  if (candidates.length === 0) return ignored;
+
+  try {
+    const out = execFileSync("git", ["check-ignore", "--stdin", "-z"], {
+      cwd: repoRoot,
+      input: `${candidates.join("\0")}\0`,
+      encoding: "utf8",
+      shell: false,
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    for (const entry of out.split("\0")) {
+      if (entry) {
+        ignored.add(entry.replace(/\\/g, "/"));
+      }
+    }
+  } catch (err: unknown) {
+    // Exit status 1 means none of the candidate paths are git-ignored;
+    // any other error (e.g. non-git dir) leaves ignored empty.
+    const e = err as { status?: number; stdout?: string | Buffer };
+    if (e?.status === 0 && e.stdout) {
+      const out = typeof e.stdout === "string" ? e.stdout : e.stdout.toString("utf8");
+      for (const entry of out.split("\0")) {
+        if (entry) {
+          ignored.add(entry.replace(/\\/g, "/"));
+        }
+      }
+    }
+  }
+
+  return ignored;
+}
+
+/**
+ * Parses `git status --porcelain` output into normalized repo-root-relative paths.
+ */
+export function parseGitStatusPorcelainPaths(statusOut: string): string[] {
+  const paths: string[] = [];
+  for (const rawLine of statusOut.split(/\r?\n/)) {
+    if (rawLine.length < 4) continue;
+    let filePath = rawLine.slice(3).trim().replace(/^"|"$/g, "");
+    if (filePath.includes(" -> ")) {
+      filePath = filePath.split(" -> ")[1].trim().replace(/^"|"$/g, "");
+    }
+    if (filePath) {
+      paths.push(filePath.replace(/\\/g, "/"));
+    }
+  }
+  return paths;
+}
+
+/**
+ * Filters collected changed file paths by excluding any path containing a
+ * `node_modules` segment and any path matched by git ignore rules.
+ */
+export function filterCollectedChangedFiles(
+  repoRoot: string,
+  rawFiles: Iterable<string>
+): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawFiles) {
+    const normalized = raw.replace(/\\/g, "/").trim();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    if (hasNodeModulesSegment(normalized)) continue;
+    candidates.push(normalized);
+  }
+
+  if (candidates.length === 0) return [];
+  const ignored = getGitIgnoredPaths(repoRoot, candidates);
+  return candidates.filter((filePath) => !ignored.has(filePath)).sort();
+}
+
 /**
  * Collects repo-root-relative changed files from:
  * 1) `git status --porcelain` (working tree staged, unstaged, and untracked)
  * 2) `git diff --name-only <baseSha>` (when baseSha is provided)
+ * Excludes any path containing a `node_modules` segment and git-ignored paths.
  */
 export function collectChangedFiles(repoRoot: string, baseSha?: string): string[] {
   const files = new Set<string>();
@@ -52,15 +137,8 @@ export function collectChangedFiles(repoRoot: string, baseSha?: string): string[
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    for (const rawLine of statusOut.split(/\r?\n/)) {
-      if (rawLine.length < 4) continue;
-      let filePath = rawLine.slice(3).trim().replace(/^"|"$/g, "");
-      if (filePath.includes(" -> ")) {
-        filePath = filePath.split(" -> ")[1].trim().replace(/^"|"$/g, "");
-      }
-      if (filePath) {
-        files.add(filePath.replace(/\\/g, "/"));
-      }
+    for (const filePath of parseGitStatusPorcelainPaths(statusOut)) {
+      files.add(filePath);
     }
   } catch {
     // Non-git directory or git unavailable
@@ -86,14 +164,12 @@ export function collectChangedFiles(repoRoot: string, baseSha?: string): string[
     }
   }
 
-  return Array.from(files).sort();
+  return filterCollectedChangedFiles(repoRoot, files);
 }
 
 const NO_CHANGES_NEEDED_PATTERNS: RegExp[] = [
-  /\bno\s+(?:file\s+|code\s+)?changes?\s+(?:are\s+|were\s+)?(?:needed|required|necessary)\b/i,
-  /\bno\s+(?:file\s+|code\s+)?modifications?\s+(?:are\s+|were\s+)?(?:needed|required|necessary)\b/i,
-  /\bnothing\s+(?:needs?\s+to\s+be\s+changed|to\s+change|to\s+modify)\b/i,
-  /\balready\s+(?:implemented|present|fixed|satisfied|complete|up\s+to\s+date)\b/i,
+  /\bNO_CHANGES_NEEDED\s*:/,
+  /\bno\s+(?:file\s+|code\s+)?changes?\s+(?:are\s+|were\s+)?(?:needed|required)\b/i,
 ];
 
 export function statesNoChangesNeeded(finalMessage: string | undefined): boolean {
@@ -158,6 +234,7 @@ export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationR
       changedFiles,
       summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
       output: "",
+      testGatePassed: true,
     };
   }
 

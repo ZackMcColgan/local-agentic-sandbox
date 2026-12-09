@@ -7,7 +7,9 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   createOpenAiModelClient,
+  DEFAULT_AGENT_MAX_OUTPUT_TOKENS,
   DEFAULT_AGENT_SAMPLING_OPTIONS,
+  resolveAgentMaxOutputTokens,
   resolveAgentSamplingOptions,
   type AgentMessage,
   type AgentModelClient,
@@ -15,6 +17,12 @@ import {
 import { executeAgentTool, READ_FILE_CAP_CHARS, RUN_COMMAND_CAP_CHARS } from "../lib/agent/tools";
 import { COMPACTION_THRESHOLD_CHARS, measureMessagesChars } from "../lib/agent/context";
 import { runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import {
+  collectChangedFiles,
+  filterCollectedChangedFiles,
+  parseGitStatusPorcelainPaths,
+  verifyAgentWork,
+} from "../lib/agent/verifier";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..");
@@ -917,7 +925,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("9. Sampling defaults, DIRECT_SAMPLING_* overrides, and OpenAI /v1/chat/completions wire client", async () => {
+  it("9. Sampling defaults, DIRECT_SAMPLING_* overrides, max_tokens, finish_reason length annotation, and /v1/chat/completions JSON wire client", async () => {
     assert.deepEqual(DEFAULT_AGENT_SAMPLING_OPTIONS, {
       temperature: 1.0,
       top_p: 0.95,
@@ -926,6 +934,10 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       presence_penalty: 1.5,
       repetition_penalty: 1.0,
     });
+    assert.equal(DEFAULT_AGENT_MAX_OUTPUT_TOKENS, 16384);
+    assert.equal(resolveAgentMaxOutputTokens({}), 16384);
+    assert.equal(resolveAgentMaxOutputTokens({ AGENT_MAX_OUTPUT_TOKENS: "8192" }), 8192);
+    assert.equal(resolveAgentMaxOutputTokens({ DIRECT_SAMPLING_MAX_TOKENS: "4096" }), 4096);
 
     const overridden = resolveAgentSamplingOptions({
       DIRECT_SAMPLING_TEMPERATURE: "0.7",
@@ -958,6 +970,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
             model: "unit-test-model",
             choices: [
               {
+                finish_reason: "tool_calls",
                 message: {
                   role: "assistant",
                   content: "",
@@ -992,6 +1005,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     });
 
     assert.equal(capturedUrl, "http://127.0.0.1:9999/v1/chat/completions");
+    assert.equal(capturedBody.max_tokens, 16384);
     assert.equal(capturedBody.temperature, 1.0);
     assert.equal(capturedBody.top_p, 0.95);
     assert.equal(capturedBody.top_k, 20);
@@ -1006,5 +1020,204 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       completionTokens: 22,
       totalTokens: 133,
     });
+
+    // Env override for max_tokens and finish_reason === "length" parseError annotation
+    let truncatedBody: Record<string, unknown> = {};
+    const truncatedClient = createOpenAiModelClient({
+      baseUrl: "http://127.0.0.1:9999",
+      model: "unit-test-model",
+      env: { AGENT_MAX_OUTPUT_TOKENS: "4096" },
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        truncatedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            model: "unit-test-model",
+            choices: [
+              {
+                finish_reason: "length",
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc_trunc",
+                      type: "function",
+                      function: { name: "write_file", arguments: '{"path":"a.ts","content":"cut' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 4096, total_tokens: 4196 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch,
+    });
+
+    const truncatedTurn = await truncatedClient({
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "goal" },
+      ],
+      tools: [],
+    });
+
+    assert.equal(truncatedBody.max_tokens, 4096);
+    assert.equal(truncatedTurn.finishReason, "length");
+    assert.match(
+      truncatedTurn.toolCalls[0].parseError || "",
+      /finish_reason="length".*max_tokens=4096/,
+      "truncated tool call must annotate parseError with finish_reason length"
+    );
+  });
+
+  it("10. Verifier collectChangedFiles excludes node_modules segments and git-ignored paths", () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-nm-filter-"));
+    try {
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(
+        path.join(tmpRepo, ".gitignore"),
+        "node_modules/\nweb-ui/node_modules/\nignored.log\n",
+        "utf8"
+      );
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+
+      // Simulate symlink-style git status entries where a non-directory `node_modules`
+      // entry is NOT matched by trailing-slash `.gitignore` rules, plus nested paths.
+      fs.mkdirSync(path.join(tmpRepo, "web-ui"), { recursive: true });
+      fs.writeFileSync(path.join(tmpRepo, "node_modules"), "link-placeholder", "utf8");
+      fs.writeFileSync(path.join(tmpRepo, "web-ui", "node_modules"), "link-placeholder", "utf8");
+      fs.writeFileSync(path.join(tmpRepo, "ignored.log"), "secret-log", "utf8");
+      fs.writeFileSync(path.join(tmpRepo, "SMOKE.md"), "# ok\n", "utf8");
+
+      const rawStatus = git(tmpRepo, ["status", "--porcelain", "-uall"]);
+      assert.match(
+        rawStatus,
+        /node_modules/,
+        "fixture git status must contain node_modules entries to prove filtering"
+      );
+
+      const collected = collectChangedFiles(tmpRepo);
+      assert.deepEqual(collected, ["SMOKE.md"]);
+
+      // Direct unit check on porcelain parsing + filtering with nested node_modules and git-ignored paths
+      const parsed = parseGitStatusPorcelainPaths(
+        [
+          "?? node_modules",
+          "?? web-ui/node_modules",
+          "?? web-ui/node_modules/pkg/index.js",
+          "?? packages/app/node_modules/dep/file.ts",
+          "?? ignored.log",
+          " M SMOKE.md",
+          "?? web-ui/lib/node_modules_helper.ts",
+        ].join("\n")
+      );
+      const filtered = filterCollectedChangedFiles(tmpRepo, parsed);
+      assert.deepEqual(filtered, ["SMOKE.md", "web-ui/lib/node_modules_helper.ts"]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("11. Verifier rejects zero-edit 'already complete' final message; accepts explicit no-changes statement or NO_CHANGES_NEEDED marker", () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-zero-edit-"));
+    try {
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+
+      const alreadyComplete = verifyAgentWork({
+        repoRoot: tmpRepo,
+        finalMessage: "Everything looks good; the task is already complete.",
+      });
+      assert.equal(alreadyComplete.ok, false, "zero edits + 'already complete' must fail");
+
+      const alreadyImplemented = verifyAgentWork({
+        repoRoot: tmpRepo,
+        finalMessage: "This feature is already implemented and up to date.",
+      });
+      assert.equal(alreadyImplemented.ok, false, "zero edits + 'already implemented' must fail");
+
+      const explicitStatement = verifyAgentWork({
+        repoRoot: tmpRepo,
+        finalMessage: "Verified all assertions; no file changes required.",
+      });
+      assert.equal(explicitStatement.ok, true);
+      assert.equal(explicitStatement.noChangesNeeded, true);
+
+      const explicitMarker = verifyAgentWork({
+        repoRoot: tmpRepo,
+        finalMessage: "NO_CHANGES_NEEDED: target behavior matches specification.",
+      });
+      assert.equal(explicitMarker.ok, true);
+      assert.equal(explicitMarker.noChangesNeeded, true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("12. Identical-call repeat breaker normalizes JSON argument whitespace jitter", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-repeat-ws-"));
+    try {
+      const variants = [
+        '{"path":"missing.txt","start_line":1}',
+        '{ "start_line" : 1 , "path" : "missing.txt" }',
+        '{\n  "path": "missing.txt",\n  "start_line": 1\n}',
+      ];
+      let turn = 0;
+      const result = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Test whitespace jitter repeat detection",
+        modelClient: async () => {
+          const raw = variants[turn % variants.length];
+          turn += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `rep_${turn}`,
+                name: "read_file",
+                rawArguments: raw,
+                arguments: { path: "missing.txt", start_line: 1 },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+          };
+        },
+      });
+
+      assert.equal(result.status, "blocked");
+      assert.equal(result.turns, 3, "3 calls differing only by JSON formatting must trip breaker");
+      assert.match(result.reason || "", /identical/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("13. read_file with start_line beyond file line count returns a note with total line count", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-read-oob-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "three.txt"), "line1\nline2\nline3\n", "utf8");
+      const res = executeAgentTool(tmpDir, {
+        id: "r_oob",
+        name: "read_file",
+        rawArguments: JSON.stringify({ path: "three.txt", start_line: 10 }),
+        arguments: { path: "three.txt", start_line: 10 },
+      });
+      assert.equal(res.ok, true);
+      assert.ok(res.output.length > 0, "out-of-range start_line must not return empty string");
+      assert.match(res.output, /3 lines/, "note must state the file's total line count");
+      assert.match(res.output, /start_line 10/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

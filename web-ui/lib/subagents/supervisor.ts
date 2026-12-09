@@ -123,7 +123,11 @@ import {
 } from "../threads/directExecutorRoute";
 import { createAgentStreamEmitter, type AgentLoopOptions } from "../agent/loop";
 import type { AgentModelClient } from "../agent/modelClient";
-import type { AgentVerificationResult, VerifyAgentWorkInput } from "../agent/verifier";
+import {
+  getGitHeadSha,
+  type AgentVerificationResult,
+  type VerifyAgentWorkInput,
+} from "../agent/verifier";
 import type { WorkerUsageEvent } from "./workerPool";
 
 export const ZERO_EVIDENCE_COMPLETION_REASON =
@@ -991,6 +995,8 @@ export class OvernightSupervisor {
     const directChangedFiles: string[] = [];
     let directCommitSha: string | undefined;
     let directNoChangeReason: string | undefined;
+    let directVerifierGatePassed = false;
+    let directVerifierSummary = "";
 
     try {
       if (isDirectMode) {
@@ -1005,12 +1011,17 @@ export class OvernightSupervisor {
           return task;
         }
 
+        const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
+
         const route = dispatchTaskExecutor(task, {
           cwd: effectiveRepoRoot,
           signal,
           modelClient: options?.agentModelClient,
           verifier: options?.agentVerifier,
-          agentOptions: options?.agentOptions,
+          agentOptions: {
+            ...(options?.agentOptions || {}),
+            ...(directBaseSha ? { baseSha: directBaseSha } : {}),
+          },
           threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
           env: options?.env,
           onUsage: (usage) => {
@@ -1086,6 +1097,8 @@ export class OvernightSupervisor {
           ? directResult.finalMessage?.trim() || "No file changes required."
           : undefined;
         directChangedFiles.push(...directResult.changedFiles);
+        directVerifierGatePassed = Boolean(directResult.verifierTestGatePassed);
+        directVerifierSummary = directResult.verifierSummary || "";
 
         const directTruth = evaluateCompletionTruth({
           changedFiles: directChangedFiles,
@@ -1119,17 +1132,63 @@ export class OvernightSupervisor {
         // Single end-of-task commit performed by supervisor after direct loop finishes.
         if (shouldRunGitOps && gitOps && directChangedFiles.length > 0) {
           const commitMsg = `feat: complete task ${task.taskId} - ${(task.goal || "agent task").slice(0, 50)}`;
-          const commitRes = await gitOps.stageAndCommit(directChangedFiles, commitMsg);
-          if (commitRes.commitSha) {
-            directCommitSha = commitRes.commitSha;
-            task.journal.push({
-              timestamp: new Date().toISOString(),
-              role: "gitops",
-              action: "commit",
-              message: commitRes.eventMarkdown,
-              data: { commitSha: commitRes.commitSha, files: directChangedFiles },
-            });
+          let commitErrorDetail: string | undefined;
+          let commitEventMarkdown: string | undefined;
+
+          try {
+            const commitRes = await gitOps.stageAndCommit(directChangedFiles, commitMsg);
+            const resolvedSha =
+              typeof commitRes?.commitSha === "string" ? commitRes.commitSha.trim() : "";
+            if (resolvedSha && resolvedSha !== "HEAD") {
+              directCommitSha = resolvedSha;
+              commitEventMarkdown = commitRes.eventMarkdown;
+            } else {
+              commitErrorDetail =
+                commitRes?.eventMarkdown?.trim() || "stageAndCommit returned no commit SHA";
+            }
+          } catch (commitErr: unknown) {
+            commitErrorDetail = commitErr instanceof Error ? commitErr.message : String(commitErr);
           }
+
+          if (!directCommitSha) {
+            const currentHeadSha = getGitHeadSha(effectiveRepoRoot);
+            if (currentHeadSha && directBaseSha && currentHeadSha !== directBaseSha) {
+              directCommitSha = currentHeadSha;
+              commitEventMarkdown = `Captured commit \`${currentHeadSha.slice(0, 7)}\` (HEAD advanced past base \`${directBaseSha.slice(0, 7)}\`)`;
+            }
+          }
+
+          if (!directCommitSha) {
+            const parkReason = `End-of-task git commit failed for ${directChangedFiles.length} changed file(s): ${commitErrorDetail || "no commit SHA produced"}`;
+            task.status = "parked";
+            task.errorSummary = parkReason;
+            task.parkedReason = parkReason;
+            task.completedAt = new Date().toISOString();
+            for (const m of task.milestones) {
+              if (m.status !== "completed") {
+                m.status = "failed";
+                m.lastError = parkReason;
+              }
+            }
+            task.journal.push({
+              timestamp: task.completedAt,
+              role: "gitops",
+              action: "commit-failed",
+              message: parkReason,
+              data: { files: directChangedFiles, error: commitErrorDetail },
+            });
+            this.saveCheckpoint(task);
+            console.log(`[task:${task.taskId}] phase=terminal status=parked reason=${parkReason}`);
+            return task;
+          }
+
+          task.journal.push({
+            timestamp: new Date().toISOString(),
+            role: "gitops",
+            action: "commit",
+            message: commitEventMarkdown || `Committed \`${directCommitSha.slice(0, 7)}\``,
+            data: { commitSha: directCommitSha, files: directChangedFiles },
+          });
         }
 
         const completedIso = new Date().toISOString();
@@ -1956,38 +2015,53 @@ export class OvernightSupervisor {
           let gateOut = "";
 
           if (shouldRunGitOps) {
-            console.log(
-              `[supervisor] Running test:gate pre-merge verification for task ${task.taskId}`
-            );
-            task.journal.push({
-              timestamp: new Date().toISOString(),
-              role: "gitops",
-              message: "Running pre-merge test:gate verification (<90s budget)...",
-            });
-
-            if (options?.gateRunner) {
-              try {
-                const gateRes = await options.gateRunner();
-                gateExitCode = gateRes.exitCode;
-                gateOut = gateRes.stdout || gateRes.stderr;
-              } catch (gErr: unknown) {
-                gateExitCode = 1;
-                gateOut = gErr instanceof Error ? gErr.message : String(gErr);
-              }
+            if (isDirectMode && directVerifierGatePassed && !options?.gateRunner) {
+              gateExitCode = 0;
+              gateOut =
+                directVerifierSummary ||
+                "Direct verifier already passed runTestGate; skipped duplicate gitOps.runGateTest().";
+              task.gatePassed = true;
+              task.gateOutput = gateOut;
+              task.journal.push({
+                timestamp: new Date().toISOString(),
+                role: "gitops",
+                message:
+                  "Direct verifier already passed runTestGate for this run; skipping duplicate pre-merge test:gate execution.",
+              });
             } else {
-              try {
-                const gateRes = await gitOps.runGateTest();
-                gateExitCode = gateRes.exitCode;
-                gateOut = gateRes.stdout || gateRes.stderr;
-              } catch (gateErr: unknown) {
-                console.error(`[supervisor] test:gate run failed:`, gateErr);
-                gateExitCode = 1;
-                gateOut = gateErr instanceof Error ? gateErr.message : String(gateErr);
-              }
-            }
+              console.log(
+                `[supervisor] Running test:gate pre-merge verification for task ${task.taskId}`
+              );
+              task.journal.push({
+                timestamp: new Date().toISOString(),
+                role: "gitops",
+                message: "Running pre-merge test:gate verification (<90s budget)...",
+              });
 
-            task.gatePassed = gateExitCode === 0;
-            task.gateOutput = gateOut;
+              if (options?.gateRunner) {
+                try {
+                  const gateRes = await options.gateRunner();
+                  gateExitCode = gateRes.exitCode;
+                  gateOut = gateRes.stdout || gateRes.stderr;
+                } catch (gErr: unknown) {
+                  gateExitCode = 1;
+                  gateOut = gErr instanceof Error ? gErr.message : String(gErr);
+                }
+              } else {
+                try {
+                  const gateRes = await gitOps.runGateTest();
+                  gateExitCode = gateRes.exitCode;
+                  gateOut = gateRes.stdout || gateRes.stderr;
+                } catch (gateErr: unknown) {
+                  console.error(`[supervisor] test:gate run failed:`, gateErr);
+                  gateExitCode = 1;
+                  gateOut = gateErr instanceof Error ? gateErr.message : String(gateErr);
+                }
+              }
+
+              task.gatePassed = gateExitCode === 0;
+              task.gateOutput = gateOut;
+            }
           }
 
           const optsExt = options as

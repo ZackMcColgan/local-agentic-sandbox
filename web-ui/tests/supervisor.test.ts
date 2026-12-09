@@ -1079,4 +1079,252 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
+
+  it("direct mode parks loudly when end-of-task gitOps commit fails and HEAD did not advance", async () => {
+    const { WorkerGitOps } = await import("../lib/git/workerGitOps.js");
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-commit-fail-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    execSync("git init", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.email "agent-test@example.com"', { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.name "Agent Test"', { cwd: tmpRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+    execSync("git add README.md", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git commit -m "init"', { cwd: tmpRepo, stdio: "ignore" });
+
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      const task: TaskManifest = {
+        taskId: `task-direct-commit-fail-${Date.now()}`,
+        goal: "Write src/fail-commit.ts",
+        toolchain: "node:22",
+        branchName: "feat/direct-commit-fail",
+        status: "active",
+        enableGitOps: true,
+        gitOpsBranchCreated: true,
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const failingGitOps = new WorkerGitOps({
+        runId: task.taskId,
+        repoDir: tmpRepo,
+        pushConfigured: false,
+        commandRunner: async (_file, args) => {
+          if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
+            return { exitCode: 0, stdout: "feat/direct-commit-fail\n", stderr: "" };
+          }
+          if (args[0] === "add") {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "commit") {
+            return { exitCode: 1, stdout: "", stderr: "simulated commit hook failure" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      });
+
+      let turn = 0;
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        gitOps: failingGitOps,
+        agentModelClient: async () => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "c_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/fail-commit.ts",
+                    content: "export const ok = true;\n",
+                  }),
+                  arguments: { path: "src/fail-commit.ts", content: "export const ok = true;\n" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+            };
+          }
+          return {
+            content: "Wrote src/fail-commit.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 120, completionTokens: 15, totalTokens: 135 },
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/fail-commit.ts"],
+          summary: "Verified src/fail-commit.ts",
+          output: "",
+          testGatePassed: true,
+        }),
+      });
+
+      assert.equal(result.status, "parked", "failed end-of-task commit must park, not complete");
+      assert.match(
+        result.parkedReason || "",
+        /simulated commit hook failure/,
+        "parkedReason must include the commit error details"
+      );
+      assert.ok(
+        result.journal.some((j) => j.action === "commit-failed"),
+        "journal must record the commit failure"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("direct mode captures advanced HEAD SHA if model committed itself and skips duplicate gitOps.runGateTest when verifier already passed runTestGate", async () => {
+    const { WorkerGitOps } = await import("../lib/git/workerGitOps.js");
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-dedup-gate-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    execSync("git init", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.email "agent-test@example.com"', { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.name "Agent Test"', { cwd: tmpRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+    execSync("git add README.md", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git commit -m "init"', { cwd: tmpRepo, stdio: "ignore" });
+
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      const task: TaskManifest = {
+        taskId: `task-direct-dedup-gate-${Date.now()}`,
+        goal: "Write src/dedup.ts and finish",
+        toolchain: "node:22",
+        branchName: "feat/direct-dedup-gate",
+        status: "active",
+        enableGitOps: true,
+        gitOpsBranchCreated: true,
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let runGateTestCalls = 0;
+      const scriptedGitOps = new WorkerGitOps({
+        runId: task.taskId,
+        repoDir: tmpRepo,
+        pushConfigured: false,
+        commandRunner: async (_file, args) => {
+          if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
+            return { exitCode: 0, stdout: "feat/direct-dedup-gate\n", stderr: "" };
+          }
+          if (args[0] === "add") {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "commit") {
+            // Simulate stageAndCommit failing/returning no SHA after model already committed
+            return { exitCode: 1, stdout: "", stderr: "nothing to commit" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      });
+      scriptedGitOps.stageAndCommit = async () => ({
+        commitSha: "",
+        shortSha: "",
+        eventMarkdown: "nothing staged",
+      });
+      scriptedGitOps.runGateTest = async () => {
+        runGateTestCalls += 1;
+        throw new Error("gitOps.runGateTest must not run twice on direct completion");
+      };
+
+      let turn = 0;
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        gitOps: scriptedGitOps,
+        agentModelClient: async () => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "c_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/dedup.ts",
+                    content: "export const dedup = 1;\n",
+                  }),
+                  arguments: { path: "src/dedup.ts", content: "export const dedup = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+            };
+          }
+          if (turn === 2) {
+            // Simulate the model committing via run_command
+            execSync("git add src/dedup.ts", { cwd: tmpRepo, stdio: "ignore" });
+            execSync('git commit -m "in-loop commit"', { cwd: tmpRepo, stdio: "ignore" });
+          }
+          return {
+            content: "Wrote src/dedup.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 120, completionTokens: 15, totalTokens: 135 },
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/dedup.ts"],
+          summary: "Verified 1 changed file(s) (1 passed, 0 failed).",
+          output: "",
+          testGatePassed: true,
+        }),
+      });
+
+      const expectedHead = execSync("git rev-parse HEAD", {
+        cwd: tmpRepo,
+        encoding: "utf8",
+      }).trim();
+
+      assert.equal(
+        result.status,
+        "completed",
+        `expected completed, got ${result.status}: ${result.errorSummary}`
+      );
+      assert.equal(
+        runGateTestCalls,
+        0,
+        "gitOps.runGateTest must not run a second time when direct verifier passed runTestGate"
+      );
+      assert.equal(result.gatePassed, true);
+      assert.ok(
+        result.journal.some(
+          (j) =>
+            j.action === "commit" &&
+            (j.data as { commitSha?: string } | undefined)?.commitSha === expectedHead
+        ),
+        "supervisor must capture advanced HEAD SHA when model committed itself"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
 });
