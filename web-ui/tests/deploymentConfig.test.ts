@@ -46,6 +46,14 @@ describe("Phase 3 — Item 1 & 3: Deployment Configuration Suite", () => {
       "Dockerfile must set static asset ownership with --chown=nextjs:nodejs"
     );
     assert.ok(dockerfileContent.includes("USER nextjs"), "Dockerfile must declare USER nextjs");
+    assert.ok(
+      dockerfileContent.includes("/opt/gate-toolchain/node_modules"),
+      "Dockerfile must provision pruned gate toolchain at /opt/gate-toolchain/node_modules"
+    );
+    assert.ok(
+      dockerfileContent.includes("/opt/gate-toolchain/node_modules/.bin"),
+      "Dockerfile must add /opt/gate-toolchain/node_modules/.bin to PATH"
+    );
   });
 
   it("deploy/k8s/web-ui.yaml drops ALL capabilities in securityContext", () => {
