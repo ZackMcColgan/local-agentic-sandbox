@@ -1,6 +1,18 @@
-import { recordBuilderActivity, type BuilderActivityPhase } from "../subagents/builderActivity";
+import {
+  recordBuilderActivity,
+  type BuilderActivityHeartbeat,
+  type BuilderActivityPhase,
+} from "../subagents/builderActivity";
+import type { ExecutionTraceItem } from "../../components/ExecutionTrace";
 import { CHAT_CONTEXT_BUDGET_TOKENS, estimateTokens } from "../contextBudget";
-import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
+import {
+  activeExecutionSet,
+  clearTurnActive,
+  markTurnActive,
+  touchActiveTurn,
+  ThreadStore,
+} from "../threads/threadStore";
+import type { ThreadMessage } from "../threads/types";
 import type { TaskManifest } from "../subagents/types";
 import {
   assistantMessageFromTurn,
@@ -197,16 +209,64 @@ function mapAgentEventToPhase(event: AgentLoopEvent): {
   }
 }
 
+type AgentExecutionTraceItem = ExecutionTraceItem & {
+  status?: "running" | "completed" | "error";
+};
+
+function firstLineSummary(message: string): string {
+  return (message || "").split(/\r?\n/)[0].trim().slice(0, 200);
+}
+
 /**
- * Bridges AgentLoopEvent callbacks onto the existing unified thread stream
- * (builderActivity heartbeat, touchActiveTurn liveness, task.journal entries,
- * and ThreadStore.upsertTaskProgress).
+ * Bridges AgentLoopEvent callbacks onto the unified thread stream as a single
+ * assistant ChatMessage (status, thought, traces[], content) alongside the
+ * builderActivity heartbeat and touchActiveTurn liveness. Terminal milestones
+ * (finished/blocked/budget_exhausted) remain in task.journal for auditability.
  */
 export function createAgentStreamEmitter(
   options: AgentStreamEmitterOptions
 ): (event: AgentLoopEvent) => void {
   const { task, threadsDirectory, onPersist } = options;
   const threadId = options.threadId ?? task.threadId;
+  const assistantMessageId = `msg-${task.taskId}-progress`;
+  const traces: AgentExecutionTraceItem[] = [];
+  const runningStartMs = new Map<number, number>();
+  const thoughtChunks: string[] = [];
+  let content = "";
+  let messageStatus: ThreadMessage["status"] = "streaming";
+
+  const persistThreadMessage = (timestamp: string, hb?: BuilderActivityHeartbeat) => {
+    if (!threadId) return;
+    try {
+      const store = new ThreadStore(threadsDirectory);
+      store.upsertMessage(threadId, {
+        id: assistantMessageId,
+        role: "assistant",
+        taskId: task.taskId,
+        status: messageStatus,
+        traces: traces.map((t) => ({ ...t })),
+        thought: thoughtChunks.join("\n\n"),
+        content,
+        timestamp,
+      });
+      if (hb) {
+        store.upsertTaskProgress(threadId, task.taskId, {
+          builderActivity: hb,
+        });
+      }
+    } catch {
+      // Best-effort unified stream persistence
+    }
+  };
+
+  // Seed one streaming assistant message at run start and mark the thread live
+  // so ThreadStore.getThread() keeps status "streaming" while the loop runs.
+  const startedAt = new Date().toISOString();
+  if (threadId) {
+    activeExecutionSet.add(threadId);
+    markTurnActive(threadId, startedAt);
+  }
+  persistThreadMessage(startedAt);
 
   return (event: AgentLoopEvent) => {
     const { phase, tool } = mapAgentEventToPhase(event);
@@ -225,34 +285,103 @@ export function createAgentStreamEmitter(
       touchActiveTurn(threadId, threadsDirectory);
     }
 
-    if (event.type !== "turn_start" && event.type !== "tool_start") {
-      task.journal = task.journal || [];
-      task.journal.push({
-        timestamp: hb.lastActivityAt,
-        role:
-          event.type === "blocked" || event.type === "budget_exhausted" ? "supervisor" : "builder",
-        action: `agent:${event.type}`,
-        message: event.message,
-        data: {
-          turn: event.turn,
-          type: event.type,
-          ...(event.toolName ? { toolName: event.toolName } : {}),
-          ...(event.targetPath ? { targetPath: event.targetPath } : {}),
-          ...(event.ok !== undefined ? { ok: event.ok } : {}),
-        },
-      });
+    const updateTraceResult = (toolName: string, targetPath?: string) => {
+      let matchIdx = -1;
+      for (let i = traces.length - 1; i >= 0; i--) {
+        if (traces[i].status === "running" && traces[i].tool === toolName) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx === -1 && toolName !== "verifier") {
+        for (let i = traces.length - 1; i >= 0; i--) {
+          if (traces[i].status === "running") {
+            matchIdx = i;
+            break;
+          }
+        }
+      }
+      const summary = firstLineSummary(event.message);
+      const isErr = event.ok === false;
+      if (matchIdx >= 0) {
+        const started = runningStartMs.get(matchIdx);
+        runningStartMs.delete(matchIdx);
+        traces[matchIdx] = {
+          ...traces[matchIdx],
+          result: summary,
+          durationMs: started !== undefined ? Math.max(0, Date.now() - started) : 0,
+          status: isErr ? "error" : "completed",
+          isError: isErr,
+        };
+      } else {
+        traces.push({
+          tool: toolName,
+          args: targetPath ? { path: targetPath } : {},
+          result: summary,
+          durationMs: 0,
+          timestamp: hb.lastActivityAt,
+          round: event.turn,
+          status: isErr ? "error" : "completed",
+          isError: isErr,
+        });
+      }
+    };
+
+    switch (event.type) {
+      case "tool_start": {
+        const idx = traces.length;
+        runningStartMs.set(idx, Date.now());
+        traces.push({
+          tool: event.toolName || "tool",
+          args: event.targetPath ? { path: event.targetPath } : {},
+          result: null,
+          durationMs: 0,
+          timestamp: hb.lastActivityAt,
+          round: event.turn,
+          status: "running",
+        });
+        break;
+      }
+      case "tool_result":
+        updateTraceResult(event.toolName || "tool", event.targetPath);
+        break;
+      case "verify":
+        updateTraceResult("verifier");
+        break;
+      case "assistant": {
+        const prose = (event.message || "").trim();
+        if (prose) {
+          thoughtChunks.push(prose);
+        }
+        break;
+      }
+      case "finished":
+      case "blocked":
+      case "budget_exhausted":
+        messageStatus = "completed";
+        content = (event.message || "").trim();
+        if (threadId) {
+          activeExecutionSet.delete(threadId);
+          clearTurnActive(threadId);
+        }
+        task.journal = task.journal || [];
+        task.journal.push({
+          timestamp: hb.lastActivityAt,
+          role: event.type === "finished" ? "builder" : "supervisor",
+          action: `agent:${event.type}`,
+          message: event.message,
+          data: {
+            turn: event.turn,
+            type: event.type,
+            ...(event.ok !== undefined ? { ok: event.ok } : {}),
+          },
+        });
+        break;
+      default:
+        break;
     }
 
-    if (threadId) {
-      try {
-        const store = new ThreadStore(threadsDirectory);
-        store.upsertTaskProgress(threadId, task.taskId, {
-          builderActivity: hb,
-        });
-      } catch {
-        // Best-effort unified stream persistence
-      }
-    }
+    persistThreadMessage(hb.lastActivityAt, hb);
 
     if (
       (event.type === "tool_result" &&
@@ -441,11 +570,14 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     messages.push(assistantMessageFromTurn(turnResult));
 
     if (turnResult.toolCalls.length > 0) {
-      options.onEvent?.({
-        type: "assistant",
-        turn: turns,
-        message: `Turn ${turns}: invoking ${turnResult.toolCalls.map((c) => c.name || "(unknown)").join(", ")}`,
-      });
+      const assistantProse = turnResult.content.trim();
+      if (assistantProse) {
+        options.onEvent?.({
+          type: "assistant",
+          turn: turns,
+          message: assistantProse,
+        });
+      }
 
       const signature = toolCallSetSignature(turnResult.toolCalls);
       if (signature === lastCallSignature) {
@@ -502,13 +634,14 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     lastCallSignature = null;
     identicalRepeatCount = 0;
 
-    options.onEvent?.({
-      type: "assistant",
-      turn: turns,
-      message: turnResult.content
-        ? turnResult.content.slice(0, 200)
-        : `Turn ${turns}: model stopped calling tools; running verification.`,
-    });
+    const finalProse = turnResult.content.trim();
+    if (finalProse) {
+      options.onEvent?.({
+        type: "assistant",
+        turn: turns,
+        message: finalProse,
+      });
+    }
 
     const verification = await verify({
       repoRoot: options.worktreeRoot,
@@ -528,7 +661,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         type: "finished",
         turn: turns,
         ok: true,
-        message: verification.summary,
+        message: finalProse || verification.summary,
       });
       const verifierTestGatePassed =
         verification.testGatePassed ??

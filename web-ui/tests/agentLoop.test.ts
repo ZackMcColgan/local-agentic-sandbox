@@ -26,7 +26,9 @@ import {
   COMPACTION_THRESHOLD_CHARS,
   measureMessagesChars,
 } from "../lib/agent/context";
-import { runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import { createAgentStreamEmitter, runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import { ThreadStore } from "../lib/threads/threadStore";
+import type { TaskManifest } from "../lib/subagents/types";
 import {
   collectChangedFiles,
   filterCollectedChangedFiles,
@@ -1508,6 +1510,225 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.match(res.output, /start_line 10/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("14. Emitter: scripted run upserts one assistant ChatMessage with traces[], thought, and settled status/content on finish and block", async () => {
+    const threadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-emitter-"));
+    try {
+      const store = new ThreadStore(threadsDir);
+
+      // (a) Finish path
+      const finishThread = store.createThread({
+        id: "thread-emitter-finish",
+        title: "Emitter finish test",
+      });
+      const finishTask: TaskManifest = {
+        taskId: "task-emitter-finish",
+        threadId: finishThread.id,
+        goal: "Write file and verify",
+        toolchain: "node:22",
+        branchName: "feat/emitter-finish",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const emitFinish = createAgentStreamEmitter({
+        task: finishTask,
+        threadId: finishThread.id,
+        threadsDirectory: threadsDir,
+      });
+
+      // Immediately after emitter creation: one streaming assistant message with empty traces/thought/content
+      let thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      let assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1, "must seed exactly one assistant ChatMessage");
+      assert.equal(assistantMsgs[0].status, "streaming");
+      assert.deepEqual(assistantMsgs[0].traces, []);
+      assert.equal(assistantMsgs[0].thought, "");
+      assert.equal(assistantMsgs[0].content, "");
+
+      // Assistant prose -> appends to thought
+      emitFinish({
+        type: "assistant",
+        turn: 1,
+        message: "Reading existing config before editing.",
+      });
+
+      // tool_start -> running ExecutionTraceItem
+      emitFinish({
+        type: "tool_start",
+        turn: 1,
+        toolName: "write_file",
+        targetPath: "web-ui/lib/demo.ts",
+        message: "Running write_file (web-ui/lib/demo.ts)",
+      });
+
+      thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1);
+      assert.equal(assistantMsgs[0].traces?.length, 1);
+      const runningTrace = assistantMsgs[0].traces![0] as {
+        tool: string;
+        args: Record<string, unknown>;
+        status?: string;
+        timestamp: string;
+      };
+      assert.equal(runningTrace.tool, "write_file");
+      assert.equal(runningTrace.args.path, "web-ui/lib/demo.ts");
+      assert.equal(runningTrace.status, "running");
+      assert.ok(runningTrace.timestamp.length > 0);
+
+      // tool_result -> updates trace item to completed with first-line summary
+      emitFinish({
+        type: "tool_result",
+        turn: 1,
+        toolName: "write_file",
+        targetPath: "web-ui/lib/demo.ts",
+        ok: true,
+        message: "ok: wrote web-ui/lib/demo.ts (120 bytes, 4 lines)\nextra line ignored",
+      });
+
+      // verify -> records verifier trace
+      emitFinish({
+        type: "verify",
+        turn: 2,
+        ok: true,
+        message: "Verified web-ui/lib/demo.ts (1 passed, 0 failed)",
+      });
+
+      // finished -> settles status to completed and writes final summary to content
+      emitFinish({
+        type: "finished",
+        turn: 2,
+        ok: true,
+        message: "Created web-ui/lib/demo.ts and verified tests pass.",
+      });
+
+      thread = await store.getThread(finishThread.id);
+      assert.ok(thread);
+      assistantMsgs = thread.messages.filter((m) => m.role === "assistant");
+      assert.equal(assistantMsgs.length, 1, "must keep exactly one assistant ChatMessage");
+      const settled = assistantMsgs[0];
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.content, "Created web-ui/lib/demo.ts and verified tests pass.");
+      assert.equal(settled.thought, "Reading existing config before editing.");
+      assert.equal(settled.traces?.length, 2);
+      const writeTrace = settled.traces![0] as {
+        tool: string;
+        result: unknown;
+        status?: string;
+        isError?: boolean;
+      };
+      assert.equal(writeTrace.tool, "write_file");
+      assert.equal(writeTrace.status, "completed");
+      assert.equal(writeTrace.isError, false);
+      assert.equal(writeTrace.result, "ok: wrote web-ui/lib/demo.ts (120 bytes, 4 lines)");
+      const verifyTrace = settled.traces![1] as {
+        tool: string;
+        result: unknown;
+        status?: string;
+        isError?: boolean;
+      };
+      assert.equal(verifyTrace.tool, "verifier");
+      assert.equal(verifyTrace.status, "completed");
+      assert.equal(verifyTrace.isError, false);
+      assert.equal(verifyTrace.result, "Verified web-ui/lib/demo.ts (1 passed, 0 failed)");
+
+      // task.journal must only contain terminal milestones, not per-turn tool/assistant strings
+      assert.equal(
+        finishTask.journal.some(
+          (j) => j.action === "agent:tool_result" || j.action === "agent:assistant"
+        ),
+        false,
+        "per-turn strings must not be pushed into task.journal"
+      );
+      assert.equal(
+        finishTask.journal.some((j) => j.action === "agent:finished"),
+        true,
+        "terminal finished milestone must remain in task.journal"
+      );
+
+      // (b) Block path
+      const blockThread = store.createThread({
+        id: "thread-emitter-block",
+        title: "Emitter block test",
+      });
+      const blockTask: TaskManifest = {
+        taskId: "task-emitter-block",
+        threadId: blockThread.id,
+        goal: "Fail verification",
+        toolchain: "node:22",
+        branchName: "feat/emitter-block",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const emitBlock = createAgentStreamEmitter({
+        task: blockTask,
+        threadId: blockThread.id,
+        threadsDirectory: threadsDir,
+      });
+
+      emitBlock({
+        type: "tool_start",
+        turn: 1,
+        toolName: "run_command",
+        message: "Running run_command",
+      });
+      emitBlock({
+        type: "tool_result",
+        turn: 1,
+        toolName: "run_command",
+        ok: false,
+        message: "exit=1\nTS2322: Type error",
+      });
+      emitBlock({
+        type: "blocked",
+        turn: 1,
+        ok: false,
+        message: "Verification failed 3/3 times: typecheck errors remain.",
+      });
+
+      const settledBlockThread = await store.getThread(blockThread.id);
+      assert.ok(settledBlockThread);
+      const blockAssistantMsgs = settledBlockThread.messages.filter((m) => m.role === "assistant");
+      assert.equal(blockAssistantMsgs.length, 1);
+      const blockMsg = blockAssistantMsgs[0];
+      assert.equal(blockMsg.status, "completed");
+      assert.equal(blockMsg.content, "Verification failed 3/3 times: typecheck errors remain.");
+      assert.equal(blockMsg.traces?.length, 1);
+      const errTrace = blockMsg.traces![0] as {
+        tool: string;
+        status?: string;
+        isError?: boolean;
+        result: unknown;
+      };
+      assert.equal(errTrace.tool, "run_command");
+      assert.equal(errTrace.status, "error");
+      assert.equal(errTrace.isError, true);
+      assert.equal(errTrace.result, "exit=1");
+      assert.equal(
+        blockTask.journal.some((j) => j.action === "agent:blocked"),
+        true,
+        "terminal blocked milestone must remain in task.journal"
+      );
+    } finally {
+      fs.rmSync(threadsDir, { recursive: true, force: true });
     }
   });
 });
