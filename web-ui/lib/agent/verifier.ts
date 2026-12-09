@@ -49,6 +49,7 @@ export function collectChangedFiles(repoRoot: string, baseSha?: string): string[
       cwd: repoRoot,
       encoding: "utf8",
       shell: false,
+      maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });
     for (const rawLine of statusOut.split(/\r?\n/)) {
@@ -71,6 +72,7 @@ export function collectChangedFiles(repoRoot: string, baseSha?: string): string[
         cwd: repoRoot,
         encoding: "utf8",
         shell: false,
+        maxBuffer: 16 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       });
       for (const rawLine of diffOut.split(/\r?\n/)) {

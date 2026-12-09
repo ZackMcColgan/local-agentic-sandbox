@@ -1,0 +1,1010 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  createOpenAiModelClient,
+  DEFAULT_AGENT_SAMPLING_OPTIONS,
+  resolveAgentSamplingOptions,
+  type AgentMessage,
+  type AgentModelClient,
+} from "../lib/agent/modelClient";
+import { executeAgentTool, READ_FILE_CAP_CHARS, RUN_COMMAND_CAP_CHARS } from "../lib/agent/tools";
+import { COMPACTION_THRESHOLD_CHARS, measureMessagesChars } from "../lib/agent/context";
+import { runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, "..", "..");
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function linkNodeModules(targetRepoRoot: string): void {
+  const rootNm = path.join(REPO_ROOT, "node_modules");
+  const webUiNm = path.join(REPO_ROOT, "web-ui", "node_modules");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+
+  if (fs.existsSync(rootNm)) {
+    fs.symlinkSync(rootNm, path.join(targetRepoRoot, "node_modules"), linkType);
+  }
+  const webUiLinkSource = fs.existsSync(webUiNm) ? webUiNm : rootNm;
+  if (fs.existsSync(webUiLinkSource)) {
+    fs.symlinkSync(webUiLinkSource, path.join(targetRepoRoot, "web-ui", "node_modules"), linkType);
+  }
+}
+
+function unlinkNodeModules(targetRepoRoot: string): void {
+  for (const linkPath of [
+    path.join(targetRepoRoot, "web-ui", "node_modules"),
+    path.join(targetRepoRoot, "node_modules"),
+  ]) {
+    try {
+      if (fs.lstatSync(linkPath).isSymbolicLink()) {
+        fs.unlinkSync(linkPath);
+      }
+    } catch {
+      // Already removed or never created
+    }
+  }
+}
+
+interface TempWorktreeFixture {
+  baseDir: string;
+  originRepo: string;
+  worktreeRoot: string;
+  cleanup: () => void;
+}
+
+/**
+ * Creates a real temporary git repository and detached git worktree with a minimal
+ * web-ui TypeScript project and linked node_modules so the REAL verifier and REAL
+ * runTestGate (tsc --noEmit + tsx --test) execute end-to-end.
+ */
+function createRealTempWorktree(prefix: string): TempWorktreeFixture {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-`));
+  const originRepo = path.join(baseDir, "origin");
+  const worktreeRoot = path.join(baseDir, "wt");
+
+  fs.mkdirSync(path.join(originRepo, "web-ui", "lib"), { recursive: true });
+  fs.mkdirSync(path.join(originRepo, "web-ui", "tests"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(originRepo, ".gitignore"),
+    "node_modules/\nweb-ui/node_modules/\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(originRepo, "web-ui", "package.json"),
+    JSON.stringify({ name: "temp-web-ui", private: true }, null, 2) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(originRepo, "web-ui", "tsconfig.json"),
+    JSON.stringify(
+      {
+        compilerOptions: {
+          target: "ES2022",
+          module: "ESNext",
+          moduleResolution: "bundler",
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+        },
+        include: ["lib/**/*.ts", "tests/**/*.ts"],
+      },
+      null,
+      2
+    ) + "\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(originRepo, "web-ui", "lib", "toolParser.ts"),
+    "export function parseLabel(input: string): string {\n  return input.trim();\n}\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(originRepo, "web-ui", "tests", "toolParser.test.ts"),
+    [
+      'import { describe, it } from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { parseLabel } from "../lib/toolParser";',
+      "",
+      'describe("temp toolParser", () => {',
+      '  it("trims labels", () => {',
+      '    assert.equal(parseLabel(" ok "), "ok");',
+      "  });",
+      "});",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  git(originRepo, ["init"]);
+  git(originRepo, ["config", "user.email", "agent-test@example.com"]);
+  git(originRepo, ["config", "user.name", "Agent Test"]);
+  git(originRepo, ["add", "-A"]);
+  git(originRepo, ["commit", "-m", "initial fixture"]);
+  git(originRepo, ["worktree", "add", "--detach", worktreeRoot, "HEAD"]);
+
+  linkNodeModules(worktreeRoot);
+
+  return {
+    baseDir,
+    originRepo,
+    worktreeRoot,
+    cleanup: () => {
+      // Always detach node_modules links before git worktree remove / rmSync so
+      // Windows junctions are never traversed into the host repository.
+      unlinkNodeModules(worktreeRoot);
+      try {
+        git(originRepo, ["worktree", "remove", "--force", worktreeRoot]);
+      } catch {
+        // Best-effort worktree cleanup
+      }
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
+  it("1. Real end-to-end verifier test (NO fake gate): writes SMOKE.md, runs real runTestGate, creates zero commits", async () => {
+    const fixture = createRealTempWorktree("agent-e2e-smoke");
+    try {
+      const commitsBefore = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      const events: AgentLoopEvent[] = [];
+      let callCount = 0;
+
+      const modelClient: AgentModelClient = async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_smoke",
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: "SMOKE.md",
+                  content: "# Smoke Test\n\nVerified end-to-end.\n",
+                }),
+                arguments: {
+                  path: "SMOKE.md",
+                  content: "# Smoke Test\n\nVerified end-to-end.\n",
+                },
+              },
+            ],
+            usage: { promptTokens: 300, completionTokens: 40, totalTokens: 340 },
+          };
+        }
+        return {
+          content: "Created SMOKE.md and verified all checks.",
+          toolCalls: [],
+          usage: { promptTokens: 360, completionTokens: 25, totalTokens: 385 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Create SMOKE.md at the repository root.",
+        modelClient,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      const commitsAfter = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      assert.equal(result.status, "finished", `Expected finished, got: ${result.reason}`);
+      assert.ok(result.changedFiles.includes("SMOKE.md"), "changedFiles must include SMOKE.md");
+      assert.equal(
+        fs.readFileSync(path.join(fixture.worktreeRoot, "SMOKE.md"), "utf8"),
+        "# Smoke Test\n\nVerified end-to-end.\n"
+      );
+      assert.equal(commitsAfter, commitsBefore, "agent loop must create ZERO git commits");
+
+      const verifyEvent = events.find((e) => e.type === "verify");
+      assert.ok(verifyEvent, "verify event must be emitted");
+      assert.equal(verifyEvent.ok, true, "real runTestGate must pass");
+      assert.match(
+        verifyEvent.message,
+        /1 passed, 0 failed/,
+        "real runTestGate must have executed toolParser.test.ts and reported pass counts"
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("2. In-loop repair: type error fails real verifier with concrete tsc output; next turn receives error and repairs via edit_file", async () => {
+    const fixture = createRealTempWorktree("agent-e2e-repair");
+    try {
+      let step = 0;
+      let repairUserMessage = "";
+
+      const modelClient: AgentModelClient = async (req) => {
+        step += 1;
+        if (step === 1) {
+          // Introduce a concrete TypeScript type error in web-ui/lib/toolParser.ts
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_break",
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: "web-ui/lib/toolParser.ts",
+                  content:
+                    'export const brokenCount: number = "not-a-number";\nexport function parseLabel(input: string): string {\n  return input.trim();\n}\n',
+                }),
+                arguments: {
+                  path: "web-ui/lib/toolParser.ts",
+                  content:
+                    'export const brokenCount: number = "not-a-number";\nexport function parseLabel(input: string): string {\n  return input.trim();\n}\n',
+                },
+              },
+            ],
+            usage: { promptTokens: 250, completionTokens: 45, totalTokens: 295 },
+          };
+        }
+        if (step === 2) {
+          // Stop to trigger real verifier (tsc --noEmit must fail)
+          return {
+            content: "Updated web-ui/lib/toolParser.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 300, completionTokens: 20, totalTokens: 320 },
+          };
+        }
+        if (step === 3) {
+          // Capture the verification failure user message injected by the loop
+          const lastMsg = req.messages[req.messages.length - 1];
+          assert.equal(lastMsg.role, "user");
+          repairUserMessage = typeof lastMsg.content === "string" ? lastMsg.content : "";
+
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_fix",
+                name: "edit_file",
+                rawArguments: JSON.stringify({
+                  path: "web-ui/lib/toolParser.ts",
+                  old_string: 'export const brokenCount: number = "not-a-number";',
+                  new_string: "export const brokenCount: number = 42;",
+                }),
+                arguments: {
+                  path: "web-ui/lib/toolParser.ts",
+                  old_string: 'export const brokenCount: number = "not-a-number";',
+                  new_string: "export const brokenCount: number = 42;",
+                },
+              },
+            ],
+            usage: { promptTokens: 400, completionTokens: 40, totalTokens: 440 },
+          };
+        }
+        return {
+          content: "Fixed the TypeScript error in web-ui/lib/toolParser.ts.",
+          toolCalls: [],
+          usage: { promptTokens: 450, completionTokens: 20, totalTokens: 470 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Add brokenCount export to web-ui/lib/toolParser.ts.",
+        modelClient,
+      });
+
+      assert.equal(
+        result.status,
+        "finished",
+        `Expected finished after repair, got: ${result.reason}`
+      );
+      assert.equal(step, 4);
+      assert.match(repairUserMessage, /VERIFICATION FAILED \(attempt 1\/3\):/);
+      assert.match(
+        repairUserMessage,
+        /TS2322|not assignable to type 'number'/,
+        "loop must pass concrete tsc error text back to the model in a user message"
+      );
+      assert.match(
+        fs.readFileSync(path.join(fixture.worktreeRoot, "web-ui", "lib", "toolParser.ts"), "utf8"),
+        /brokenCount: number = 42;/
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("3. Read-after-write: write_file, then failing run_command, then read_file and search_files return real content", async () => {
+    const fixture = createRealTempWorktree("agent-read-after-write");
+    try {
+      const toolOutputs: Record<string, string> = {};
+      let step = 0;
+
+      const modelClient: AgentModelClient = async (req) => {
+        for (const m of req.messages) {
+          if (m.role === "tool" && m.name) {
+            toolOutputs[m.tool_call_id] = m.content;
+          }
+        }
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "c_write",
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: "NOTES.txt",
+                  content: "alpha\nbeta\ngamma\n",
+                }),
+                arguments: { path: "NOTES.txt", content: "alpha\nbeta\ngamma\n" },
+              },
+            ],
+            usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+          };
+        }
+        if (step === 2) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "c_fail_cmd",
+                name: "run_command",
+                rawArguments: JSON.stringify({
+                  command: "node -e \"console.error('intentional-failure'); process.exit(2)\"",
+                }),
+                arguments: {
+                  command: "node -e \"console.error('intentional-failure'); process.exit(2)\"",
+                },
+              },
+            ],
+            usage: { promptTokens: 120, completionTokens: 20, totalTokens: 140 },
+          };
+        }
+        if (step === 3) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "c_read",
+                name: "read_file",
+                rawArguments: JSON.stringify({ path: "NOTES.txt", start_line: 1, end_line: 2 }),
+                arguments: { path: "NOTES.txt", start_line: 1, end_line: 2 },
+              },
+              {
+                id: "c_search",
+                name: "search_files",
+                rawArguments: JSON.stringify({ query: "parseLabel", path: "web-ui/lib" }),
+                arguments: { query: "parseLabel", path: "web-ui/lib" },
+              },
+            ],
+            usage: { promptTokens: 150, completionTokens: 30, totalTokens: 180 },
+          };
+        }
+        return {
+          content: "Finished read-after-write check.",
+          toolCalls: [],
+          usage: { promptTokens: 180, completionTokens: 15, totalTokens: 195 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Write NOTES.txt, run a failing command, then read and search.",
+        modelClient,
+        verifier: () => ({
+          ok: true,
+          changedFiles: ["NOTES.txt"],
+          summary: "stub ok",
+          output: "",
+        }),
+      });
+
+      assert.equal(result.status, "finished");
+      assert.match(toolOutputs.c_fail_cmd, /^exit=2\n/);
+      assert.match(toolOutputs.c_fail_cmd, /intentional-failure/);
+      assert.equal(toolOutputs.c_read, "1: alpha\n2: beta");
+      assert.match(toolOutputs.c_search, /toolParser\.ts:\d+:export function parseLabel/);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("4. Safety + containment: destructive run_command blocked without spawning; ../outside paths error without touching fs", () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agent-safety-"));
+    const worktreeRoot = path.join(tmpBase, "wt");
+    const outsideTarget = path.join(tmpBase, "outside-secret.txt");
+    const sentinel = path.join(worktreeRoot, "sentinel.txt");
+    fs.mkdirSync(worktreeRoot, { recursive: true });
+    fs.writeFileSync(sentinel, "do-not-delete", "utf8");
+    fs.writeFileSync(outsideTarget, "secret-outside-data", "utf8");
+
+    try {
+      // Destructive command blocked by real host-bridge/classifier.ts without spawning
+      const destructive = executeAgentTool(worktreeRoot, {
+        id: "c_del",
+        name: "run_command",
+        rawArguments: JSON.stringify({ command: "Remove-Item -Force ./sentinel.txt" }),
+        arguments: { command: "Remove-Item -Force ./sentinel.txt" },
+      });
+      assert.equal(destructive.ok, false);
+      assert.equal(destructive.blocked, true);
+      assert.match(destructive.output, /^BLOCKED by safety policy:/);
+      assert.equal(fs.existsSync(sentinel), true, "blocked command must never spawn");
+
+      // ../outside traversal on read_file
+      const readEscape = executeAgentTool(worktreeRoot, {
+        id: "c_read_esc",
+        name: "read_file",
+        rawArguments: JSON.stringify({ path: "../outside-secret.txt" }),
+        arguments: { path: "../outside-secret.txt" },
+      });
+      assert.equal(readEscape.ok, false);
+      assert.match(readEscape.output, /^ERROR:/);
+      assert.ok(!readEscape.output.includes("secret-outside-data"));
+
+      // ../outside traversal on write_file
+      const outsideNew = path.join(tmpBase, "should-not-exist.txt");
+      const writeEscape = executeAgentTool(worktreeRoot, {
+        id: "c_write_esc",
+        name: "write_file",
+        rawArguments: JSON.stringify({ path: "../should-not-exist.txt", content: "pwned" }),
+        arguments: { path: "../should-not-exist.txt", content: "pwned" },
+      });
+      assert.equal(writeEscape.ok, false);
+      assert.match(writeEscape.output, /^ERROR:/);
+      assert.equal(fs.existsSync(outsideNew), false, "escaped write must not touch filesystem");
+
+      // ../outside traversal on edit_file
+      const editEscape = executeAgentTool(worktreeRoot, {
+        id: "c_edit_esc",
+        name: "edit_file",
+        rawArguments: JSON.stringify({
+          path: "../outside-secret.txt",
+          old_string: "secret",
+          new_string: "hacked",
+        }),
+        arguments: {
+          path: "../outside-secret.txt",
+          old_string: "secret",
+          new_string: "hacked",
+        },
+      });
+      assert.equal(editEscape.ok, false);
+      assert.match(editEscape.output, /^ERROR:/);
+      assert.equal(fs.readFileSync(outsideTarget, "utf8"), "secret-outside-data");
+
+      // Absolute path outside worktree & NUL byte rejection
+      const absEscape = executeAgentTool(worktreeRoot, {
+        id: "c_abs",
+        name: "read_file",
+        rawArguments: JSON.stringify({ path: outsideTarget }),
+        arguments: { path: outsideTarget },
+      });
+      assert.equal(absEscape.ok, false);
+      assert.match(absEscape.output, /^ERROR:/);
+
+      const nulEscape = executeAgentTool(worktreeRoot, {
+        id: "c_nul",
+        name: "read_file",
+        rawArguments: JSON.stringify({ path: "sentinel.txt\0.png" }),
+        arguments: { path: "sentinel.txt\0.png" },
+      });
+      assert.equal(nulEscape.ok, false);
+      assert.match(nulEscape.output, /^ERROR:/);
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("5. Malformed-call recovery: parseError on turn 1 appends tool error message; turn 2 recovers and finishes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-malformed-"));
+    try {
+      let step = 0;
+      let observedToolError = "";
+
+      const modelClient: AgentModelClient = async (req) => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_bad_json",
+                name: "write_file",
+                rawArguments: "{bad json",
+                parseError: "unparseable JSON arguments: Expected property name",
+              },
+            ],
+            usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+          };
+        }
+        if (step === 2) {
+          const lastMsg = req.messages[req.messages.length - 1];
+          assert.equal(lastMsg.role, "tool");
+          observedToolError = lastMsg.content;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_good",
+                name: "write_file",
+                rawArguments: JSON.stringify({ path: "ok.txt", content: "recovered\n" }),
+                arguments: { path: "ok.txt", content: "recovered\n" },
+              },
+            ],
+            usage: { promptTokens: 150, completionTokens: 20, totalTokens: 170 },
+          };
+        }
+        return {
+          content: "Recovered and wrote ok.txt.",
+          toolCalls: [],
+          usage: { promptTokens: 180, completionTokens: 15, totalTokens: 195 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Write ok.txt",
+        modelClient,
+        verifier: () => ({
+          ok: true,
+          changedFiles: ["ok.txt"],
+          summary: "verified",
+          output: "",
+        }),
+      });
+
+      assert.equal(result.status, "finished");
+      assert.match(
+        observedToolError,
+        /^ERROR: invalid tool call \(unparseable JSON arguments: Expected property name\)\. Retry with valid arguments\.$/
+      );
+      assert.equal(fs.readFileSync(path.join(tmpDir, "ok.txt"), "utf8"), "recovered\n");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("6. edit_file semantics (0-match, multi-match, unique-match) and write_file fence/envelope guard", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-edit-guard-"));
+    try {
+      const target = path.join(tmpDir, "sample.ts");
+      fs.writeFileSync(target, "const a = 1;\nconst dup = 2;\nconst dup = 2;\n", "utf8");
+
+      // 0-match
+      const zeroMatch = executeAgentTool(tmpDir, {
+        id: "e0",
+        name: "edit_file",
+        rawArguments: JSON.stringify({
+          path: "sample.ts",
+          old_string: "nonexistent",
+          new_string: "replacement",
+        }),
+        arguments: { path: "sample.ts", old_string: "nonexistent", new_string: "replacement" },
+      });
+      assert.equal(zeroMatch.ok, false);
+      assert.equal(zeroMatch.output, "ERROR: old_string not found in sample.ts");
+
+      // multi-match
+      const multiMatch = executeAgentTool(tmpDir, {
+        id: "em",
+        name: "edit_file",
+        rawArguments: JSON.stringify({
+          path: "sample.ts",
+          old_string: "const dup = 2;",
+          new_string: "const dup = 3;",
+        }),
+        arguments: {
+          path: "sample.ts",
+          old_string: "const dup = 2;",
+          new_string: "const dup = 3;",
+        },
+      });
+      assert.equal(multiMatch.ok, false);
+      assert.equal(
+        multiMatch.output,
+        "ERROR: old_string matched 2 times in sample.ts; include more surrounding lines to make it unique"
+      );
+
+      // unique-match
+      const uniqueMatch = executeAgentTool(tmpDir, {
+        id: "e1",
+        name: "edit_file",
+        rawArguments: JSON.stringify({
+          path: "sample.ts",
+          old_string: "const a = 1;",
+          new_string: "const a = 10;\nconst b = 20;",
+        }),
+        arguments: {
+          path: "sample.ts",
+          old_string: "const a = 1;",
+          new_string: "const a = 10;\nconst b = 20;",
+        },
+      });
+      assert.equal(uniqueMatch.ok, true);
+      assert.equal(uniqueMatch.output, "ok: edited sample.ts (3 -> 4 lines)");
+      assert.match(fs.readFileSync(target, "utf8"), /const a = 10;\nconst b = 20;/);
+
+      // write_file markdown code fence rejection
+      const fenced = executeAgentTool(tmpDir, {
+        id: "wf",
+        name: "write_file",
+        rawArguments: JSON.stringify({
+          path: "fenced.ts",
+          content: "```ts\nexport const x = 1;\n```",
+        }),
+        arguments: {
+          path: "fenced.ts",
+          content: "```ts\nexport const x = 1;\n```",
+        },
+      });
+      assert.equal(fenced.ok, false);
+      assert.match(
+        fenced.output,
+        /^ERROR: write rejected — .*Pass raw file content without code fences or JSON patch wrappers\.$/
+      );
+      assert.equal(fs.existsSync(path.join(tmpDir, "fenced.ts")), false);
+
+      // write_file {"patches": ...} JSON envelope rejection
+      const envelope = executeAgentTool(tmpDir, {
+        id: "wp",
+        name: "write_file",
+        rawArguments: JSON.stringify({
+          path: "patched.ts",
+          content: JSON.stringify({ patches: [{ path: "patched.ts", content: "x" }] }),
+        }),
+        arguments: {
+          path: "patched.ts",
+          content: JSON.stringify({ patches: [{ path: "patched.ts", content: "x" }] }),
+        },
+      });
+      assert.equal(envelope.ok, false);
+      assert.match(
+        envelope.output,
+        /^ERROR: write rejected — .*Pass raw file content without code fences or JSON patch wrappers\.$/
+      );
+      assert.equal(fs.existsSync(path.join(tmpDir, "patched.ts")), false);
+
+      // Clean write succeeds
+      const clean = executeAgentTool(tmpDir, {
+        id: "wc",
+        name: "write_file",
+        rawArguments: JSON.stringify({ path: "clean.ts", content: "export const ok = true;\n" }),
+        arguments: { path: "clean.ts", content: "export const ok = true;\n" },
+      });
+      assert.equal(clean.ok, true);
+      assert.equal(clean.output, "ok: wrote clean.ts (24 bytes, 1 lines)");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxTotalTokens -> budget_exhausted", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hard-stops-"));
+    try {
+      // (a) 3 identical consecutive call sets -> blocked
+      const repeatRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Loop identically",
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "rep",
+              name: "read_file",
+              rawArguments: '{"path":"missing.txt"}',
+              arguments: { path: "missing.txt" },
+            },
+          ],
+          usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+        }),
+      });
+      assert.equal(repeatRes.status, "blocked");
+      assert.equal(repeatRes.turns, 3);
+      assert.match(repeatRes.reason || "", /identical/i);
+
+      // (b) 3 failed verifications -> blocked with last output in reason
+      let verifyCount = 0;
+      const verifyFailRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Fail verification 3 times",
+        modelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+        }),
+        verifier: () => {
+          verifyCount += 1;
+          return {
+            ok: false,
+            changedFiles: ["a.ts"],
+            summary: `fail #${verifyCount}`,
+            output: `FINAL_FAILURE_DIAGNOSTIC_${verifyCount}`,
+          };
+        },
+      });
+      assert.equal(verifyFailRes.status, "blocked");
+      assert.equal(verifyFailRes.turns, 3);
+      assert.match(verifyFailRes.reason || "", /FINAL_FAILURE_DIAGNOSTIC_3/);
+
+      // (c) Exceeding maxTurns -> budget_exhausted
+      let turnIdx = 0;
+      const maxTurnsRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Exceed maxTurns",
+        maxTurns: 2,
+        modelClient: async () => {
+          turnIdx += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `t_${turnIdx}`,
+                name: "read_file",
+                rawArguments: JSON.stringify({ path: `file_${turnIdx}.txt` }),
+                arguments: { path: `file_${turnIdx}.txt` },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+          };
+        },
+      });
+      assert.equal(maxTurnsRes.status, "budget_exhausted");
+      assert.equal(maxTurnsRes.turns, 2);
+
+      // (d) Exceeding maxTotalTokens -> budget_exhausted
+      const maxTokensRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Exceed maxTotalTokens",
+        maxTotalTokens: 100,
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "tok_1",
+              name: "read_file",
+              rawArguments: '{"path":"a.txt"}',
+              arguments: { path: "a.txt" },
+            },
+          ],
+          usage: { promptTokens: 80, completionTokens: 40, totalTokens: 120 },
+        }),
+      });
+      assert.equal(maxTokensRes.status, "budget_exhausted");
+      assert.equal(maxTokensRes.turns, 1);
+      assert.equal(maxTokensRes.usage.totalTokens, 120);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("8. Compaction: 10 turns of >8 KB tool outputs; messages[0]/[1] byte-identical; caps hold; last 6 turns verbatim; older tool messages compacted under 32K", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-compaction-"));
+    try {
+      // Also create a >10 KB file to verify read_file's 6,000-char cap directly
+      const bigFilePath = path.join(tmpDir, "large.txt");
+      const bigLines = Array.from({ length: 400 }, (_, i) => `line_${i + 1}_${"x".repeat(30)}`);
+      fs.writeFileSync(bigFilePath, bigLines.join("\n"), "utf8");
+      const bigRead = executeAgentTool(tmpDir, {
+        id: "r_big",
+        name: "read_file",
+        rawArguments: JSON.stringify({ path: "large.txt" }),
+        arguments: { path: "large.txt" },
+      });
+      assert.equal(bigRead.ok, true);
+      assert.match(
+        bigRead.output,
+        /\.\.\. \[truncated \d+ chars; call read_file with start_line\/end_line\] \.\.\./
+      );
+      assert.ok(
+        bigRead.output.length < READ_FILE_CAP_CHARS + 120,
+        "read_file output must honor 6,000-char cap + truncation marker"
+      );
+
+      // Run 10 turns where each run_command prints >8 KB of output (capped at 4,000 chars per turn)
+      const snapshots: AgentMessage[][] = [];
+      let initialSystem = "";
+      let initialUser = "";
+      let turn = 0;
+
+      const modelClient: AgentModelClient = async (req) => {
+        snapshots.push(JSON.parse(JSON.stringify(req.messages)) as AgentMessage[]);
+        if (turn === 0) {
+          initialSystem = req.messages[0].content as string;
+          initialUser = req.messages[1].content as string;
+        } else {
+          assert.equal(
+            req.messages[0].content,
+            initialSystem,
+            `messages[0] must stay byte-identical on turn ${turn + 1}`
+          );
+          assert.equal(
+            req.messages[1].content,
+            initialUser,
+            `messages[1] must stay byte-identical on turn ${turn + 1}`
+          );
+        }
+
+        turn += 1;
+        if (turn <= 10) {
+          const marker = `TURN_${turn}_MARKER`;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `cmd_${turn}`,
+                name: "run_command",
+                rawArguments: JSON.stringify({
+                  command: `node -e "process.stdout.write('${marker}:' + 'A'.repeat(9000))"`,
+                }),
+                arguments: {
+                  command: `node -e "process.stdout.write('${marker}:' + 'A'.repeat(9000))"`,
+                },
+              },
+            ],
+            usage: { promptTokens: 1000, completionTokens: 20, totalTokens: 1020 },
+          };
+        }
+
+        return {
+          content: "No changes are needed after inspecting output.",
+          toolCalls: [],
+          usage: { promptTokens: 1000, completionTokens: 20, totalTokens: 1020 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Inspect 10 turns of large command output.",
+        modelClient,
+      });
+
+      assert.equal(result.status, "finished");
+      assert.equal(snapshots.length, 11);
+
+      // Final model call (turn 11) sees all 10 prior turns after compaction
+      const finalMessages = snapshots[10];
+      const totalChars = measureMessagesChars(finalMessages);
+      assert.ok(
+        totalChars <= COMPACTION_THRESHOLD_CHARS,
+        `Final compacted message history (${totalChars} chars) must stay under ${COMPACTION_THRESHOLD_CHARS}`
+      );
+
+      const toolMessages = finalMessages.filter(
+        (m): m is Extract<AgentMessage, { role: "tool" }> => m.role === "tool"
+      );
+      assert.equal(toolMessages.length, 10);
+
+      // Older 4 turns (turns 1-4) must be compacted to stubs
+      for (let i = 0; i < 4; i++) {
+        assert.match(
+          toolMessages[i].content,
+          /^\[compacted: run_command -> ok, \d+ chars\]$/,
+          `turn ${i + 1} tool output must be compacted to stub`
+        );
+      }
+
+      // Last 6 turns (turns 5-10) must stay verbatim and honor run_command 4,000-char cap
+      for (let i = 4; i < 10; i++) {
+        assert.match(
+          toolMessages[i].content,
+          new RegExp(`TURN_${i + 1}_MARKER`),
+          `turn ${i + 1} tool output must stay verbatim`
+        );
+        assert.match(toolMessages[i].content, /\.\.\. \[truncated \d+ chars\] \.\.\./);
+        assert.ok(
+          toolMessages[i].content.length < RUN_COMMAND_CAP_CHARS + 80,
+          `turn ${i + 1} run_command output must honor 4,000-char cap`
+        );
+      }
+
+      // All 10 assistant tool_calls must still be preserved
+      const assistantWithCalls = finalMessages.filter(
+        (m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 1
+      );
+      assert.equal(assistantWithCalls.length, 10, "assistant tool_calls must always be preserved");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("9. Sampling defaults, DIRECT_SAMPLING_* overrides, and OpenAI /v1/chat/completions wire client", async () => {
+    assert.deepEqual(DEFAULT_AGENT_SAMPLING_OPTIONS, {
+      temperature: 1.0,
+      top_p: 0.95,
+      top_k: 20,
+      min_p: 0.0,
+      presence_penalty: 1.5,
+      repetition_penalty: 1.0,
+    });
+
+    const overridden = resolveAgentSamplingOptions({
+      DIRECT_SAMPLING_TEMPERATURE: "0.7",
+      DIRECT_SAMPLING_TOP_P: "0.9",
+      DIRECT_SAMPLING_TOP_K: "40",
+      DIRECT_SAMPLING_MIN_P: "0.05",
+      DIRECT_SAMPLING_PRESENCE_PENALTY: "0.5",
+      DIRECT_SAMPLING_REPETITION_PENALTY: "1.1",
+    });
+    assert.deepEqual(overridden, {
+      temperature: 0.7,
+      top_p: 0.9,
+      top_k: 40,
+      min_p: 0.05,
+      presence_penalty: 0.5,
+      repetition_penalty: 1.1,
+    });
+
+    let capturedUrl = "";
+    let capturedBody: Record<string, unknown> = {};
+    const client = createOpenAiModelClient({
+      baseUrl: "http://127.0.0.1:9999",
+      model: "unit-test-model",
+      env: {},
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        capturedUrl = String(url);
+        capturedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            model: "unit-test-model",
+            choices: [
+              {
+                message: {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [
+                    {
+                      id: "tc_1",
+                      type: "function",
+                      function: { name: "read_file", arguments: '{"path":"README.md"}' },
+                    },
+                    {
+                      id: "tc_bad",
+                      type: "function",
+                      function: { name: "read_file", arguments: "{broken" },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 111, completion_tokens: 22, total_tokens: 133 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch,
+    });
+
+    const turn = await client({
+      messages: [
+        { role: "system", content: "sys" },
+        { role: "user", content: "goal" },
+      ],
+      tools: [],
+    });
+
+    assert.equal(capturedUrl, "http://127.0.0.1:9999/v1/chat/completions");
+    assert.equal(capturedBody.temperature, 1.0);
+    assert.equal(capturedBody.top_p, 0.95);
+    assert.equal(capturedBody.top_k, 20);
+    assert.equal(capturedBody.min_p, 0.0);
+    assert.equal(capturedBody.presence_penalty, 1.5);
+    assert.equal(capturedBody.repetition_penalty, 1.0);
+    assert.equal(turn.toolCalls.length, 2);
+    assert.deepEqual(turn.toolCalls[0].arguments, { path: "README.md" });
+    assert.ok(turn.toolCalls[1].parseError, "malformed tool call JSON must populate parseError");
+    assert.deepEqual(turn.usage, {
+      promptTokens: 111,
+      completionTokens: 22,
+      totalTokens: 133,
+    });
+  });
+});
