@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { promisify } from "util";
 import { RunLedger, getSharedRunLedger } from "../ledger/runLedger";
+import { linkGateToolchainIntoWorktree } from "../worktree";
 
 const execFileAsync = promisify(execFile);
 
@@ -66,6 +67,7 @@ export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): Isolat
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
     } catch {}
+    linkGateToolchainIntoWorktree(worktreePath, { baseRepoDir });
     return { worktreePath, branchName, baseSha, reused: true };
   }
 
@@ -99,6 +101,8 @@ export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): Isolat
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+
+  linkGateToolchainIntoWorktree(worktreePath, { baseRepoDir });
 
   return { worktreePath, branchName, baseSha, reused: false };
 }
