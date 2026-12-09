@@ -14,7 +14,12 @@ import {
   type AgentMessage,
   type AgentModelClient,
 } from "../lib/agent/modelClient";
-import { executeAgentTool, READ_FILE_CAP_CHARS, RUN_COMMAND_CAP_CHARS } from "../lib/agent/tools";
+import {
+  AGENT_TOOL_SCHEMAS,
+  executeAgentTool,
+  READ_FILE_CAP_CHARS,
+  RUN_COMMAND_CAP_CHARS,
+} from "../lib/agent/tools";
 import {
   buildAgentSystemPrompt,
   compactAgentMessages,
@@ -1213,7 +1218,23 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("9. Sampling defaults, DIRECT_SAMPLING_* overrides, max_tokens, finish_reason length annotation, and /v1/chat/completions JSON wire client", async () => {
+  it("9. Model transport via LlamaCppProvider.streamChat: stream:true, n_keep, parallel_tool_calls:true, settled sampling + DIRECT_SAMPLING_* overrides, split usage, and finish_reason length annotation", async () => {
+    const createSseResponse = (lines: string[]): Response => {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const line of lines) {
+            controller.enqueue(encoder.encode(line));
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
     assert.deepEqual(DEFAULT_AGENT_SAMPLING_OPTIONS, {
       temperature: 1.0,
       top_p: 0.95,
@@ -1253,46 +1274,33 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
         capturedUrl = String(url);
         capturedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            model: "unit-test-model",
-            choices: [
-              {
-                finish_reason: "tool_calls",
-                message: {
-                  role: "assistant",
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "tc_1",
-                      type: "function",
-                      function: { name: "read_file", arguments: '{"path":"README.md"}' },
-                    },
-                    {
-                      id: "tc_bad",
-                      type: "function",
-                      function: { name: "read_file", arguments: "{broken" },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 111, completion_tokens: 22, total_tokens: 133 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
+        return createSseResponse([
+          'data: {"model":"unit-test-model","choices":[{"delta":{"content":"Inspecting "}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"content":"files."}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"README.md\\"}"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":1,"id":"tc_bad","type":"function","function":{"name":"read_file","arguments":"{broken"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[],"usage":{"prompt_tokens":111,"completion_tokens":22}}\n\n',
+          "data: [DONE]\n\n",
+        ]);
       }) as typeof fetch,
     });
 
     const turn = await client({
       messages: [
-        { role: "system", content: "sys" },
+        { role: "system", content: "You are a software engineering agent working in a repo." },
         { role: "user", content: "goal" },
       ],
-      tools: [],
+      tools: AGENT_TOOL_SCHEMAS,
     });
 
     assert.equal(capturedUrl, "http://127.0.0.1:9999/v1/chat/completions");
+    assert.equal(capturedBody.stream, true, "task transport must stream via LlamaCppProvider");
+    assert.equal(capturedBody.parallel_tool_calls, true, "parallel_tool_calls must be enabled");
+    assert.ok(
+      typeof capturedBody.n_keep === "number" && capturedBody.n_keep >= 64,
+      "n_keep prefix pinning must be sent"
+    );
     assert.equal(capturedBody.max_tokens, 16384);
     assert.equal(capturedBody.temperature, 1.0);
     assert.equal(capturedBody.top_p, 0.95);
@@ -1300,6 +1308,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     assert.equal(capturedBody.min_p, 0.0);
     assert.equal(capturedBody.presence_penalty, 1.5);
     assert.equal(capturedBody.repetition_penalty, 1.0);
+    assert.equal(turn.content, "Inspecting files.");
     assert.equal(turn.toolCalls.length, 2);
     assert.deepEqual(turn.toolCalls[0].arguments, { path: "README.md" });
     assert.ok(turn.toolCalls[1].parseError, "malformed tool call JSON must populate parseError");
@@ -1309,37 +1318,23 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       totalTokens: 133,
     });
 
-    // Env override for max_tokens and finish_reason === "length" parseError annotation
+    // Env overrides (DIRECT_SAMPLING_* + AGENT_MAX_OUTPUT_TOKENS) and finish_reason === "length" parseError annotation
     let truncatedBody: Record<string, unknown> = {};
     const truncatedClient = createOpenAiModelClient({
       baseUrl: "http://127.0.0.1:9999",
       model: "unit-test-model",
-      env: { AGENT_MAX_OUTPUT_TOKENS: "4096" },
+      env: {
+        AGENT_MAX_OUTPUT_TOKENS: "4096",
+        DIRECT_SAMPLING_TEMPERATURE: "0.7",
+        DIRECT_SAMPLING_TOP_K: "40",
+      },
       fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
         truncatedBody = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            model: "unit-test-model",
-            choices: [
-              {
-                finish_reason: "length",
-                message: {
-                  role: "assistant",
-                  content: "",
-                  tool_calls: [
-                    {
-                      id: "tc_trunc",
-                      type: "function",
-                      function: { name: "write_file", arguments: '{"path":"a.ts","content":"cut' },
-                    },
-                  ],
-                },
-              },
-            ],
-            usage: { prompt_tokens: 100, completion_tokens: 4096, total_tokens: 4196 },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
+        return createSseResponse([
+          'data: {"model":"unit-test-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc_trunc","type":"function","function":{"name":"write_file","arguments":"{\\"path\\":\\"a.ts\\",\\"content\\":\\"cut"}}]}}]}\n\n',
+          'data: {"model":"unit-test-model","choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":4096}}\n\n',
+          "data: [DONE]\n\n",
+        ]);
       }) as typeof fetch,
     });
 
@@ -1348,11 +1343,18 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         { role: "system", content: "sys" },
         { role: "user", content: "goal" },
       ],
-      tools: [],
+      tools: AGENT_TOOL_SCHEMAS,
     });
 
     assert.equal(truncatedBody.max_tokens, 4096);
+    assert.equal(truncatedBody.temperature, 0.7);
+    assert.equal(truncatedBody.top_k, 40);
     assert.equal(truncatedTurn.finishReason, "length");
+    assert.deepEqual(truncatedTurn.usage, {
+      promptTokens: 100,
+      completionTokens: 4096,
+      totalTokens: 4196,
+    });
     assert.match(
       truncatedTurn.toolCalls[0].parseError || "",
       /finish_reason="length".*max_tokens=4096/,
