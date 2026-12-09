@@ -1,0 +1,169 @@
+import { execFileSync } from "node:child_process";
+import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
+
+export const VERIFIER_OUTPUT_TAIL_CHARS = 3_000;
+
+export interface AgentVerificationResult {
+  ok: boolean;
+  changedFiles: string[];
+  summary: string;
+  output: string;
+  noChangesNeeded?: boolean;
+}
+
+export interface VerifyAgentWorkInput {
+  repoRoot: string;
+  baseSha?: string;
+  finalMessage?: string;
+  /** Optional override for unit tests that stub the gate; defaults to real runTestGate. */
+  testGateRunner?: (options: TestGateOptions) => TestGateOutcome;
+}
+
+/**
+ * Resolves HEAD commit SHA in repoRoot, or undefined when unavailable.
+ */
+export function getGitHeadSha(repoRoot: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Collects repo-root-relative changed files from:
+ * 1) `git status --porcelain` (working tree staged, unstaged, and untracked)
+ * 2) `git diff --name-only <baseSha>` (when baseSha is provided)
+ */
+export function collectChangedFiles(repoRoot: string, baseSha?: string): string[] {
+  const files = new Set<string>();
+
+  try {
+    const statusOut = execFileSync("git", ["status", "--porcelain", "-uall"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    for (const rawLine of statusOut.split(/\r?\n/)) {
+      if (rawLine.length < 4) continue;
+      let filePath = rawLine.slice(3).trim().replace(/^"|"$/g, "");
+      if (filePath.includes(" -> ")) {
+        filePath = filePath.split(" -> ")[1].trim().replace(/^"|"$/g, "");
+      }
+      if (filePath) {
+        files.add(filePath.replace(/\\/g, "/"));
+      }
+    }
+  } catch {
+    // Non-git directory or git unavailable
+  }
+
+  if (baseSha && baseSha.trim().length > 0) {
+    try {
+      const diffOut = execFileSync("git", ["diff", "--name-only", baseSha.trim()], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      for (const rawLine of diffOut.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (trimmed) {
+          files.add(trimmed.replace(/\\/g, "/"));
+        }
+      }
+    } catch {
+      // Ignore invalid baseSha or non-git directory
+    }
+  }
+
+  return Array.from(files).sort();
+}
+
+const NO_CHANGES_NEEDED_PATTERNS: RegExp[] = [
+  /\bno\s+(?:file\s+|code\s+)?changes?\s+(?:are\s+|were\s+)?(?:needed|required|necessary)\b/i,
+  /\bno\s+(?:file\s+|code\s+)?modifications?\s+(?:are\s+|were\s+)?(?:needed|required|necessary)\b/i,
+  /\bnothing\s+(?:needs?\s+to\s+be\s+changed|to\s+change|to\s+modify)\b/i,
+  /\balready\s+(?:implemented|present|fixed|satisfied|complete|up\s+to\s+date)\b/i,
+];
+
+export function statesNoChangesNeeded(finalMessage: string | undefined): boolean {
+  if (!finalMessage || !finalMessage.trim()) return false;
+  return NO_CHANGES_NEEDED_PATTERNS.some((re) => re.test(finalMessage));
+}
+
+function formatGateFailureOutput(outcome: TestGateOutcome): string {
+  const parts: string[] = [];
+  if (outcome.error && outcome.error.trim().length > 0) {
+    parts.push(`Error: ${outcome.error.trim()}`);
+  }
+  if (Array.isArray(outcome.uncoveredFiles) && outcome.uncoveredFiles.length > 0) {
+    parts.push(`Uncovered files: ${outcome.uncoveredFiles.join(", ")}`);
+  }
+  if (outcome.output && outcome.output.trim().length > 0) {
+    const raw = outcome.output.trim();
+    const tail =
+      raw.length > VERIFIER_OUTPUT_TAIL_CHARS ? raw.slice(-VERIFIER_OUTPUT_TAIL_CHARS) : raw;
+    parts.push(tail);
+  }
+  return parts.join("\n\n") || "Verification gate failed with no diagnostic output.";
+}
+
+/**
+ * External completion verifier for the agent loop.
+ * - Gathers changed files via git status --porcelain + git diff --name-only <baseSha>.
+ * - Zero changes fails unless the model's final message states no changes are needed.
+ * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
+ */
+export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
+  const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
+
+  if (changedFiles.length === 0) {
+    if (statesNoChangesNeeded(input.finalMessage)) {
+      return {
+        ok: true,
+        changedFiles: [],
+        summary: "No file changes required.",
+        output: "",
+        noChangesNeeded: true,
+      };
+    }
+    return {
+      ok: false,
+      changedFiles: [],
+      summary: "Verification failed: no file changes detected.",
+      output:
+        "No file changes detected in the worktree. Apply the required edits or explain why no changes are needed.",
+    };
+  }
+
+  const gateRunner = input.testGateRunner ?? runTestGate;
+  const outcome = gateRunner({
+    repoRoot: input.repoRoot,
+    changedFiles,
+  });
+
+  if (outcome.status === "passed") {
+    return {
+      ok: true,
+      changedFiles,
+      summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+      output: "",
+    };
+  }
+
+  const failureOutput = formatGateFailureOutput(outcome);
+  return {
+    ok: false,
+    changedFiles,
+    summary: outcome.error || "Test gate verification failed.",
+    output: failureOutput,
+  };
+}

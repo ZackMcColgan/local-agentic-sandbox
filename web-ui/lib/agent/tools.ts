@@ -1,0 +1,537 @@
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { isDestructiveHostAction } from "../../../host-bridge/classifier";
+import { isStrictlyInsideRoot } from "../securityHardening";
+import type { AgentToolCall, AgentToolSchema } from "./modelClient";
+
+export const READ_FILE_CAP_CHARS = 6_000;
+export const READ_FILE_HEAD_CHARS = 4_500;
+export const READ_FILE_TAIL_CHARS = 1_500;
+
+export const SEARCH_FILES_CAP_CHARS = 3_000;
+export const SEARCH_FILES_MAX_LINES = 50;
+
+export const RUN_COMMAND_CAP_CHARS = 4_000;
+export const RUN_COMMAND_HEAD_CHARS = 1_500;
+export const RUN_COMMAND_TAIL_CHARS = 2_500;
+export const RUN_COMMAND_TIMEOUT_MS = 120_000;
+export const RUN_COMMAND_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+
+export interface AgentToolExecutionResult {
+  ok: boolean;
+  blocked: boolean;
+  output: string;
+}
+
+export const AGENT_TOOL_SCHEMAS: AgentToolSchema[] = [
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description:
+        "Read a UTF-8 file inside the worktree with 1-indexed line numbers. Supports optional inclusive start_line/end_line range.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Repo-root-relative path to the file." },
+          start_line: { type: "integer", description: "Optional 1-indexed inclusive start line." },
+          end_line: { type: "integer", description: "Optional 1-indexed inclusive end line." },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description:
+        "Exact-match replacement in an existing file inside the worktree. old_string must match exactly once.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Repo-root-relative path to the file." },
+          old_string: {
+            type: "string",
+            description: "Exact text to replace (must occur exactly once in the file).",
+          },
+          new_string: { type: "string", description: "Replacement text." },
+        },
+        required: ["path", "old_string", "new_string"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description:
+        "Create or overwrite a UTF-8 file inside the worktree (creating parent directories as needed). Pass raw file content without markdown fences or JSON wrappers.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Repo-root-relative path to the file." },
+          content: { type: "string", description: "Raw UTF-8 file content." },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_files",
+      description:
+        "Search tracked files in the worktree with fixed-string git grep, optionally scoped to a relative path.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Fixed-string search query." },
+          path: { type: "string", description: "Optional repo-root-relative directory or file." },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description:
+        "Run a shell command in the worktree root (e.g. git, npx tsc --noEmit, npx tsx --test, npx prettier). Destructive commands are blocked by safety policy.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Shell command to run in the worktree root." },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+/**
+ * Resolves a user-supplied path strictly inside worktreeRoot.
+ * Rejects NUL bytes, `..` escapes, absolute paths outside the worktree, and
+ * symlinks whose canonical target escapes the worktree.
+ */
+export function resolveInsideRoot(worktreeRoot: string, userPath: string): string {
+  if (typeof userPath !== "string" || userPath.trim().length === 0) {
+    throw new Error("path must be a non-empty string");
+  }
+  if (userPath.includes("\0")) {
+    throw new Error("path contains NUL byte");
+  }
+
+  const rootResolved = path.resolve(worktreeRoot);
+  const isAbsOrDrive = path.isAbsolute(userPath) || /^[a-zA-Z]:/.test(userPath);
+  const candidate = isAbsOrDrive ? path.resolve(userPath) : path.resolve(rootResolved, userPath);
+
+  if (!isStrictlyInsideRoot(rootResolved, candidate)) {
+    throw new Error(`Path escapes worktree root: ${userPath}`);
+  }
+
+  // Symlink confinement: verify canonical root vs nearest existing ancestor.
+  if (fs.existsSync(rootResolved)) {
+    const canonicalRoot = fs.realpathSync(rootResolved);
+    let probe = candidate;
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+    if (fs.existsSync(probe)) {
+      const canonicalProbe = fs.realpathSync(probe);
+      if (!isStrictlyInsideRoot(canonicalRoot, canonicalProbe)) {
+        throw new Error(`Path resolves via symlink outside worktree root: ${userPath}`);
+      }
+    }
+  }
+
+  return candidate;
+}
+
+function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  const trimmedTrailingNewline = text.endsWith("\n") ? text.slice(0, -1) : text;
+  if (trimmedTrailingNewline.length === 0) return 1;
+  return trimmedTrailingNewline.split(/\r?\n/).length;
+}
+
+function checkWriteContentGuard(content: string): string | null {
+  const trimmed = content.trim();
+  if (/^```[^\r\n]*\r?\n[\s\S]*\r?\n```$/.test(trimmed)) {
+    return "content is wrapped in markdown code fences";
+  }
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Object.prototype.hasOwnProperty.call(parsed, "patches")
+      ) {
+        return 'content is a raw {"patches": ...} JSON envelope';
+      }
+    } catch {
+      // Not valid JSON; allow normal text
+    }
+  }
+  return null;
+}
+
+function invalidToolCall(error: string): AgentToolExecutionResult {
+  return {
+    ok: false,
+    blocked: false,
+    output: `ERROR: invalid tool call (${error}). Retry with valid arguments.`,
+  };
+}
+
+function execReadFile(
+  worktreeRoot: string,
+  args: Record<string, unknown>
+): AgentToolExecutionResult {
+  const filePath = args.path;
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    return invalidToolCall('read_file requires non-empty string "path"');
+  }
+
+  let startLine: number | undefined;
+  let endLine: number | undefined;
+  if (args.start_line !== undefined) {
+    if (
+      typeof args.start_line !== "number" ||
+      !Number.isInteger(args.start_line) ||
+      args.start_line < 1
+    ) {
+      return invalidToolCall('read_file "start_line" must be a positive integer');
+    }
+    startLine = args.start_line;
+  }
+  if (args.end_line !== undefined) {
+    if (
+      typeof args.end_line !== "number" ||
+      !Number.isInteger(args.end_line) ||
+      args.end_line < 1
+    ) {
+      return invalidToolCall('read_file "end_line" must be a positive integer');
+    }
+    endLine = args.end_line;
+  }
+  if (startLine !== undefined && endLine !== undefined && startLine > endLine) {
+    return invalidToolCall('read_file "start_line" cannot exceed "end_line"');
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveInsideRoot(worktreeRoot, filePath);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, blocked: false, output: `ERROR: File not found: ${filePath}` };
+  }
+  if (fs.statSync(resolved).isDirectory()) {
+    return { ok: false, blocked: false, output: `ERROR: Path is a directory: ${filePath}` };
+  }
+
+  const lines = fs.readFileSync(resolved, "utf8").split(/\r?\n/);
+  const from = Math.max(1, startLine ?? 1);
+  const to = Math.min(lines.length, endLine ?? lines.length);
+  const numbered =
+    from > to
+      ? ""
+      : lines
+          .slice(from - 1, to)
+          .map((line, i) => `${from + i}: ${line}`)
+          .join("\n");
+
+  if (numbered.length <= READ_FILE_CAP_CHARS) {
+    return { ok: true, blocked: false, output: numbered };
+  }
+
+  const omitted = numbered.length - READ_FILE_CAP_CHARS;
+  const head = numbered.slice(0, READ_FILE_HEAD_CHARS);
+  const tail = numbered.slice(-READ_FILE_TAIL_CHARS);
+  return {
+    ok: true,
+    blocked: false,
+    output: `${head}\n... [truncated ${omitted} chars; call read_file with start_line/end_line] ...\n${tail}`,
+  };
+}
+
+function execEditFile(
+  worktreeRoot: string,
+  args: Record<string, unknown>
+): AgentToolExecutionResult {
+  const filePath = args.path;
+  const oldString = args.old_string;
+  const newString = args.new_string;
+
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    return invalidToolCall('edit_file requires non-empty string "path"');
+  }
+  if (typeof oldString !== "string" || oldString.length === 0) {
+    return invalidToolCall('edit_file requires non-empty string "old_string"');
+  }
+  if (typeof newString !== "string") {
+    return invalidToolCall('edit_file requires string "new_string"');
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveInsideRoot(worktreeRoot, filePath);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, blocked: false, output: `ERROR: File not found: ${filePath}` };
+  }
+
+  const original = fs.readFileSync(resolved, "utf8");
+  const matchCount = original.split(oldString).length - 1;
+  if (matchCount === 0) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: old_string not found in ${filePath}`,
+    };
+  }
+  if (matchCount > 1) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: old_string matched ${matchCount} times in ${filePath}; include more surrounding lines to make it unique`,
+    };
+  }
+
+  const matchIndex = original.indexOf(oldString);
+  const updated =
+    original.slice(0, matchIndex) + newString + original.slice(matchIndex + oldString.length);
+  fs.writeFileSync(resolved, updated, "utf8");
+
+  return {
+    ok: true,
+    blocked: false,
+    output: `ok: edited ${filePath} (${countLines(original)} -> ${countLines(updated)} lines)`,
+  };
+}
+
+function execWriteFile(
+  worktreeRoot: string,
+  args: Record<string, unknown>
+): AgentToolExecutionResult {
+  const filePath = args.path;
+  const content = args.content;
+
+  if (typeof filePath !== "string" || filePath.trim().length === 0) {
+    return invalidToolCall('write_file requires non-empty string "path"');
+  }
+  if (typeof content !== "string") {
+    return invalidToolCall('write_file requires string "content"');
+  }
+
+  let resolved: string;
+  try {
+    resolved = resolveInsideRoot(worktreeRoot, filePath);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const guardReason = checkWriteContentGuard(content);
+  if (guardReason) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: write rejected — ${guardReason}. Pass raw file content without code fences or JSON patch wrappers.`,
+    };
+  }
+
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  fs.writeFileSync(resolved, content, "utf8");
+
+  const bytes = Buffer.byteLength(content, "utf8");
+  const lines = countLines(content);
+  return {
+    ok: true,
+    blocked: false,
+    output: `ok: wrote ${filePath} (${bytes} bytes, ${lines} lines)`,
+  };
+}
+
+function execSearchFiles(
+  worktreeRoot: string,
+  args: Record<string, unknown>
+): AgentToolExecutionResult {
+  const query = args.query;
+  const scopePath = args.path;
+
+  if (typeof query !== "string" || query.length === 0) {
+    return invalidToolCall('search_files requires non-empty string "query"');
+  }
+  if (scopePath !== undefined && (typeof scopePath !== "string" || scopePath.trim().length === 0)) {
+    return invalidToolCall('search_files "path" must be a non-empty string when provided');
+  }
+
+  let relScope: string | undefined;
+  if (scopePath !== undefined) {
+    try {
+      const resolved = resolveInsideRoot(worktreeRoot, scopePath);
+      relScope = path.relative(path.resolve(worktreeRoot), resolved).replace(/\\/g, "/") || ".";
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        blocked: false,
+        output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  const gitArgs = ["grep", "-n", "--fixed-strings", "--", query, ...(relScope ? [relScope] : [])];
+  let stdout = "";
+  try {
+    stdout = execFileSync("git", gitArgs, {
+      cwd: worktreeRoot,
+      encoding: "utf8",
+      shell: false,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+  } catch (err: unknown) {
+    const e = err as { status?: number; stdout?: string; stderr?: string; message?: string };
+    if (e.status === 1) {
+      return { ok: true, blocked: false, output: "No matches." };
+    }
+    const detail = (e.stderr || e.message || "git grep failed").trim();
+    return { ok: false, blocked: false, output: `ERROR: search_files failed: ${detail}` };
+  }
+
+  const trimmed = stdout.trimEnd();
+  if (!trimmed) {
+    return { ok: true, blocked: false, output: "No matches." };
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  let output = trimmed;
+  let lineNote = "";
+  if (lines.length > SEARCH_FILES_MAX_LINES) {
+    output = lines.slice(0, SEARCH_FILES_MAX_LINES).join("\n");
+    lineNote = `\n... [truncated: showing ${SEARCH_FILES_MAX_LINES} of ${lines.length} lines]`;
+  }
+
+  if (output.length > SEARCH_FILES_CAP_CHARS) {
+    const omitted = output.length - SEARCH_FILES_CAP_CHARS;
+    output = `${output.slice(0, SEARCH_FILES_CAP_CHARS)}\n... [truncated ${omitted} chars]`;
+  } else if (lineNote) {
+    output = `${output}${lineNote}`;
+  }
+
+  return { ok: true, blocked: false, output };
+}
+
+function execRunCommand(
+  worktreeRoot: string,
+  args: Record<string, unknown>
+): AgentToolExecutionResult {
+  const command = args.command;
+  if (typeof command !== "string" || command.trim().length === 0) {
+    return invalidToolCall('run_command requires non-empty string "command"');
+  }
+
+  const safety = isDestructiveHostAction("host_run_powershell", { command });
+  if (safety.isDestructive) {
+    const rawReason = (safety.reason || "destructive command").replace(/\.+$/, "");
+    return {
+      ok: false,
+      blocked: true,
+      output: `BLOCKED by safety policy: ${rawReason}.`,
+    };
+  }
+
+  const res = spawnSync(command, {
+    cwd: worktreeRoot,
+    encoding: "utf8",
+    shell: true,
+    timeout: RUN_COMMAND_TIMEOUT_MS,
+    maxBuffer: RUN_COMMAND_MAX_BUFFER_BYTES,
+  });
+
+  const exitCode = res.status ?? (res.error ? 1 : 0);
+  let combined = `${res.stdout || ""}${res.stderr || ""}`.trimEnd();
+
+  if (exitCode !== 0 && combined.trim().length === 0) {
+    const errMsg = res.error?.message || `command exited with status ${exitCode}`;
+    combined = `spawn error: ${errMsg}`;
+  } else if (res.error && !combined.includes(res.error.message)) {
+    combined = combined
+      ? `${combined}\nspawn error: ${res.error.message}`
+      : `spawn error: ${res.error.message}`;
+  }
+
+  let formatted = `exit=${exitCode}\n${combined}`;
+  if (formatted.length > RUN_COMMAND_CAP_CHARS) {
+    const omitted = formatted.length - RUN_COMMAND_CAP_CHARS;
+    const head = formatted.slice(0, RUN_COMMAND_HEAD_CHARS);
+    const tail = formatted.slice(-RUN_COMMAND_TAIL_CHARS);
+    formatted = `${head}\n... [truncated ${omitted} chars] ...\n${tail}`;
+  }
+
+  return {
+    ok: exitCode === 0 && !res.error,
+    blocked: false,
+    output: formatted,
+  };
+}
+
+/**
+ * Executes a single normalized tool call inside worktreeRoot.
+ * Never throws: malformed calls return an error observation so the model can recover.
+ */
+export function executeAgentTool(
+  worktreeRoot: string,
+  call: AgentToolCall
+): AgentToolExecutionResult {
+  if (call.parseError) {
+    return invalidToolCall(call.parseError);
+  }
+  const args = call.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return invalidToolCall("missing arguments object");
+  }
+
+  switch (call.name) {
+    case "read_file":
+      return execReadFile(worktreeRoot, args);
+    case "edit_file":
+      return execEditFile(worktreeRoot, args);
+    case "write_file":
+      return execWriteFile(worktreeRoot, args);
+    case "search_files":
+      return execSearchFiles(worktreeRoot, args);
+    case "run_command":
+      return execRunCommand(worktreeRoot, args);
+    default:
+      return invalidToolCall(`unknown tool "${call.name || "(empty)"}"`);
+  }
+}
