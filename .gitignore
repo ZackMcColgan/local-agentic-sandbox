@@ -1,5 +1,5 @@
-# Dependencies
-node_modules/
+# Dependencies (omit trailing slash so symlinked node_modules in pod worktrees stay ignored)
+node_modules
 .pnp/
 .pnp.js
 

@@ -1696,6 +1696,8 @@ export class WorkerPool {
           cwd: job.worktreeRepoRoot,
           stdio: "ignore",
         });
+        const { linkGateToolchainIntoWorktree } = await import("../worktree");
+        linkGateToolchainIntoWorktree(wtDir, { baseRepoDir: job.worktreeRepoRoot });
         worktreePath = wtDir;
       } catch (err) {
         fs.rmSync(wtDir, { recursive: true, force: true });
@@ -1758,6 +1760,14 @@ export class WorkerPool {
       }
       if (worktreePath && job.worktreeRepoRoot) {
         try {
+          const fs = await import("node:fs");
+          const path = await import("node:path");
+          for (const rel of ["web-ui/node_modules", "node_modules"]) {
+            const p = path.join(worktreePath, rel);
+            try {
+              if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p);
+            } catch {}
+          }
           const { execFileSync } = await import("node:child_process");
           execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
             cwd: job.worktreeRepoRoot,
