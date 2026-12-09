@@ -207,4 +207,79 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("ensureIsolatedWorktree leaves dev worktrees unlinked and supports linking gate toolchain on create + reuse", async () => {
+    const { execFileSync } = await import("child_process");
+    const { ensureIsolatedWorktree } = await import("../lib/git/workerGitOps.js");
+    const { linkGateToolchainIntoWorktree } = await import("../lib/worktree.js");
+
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitops-wt-tc-"));
+    const tcDir = fs.mkdtempSync(path.join(os.tmpdir(), "gitops-tc-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: repoDir });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir });
+      fs.mkdirSync(path.join(repoDir, "web-ui"), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, "web-ui", "package.json"), '{"name":"web-ui"}\n');
+      fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules\n.worktrees/\n");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+      fs.writeFileSync(path.join(tcDir, "ok.txt"), "ok\n");
+
+      // In test/dev env (NODE_ENV !== "production"), ensureIsolatedWorktree must not link
+      const created = ensureIsolatedWorktree({
+        baseRepoDir: repoDir,
+        taskId: "task-tc-1",
+        branchName: "feat/task-tc-1",
+      });
+      assert.equal(created.reused, false);
+      assert.equal(fs.existsSync(path.join(created.worktreePath, "web-ui", "node_modules")), false);
+
+      // Linking with production signal + toolchainPath makes web-ui/node_modules resolve and stay git-ignored
+      const linked = linkGateToolchainIntoWorktree(created.worktreePath, {
+        baseRepoDir: repoDir,
+        env: { NODE_ENV: "production" },
+        toolchainPath: tcDir,
+      });
+      assert.equal(linked.linked, true);
+      assert.equal(
+        fs.readFileSync(
+          path.join(created.worktreePath, "web-ui", "node_modules", "ok.txt"),
+          "utf8"
+        ),
+        "ok\n"
+      );
+
+      // Reusing an existing worktree preserves the link cleanly
+      const reused = ensureIsolatedWorktree({
+        baseRepoDir: repoDir,
+        taskId: "task-tc-1",
+        branchName: "feat/task-tc-1",
+      });
+      assert.equal(reused.reused, true);
+      assert.equal(
+        fs.lstatSync(path.join(reused.worktreePath, "web-ui", "node_modules")).isSymbolicLink(),
+        true
+      );
+
+      const status = execFileSync("git", ["status", "--porcelain", "-uall"], {
+        cwd: reused.worktreePath,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(status, "");
+    } finally {
+      try {
+        const wtPath = path.join(repoDir, ".worktrees", "task-tc-1");
+        for (const rel of ["web-ui/node_modules", "node_modules"]) {
+          const p = path.join(wtPath, rel);
+          try {
+            if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p);
+          } catch {}
+        }
+      } catch {}
+      fs.rmSync(repoDir, { recursive: true, force: true });
+      fs.rmSync(tcDir, { recursive: true, force: true });
+    }
+  });
 });
