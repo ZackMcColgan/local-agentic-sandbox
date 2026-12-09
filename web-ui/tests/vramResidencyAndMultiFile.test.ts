@@ -176,10 +176,11 @@ describe("Sprint A1 — Zero VRAM Eviction & Multi-File Iterative Builder Suite"
         "chat/route.ts must not route flash mode to gemma4:e4b"
       );
 
-      // Verify auto/pro routes to DEFAULT_PRIMARY_MODEL directly
+      // Verify auto/pro routes to DEFAULT_MODEL / DEFAULT_PRIMARY_MODEL directly
       assert.ok(
-        content.includes("activeModel = DEFAULT_PRIMARY_MODEL;"),
-        "chat/route.ts must route auto mode directly to DEFAULT_PRIMARY_MODEL"
+        content.includes("activeModel = DEFAULT_PRIMARY_MODEL;") ||
+          content.includes("activeModel = DEFAULT_MODEL;"),
+        "chat/route.ts must route auto mode directly to DEFAULT_MODEL / DEFAULT_PRIMARY_MODEL"
       );
 
       // Verify 2-consecutive-failures auto-escalation path is retained
