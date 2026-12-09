@@ -57,7 +57,7 @@ function parseSamplingNumber(
  * and falls back defensively to the built-in primary defaults when unset or invalid.
  */
 export function resolveDirectSamplingOptions(
-  env: NodeJS.ProcessEnv = process.env
+  env: Record<string, string | undefined> = process.env
 ): DirectSamplingOptions {
   return {
     temperature: parseSamplingNumber(
@@ -110,7 +110,7 @@ export interface ProductionDirectModelTurnOptions {
   /** Live per-turn token usage observer. */
   onUsage?: (usage: WorkerUsageEvent) => void;
   /** Optional env override for sampling parameters; defaults to process.env. */
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string | undefined>;
 }
 
 export interface DirectStreamEmitterOptions {
