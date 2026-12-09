@@ -157,11 +157,23 @@ describe("gate toolchain worktree linking", () => {
     return tc;
   }
 
+  function withDevNodeEnv<T>(fn: () => T): T {
+    const env = process.env as Record<string, string | undefined>;
+    const prev = env.NODE_ENV;
+    env.NODE_ENV = "development";
+    try {
+      return fn();
+    } finally {
+      if (prev === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = prev;
+    }
+  }
+
   it("links web-ui/node_modules and root node_modules in deployed env (NODE_ENV=production) and stays invisible to git", () => {
     const root = initWebUiRepo({ gitignore: "node_modules\n" });
     const tc = makeFakeToolchain();
     try {
-      const h = createJobWorktree(root, "tc-deployed");
+      const h = withDevNodeEnv(() => createJobWorktree(root, "tc-deployed"));
       const res = linkGateToolchainIntoWorktree(h.path, {
         baseRepoDir: root,
         env: { NODE_ENV: "production" },
@@ -219,7 +231,7 @@ describe("gate toolchain worktree linking", () => {
     const root = initWebUiRepo({ gitignore: "node_modules/\n" });
     const tc = makeFakeToolchain();
     try {
-      const h = createJobWorktree(root, "tc-legacy-gitignore");
+      const h = withDevNodeEnv(() => createJobWorktree(root, "tc-legacy-gitignore"));
       const res = linkGateToolchainIntoWorktree(h.path, {
         baseRepoDir: root,
         env: { NODE_ENV: "production" },
@@ -242,7 +254,7 @@ describe("gate toolchain worktree linking", () => {
     const root = initWebUiRepo({ gitignore: "node_modules\n" });
     const tc = makeFakeToolchain();
     try {
-      const h = createJobWorktree(root, "tc-dev");
+      const h = withDevNodeEnv(() => createJobWorktree(root, "tc-dev"));
       const resDev = linkGateToolchainIntoWorktree(h.path, {
         baseRepoDir: root,
         env: { NODE_ENV: "development" },
@@ -270,7 +282,7 @@ describe("gate toolchain worktree linking", () => {
     const root = initWebUiRepo({ gitignore: "node_modules\n" });
     const tc = makeFakeToolchain();
     try {
-      const h1 = createJobWorktree(root, "tc-real-wt");
+      const h1 = withDevNodeEnv(() => createJobWorktree(root, "tc-real-wt"));
       const realWtNm = path.join(h1.path, "web-ui", "node_modules");
       fs.mkdirSync(realWtNm, { recursive: true });
       fs.writeFileSync(path.join(realWtNm, "real.txt"), "local-dev\n");
@@ -288,7 +300,7 @@ describe("gate toolchain worktree linking", () => {
 
       // Now place real node_modules in base checkout (monorepo hoisted layout)
       fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
-      const h2 = createJobWorktree(root, "tc-real-base");
+      const h2 = withDevNodeEnv(() => createJobWorktree(root, "tc-real-base"));
       const res2 = linkGateToolchainIntoWorktree(h2.path, {
         baseRepoDir: root,
         env: { NODE_ENV: "production" },
