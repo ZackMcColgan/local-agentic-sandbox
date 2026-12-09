@@ -7,7 +7,11 @@
  */
 
 import crypto from "crypto";
-import { getBridgeManifest, PROTOCOL_VERSION } from "../../host-bridge/manifest";
+import {
+  getBridgeManifest,
+  PROTOCOL_VERSION,
+  type BridgeManifest,
+} from "../../host-bridge/manifest";
 import { issueApprovalToken } from "../../host-bridge/approvalToken";
 import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
 import { getHostSettings } from "./hostSettings";
@@ -204,11 +208,21 @@ export interface HostStatusResponse {
   reason?: string;
   expectedSha?: string;
   actualSha?: string;
+  expectedContractSha?: string;
+  actualContractSha?: string;
   protocolVersion?: number;
 }
 
-export async function determineHostRunnerState(hostAccess: boolean): Promise<HostStatusResponse> {
-  const manifest = getBridgeManifest();
+export async function determineHostRunnerState(
+  hostAccess: boolean,
+  manifestOverride?: Partial<BridgeManifest>
+): Promise<HostStatusResponse> {
+  const manifest = manifestOverride ?? getBridgeManifest();
+  const expectedContractSha =
+    typeof manifest.protocolContractSha256 === "string" && manifest.protocolContractSha256.trim()
+      ? manifest.protocolContractSha256
+      : undefined;
+
   if (!hostAccess) {
     return {
       hostAccess: false,
@@ -216,12 +230,14 @@ export async function determineHostRunnerState(hostAccess: boolean): Promise<Hos
       runnerAvailable: false,
       reason: "Host access is disabled for this thread",
       expectedSha: manifest.bridgeSourceSha256,
+      expectedContractSha,
     };
   }
 
   let probe: {
     status?: string;
     protocolVersion?: number;
+    protocolContractSha256?: string;
     bridgeSourceSha256?: string;
   } | null = null;
 
@@ -242,12 +258,23 @@ export async function determineHostRunnerState(hostAccess: boolean): Promise<Hos
       runnerAvailable: false,
       reason: "Host runner daemon not responding on port 8765",
       expectedSha: manifest.bridgeSourceSha256,
+      expectedContractSha,
     };
   }
 
+  const actualContractSha =
+    typeof probe.protocolContractSha256 === "string" && probe.protocolContractSha256.trim()
+      ? probe.protocolContractSha256
+      : undefined;
+
+  // Gate compatibility strictly on protocolVersion and protocolContractSha256.
+  // If either side lacks protocolContractSha256 (old daemon or old manifest), fail closed.
+  // bridgeSourceSha256 is preserved as informational diagnostics only and does not gate.
   if (
     probe.protocolVersion !== PROTOCOL_VERSION ||
-    probe.bridgeSourceSha256 !== manifest.bridgeSourceSha256
+    !expectedContractSha ||
+    !actualContractSha ||
+    actualContractSha !== expectedContractSha
   ) {
     return {
       hostAccess: true,
@@ -256,6 +283,8 @@ export async function determineHostRunnerState(hostAccess: boolean): Promise<Hos
       reason: "Host runner daemon version/digest mismatch. Run AI-ON.ps1 to update.",
       expectedSha: manifest.bridgeSourceSha256,
       actualSha: probe.bridgeSourceSha256,
+      expectedContractSha,
+      actualContractSha,
       protocolVersion: probe.protocolVersion,
     };
   }
@@ -266,6 +295,8 @@ export async function determineHostRunnerState(hostAccess: boolean): Promise<Hos
     runnerAvailable: true,
     expectedSha: manifest.bridgeSourceSha256,
     actualSha: probe.bridgeSourceSha256,
+    expectedContractSha,
+    actualContractSha,
     protocolVersion: probe.protocolVersion,
   };
 }

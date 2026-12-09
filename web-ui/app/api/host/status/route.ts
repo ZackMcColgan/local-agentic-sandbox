@@ -31,6 +31,8 @@ export async function GET(req: Request) {
       reason: hostStatus.reason,
       expectedSha: hostStatus.expectedSha,
       actualSha: hostStatus.actualSha,
+      expectedContractSha: hostStatus.expectedContractSha,
+      actualContractSha: hostStatus.actualContractSha,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : undefined;
