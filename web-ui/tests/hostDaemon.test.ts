@@ -44,9 +44,10 @@ describe("Host Daemon & Classifier Contract Suite (Block 1)", () => {
       }
     });
 
-    it("verifies provenance manifest exports protocolVersion 1 and valid 64-hex bridgeSourceSha256", () => {
+    it("verifies provenance manifest exports protocolVersion 1 and valid 64-hex protocolContractSha256 and bridgeSourceSha256", () => {
       const manifest = getBridgeManifest();
       assert.equal(manifest.protocolVersion, 1);
+      assert.match(manifest.protocolContractSha256 ?? "", /^[0-9a-f]{64}$/i);
       assert.match(manifest.bridgeSourceSha256, /^[0-9a-f]{64}$/i);
     });
   });
@@ -148,6 +149,20 @@ describe("Host Daemon & Classifier Contract Suite (Block 1)", () => {
       assert.equal(statusCode, 400);
     });
 
+    it("reports protocolVersion, protocolContractSha256, and bridgeSourceSha256 on GET /health", async () => {
+      const manifest = getBridgeManifest();
+      const healthRes = await fetch(`${baseUrl}/health`, {
+        headers: { Host: `127.0.0.1:${TEST_PORT}` },
+      });
+      assert.equal(healthRes.status, 200);
+      const healthData = await healthRes.json();
+      assert.equal(healthData.status, "ok");
+      assert.equal(healthData.protocolVersion, 1);
+      assert.equal(healthData.protocolContractSha256, manifest.protocolContractSha256);
+      assert.equal(healthData.bridgeSourceSha256, manifest.bridgeSourceSha256);
+      assert.ok(healthData.pid);
+    });
+
     it(
       "returns fast /health (<100ms) with protocolVersion and SHA-256 while a 10s sleep executes concurrently",
       { skip: process.platform !== "win32" ? "Windows PowerShell test" : false },
@@ -182,6 +197,8 @@ describe("Host Daemon & Classifier Contract Suite (Block 1)", () => {
         const healthData = await healthRes.json();
         assert.equal(healthData.status, "ok");
         assert.equal(healthData.protocolVersion, 1);
+        assert.ok(healthData.protocolContractSha256);
+        assert.equal(healthData.protocolContractSha256, getBridgeManifest().protocolContractSha256);
         assert.ok(healthData.bridgeSourceSha256);
         assert.ok(healthData.pid);
         assert.ok(elapsed < 100, `Health check must respond in <100ms (took ${elapsed}ms)`);

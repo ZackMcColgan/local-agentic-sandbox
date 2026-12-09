@@ -446,6 +446,7 @@ describe("Batch B — Turn Survival (F5, F4, F9, F13)", () => {
             JSON.stringify({
               status: "ok",
               protocolVersion: PROTOCOL_VERSION,
+              protocolContractSha256: manifest.protocolContractSha256,
               bridgeSourceSha256: manifest.bridgeSourceSha256,
             })
           );
