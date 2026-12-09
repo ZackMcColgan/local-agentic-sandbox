@@ -167,7 +167,7 @@ export async function POST(req: NextRequest) {
     });
 
     // 1. Resolve Active Model via Tri-Mode Dispatcher
-    const defaultModel = resolveDefaultModel();
+    const DEFAULT_MODEL = resolveDefaultModel();
     let activeModel = requestedModel;
     const triageComplexityResult: "SIMPLE_EXECUTION" | "DEEP_SYNTHESIS" | null = null;
     let invalidRequestedModel: string | null = null;
@@ -180,9 +180,9 @@ export async function POST(req: NextRequest) {
       isLegacyGyroModelId(activeModel)
     ) {
       // Zero VRAM eviction: auto, flash, pro, and legacy gyro aliases route directly to configured installed model
-      activeModel = defaultModel;
+      activeModel = DEFAULT_MODEL;
     } else if (
-      activeModel !== defaultModel &&
+      activeModel !== DEFAULT_MODEL &&
       activeModel !== DEFAULT_PRIMARY_MODEL &&
       activeModel !== DEFAULT_SUBAGENT_MODEL &&
       !getModelProfile(activeModel)

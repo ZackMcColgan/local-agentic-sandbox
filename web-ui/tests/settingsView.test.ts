@@ -16,8 +16,8 @@ const ProjectsViewComponent = ProjectsView as unknown as React.ComponentType<
   Record<string, unknown>
 >;
 
-describe("E3: Flash-Next model identity & LOW effort default (UI-035)", () => {
-  it("SettingsView displays 'Flash-Next' and 'Low' by default", () => {
+describe("E3: Installed default model identity & LOW effort default (UI-035)", () => {
+  it("SettingsView displays installed Qwen4 default model and 'Fast' (low effort) by default", () => {
     const html = renderToStaticMarkup(
       React.createElement(SettingsViewComponent, {
         theme: "dark",
@@ -26,9 +26,9 @@ describe("E3: Flash-Next model identity & LOW effort default (UI-035)", () => {
       })
     );
     assert.equal(
-      html.includes("Flash-Next"),
+      html.includes("Qwen4") || html.includes("qwen4-35b-a3b-ud-iq3_xxs"),
       true,
-      "Expected SettingsView to display 'Flash-Next'"
+      "Expected SettingsView to display installed default Qwen4 model"
     );
     assert.equal(
       html.includes("Fast"),
