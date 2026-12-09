@@ -1,0 +1,433 @@
+import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
+import { resolveLlmBaseUrl, resolveWorkerTimeoutMs } from "../subagents/llmClient";
+
+export interface AgentSamplingOptions {
+  temperature: number;
+  top_p: number;
+  top_k: number;
+  min_p: number;
+  presence_penalty: number;
+  repetition_penalty: number;
+}
+
+export const DEFAULT_AGENT_SAMPLING_OPTIONS: Readonly<AgentSamplingOptions> = {
+  temperature: 1.0,
+  top_p: 0.95,
+  top_k: 20,
+  min_p: 0.0,
+  presence_penalty: 1.5,
+  repetition_penalty: 1.0,
+};
+
+export const DEFAULT_AGENT_MAX_OUTPUT_TOKENS = 16_384;
+
+function parseSamplingNumber(
+  raw: string | undefined,
+  fallback: number,
+  bounds?: { integer?: boolean; min?: number; max?: number }
+): number {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  if (bounds?.integer && !Number.isInteger(parsed)) return fallback;
+  if (bounds?.min !== undefined && parsed < bounds.min) return fallback;
+  if (bounds?.max !== undefined && parsed > bounds.max) return fallback;
+  return parsed;
+}
+
+/**
+ * Resolves per-request sampling options for the agent loop.
+ * Retains the DIRECT_SAMPLING_* environment overrides applied over
+ * DEFAULT_AGENT_SAMPLING_OPTIONS.
+ */
+export function resolveAgentSamplingOptions(
+  env: Record<string, string | undefined> = process.env
+): AgentSamplingOptions {
+  return {
+    temperature: parseSamplingNumber(
+      env.DIRECT_SAMPLING_TEMPERATURE,
+      DEFAULT_AGENT_SAMPLING_OPTIONS.temperature,
+      { min: 0 }
+    ),
+    top_p: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_P, DEFAULT_AGENT_SAMPLING_OPTIONS.top_p, {
+      min: 0,
+      max: 1,
+    }),
+    top_k: parseSamplingNumber(env.DIRECT_SAMPLING_TOP_K, DEFAULT_AGENT_SAMPLING_OPTIONS.top_k, {
+      integer: true,
+      min: 0,
+    }),
+    min_p: parseSamplingNumber(env.DIRECT_SAMPLING_MIN_P, DEFAULT_AGENT_SAMPLING_OPTIONS.min_p, {
+      min: 0,
+      max: 1,
+    }),
+    presence_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_PRESENCE_PENALTY,
+      DEFAULT_AGENT_SAMPLING_OPTIONS.presence_penalty,
+      { min: -2, max: 2 }
+    ),
+    repetition_penalty: parseSamplingNumber(
+      env.DIRECT_SAMPLING_REPETITION_PENALTY,
+      DEFAULT_AGENT_SAMPLING_OPTIONS.repetition_penalty,
+      { min: 0 }
+    ),
+  };
+}
+
+/**
+ * Resolves per-request max_tokens for /v1/chat/completions (default 16,384,
+ * env-overridable via AGENT_MAX_OUTPUT_TOKENS or DIRECT_SAMPLING_MAX_TOKENS).
+ */
+export function resolveAgentMaxOutputTokens(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const raw = env.AGENT_MAX_OUTPUT_TOKENS ?? env.DIRECT_SAMPLING_MAX_TOKENS;
+  return parseSamplingNumber(raw, DEFAULT_AGENT_MAX_OUTPUT_TOKENS, {
+    integer: true,
+    min: 1,
+  });
+}
+
+export interface AgentToolSchema {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface AgentAssistantToolCallPayload {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export type AgentMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | {
+      role: "assistant";
+      content: string | null;
+      tool_calls?: AgentAssistantToolCallPayload[];
+    }
+  | {
+      role: "tool";
+      tool_call_id: string;
+      name?: string;
+      content: string;
+    };
+
+export interface AgentToolCall {
+  id: string;
+  name: string;
+  rawArguments: string;
+  arguments?: Record<string, unknown>;
+  parseError?: string;
+}
+
+export interface AgentUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface AgentModelTurn {
+  content: string;
+  toolCalls: AgentToolCall[];
+  usage: AgentUsage;
+  model?: string;
+  finishReason?: string;
+}
+
+export interface AgentModelRequest {
+  messages: AgentMessage[];
+  tools: AgentToolSchema[];
+  sampling?: Partial<AgentSamplingOptions>;
+  maxTokens?: number;
+  model?: string;
+  signal?: AbortSignal;
+}
+
+export type AgentModelClient = (request: AgentModelRequest) => Promise<AgentModelTurn>;
+
+export interface OpenAiModelClientOptions {
+  baseUrl?: string;
+  model?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  env?: Record<string, string | undefined>;
+}
+
+interface RawOpenAiToolCall {
+  id?: unknown;
+  type?: unknown;
+  function?: {
+    name?: unknown;
+    arguments?: unknown;
+  };
+}
+
+interface RawOpenAiChatResponse {
+  model?: unknown;
+  choices?: Array<{
+    finish_reason?: unknown;
+    message?: {
+      role?: unknown;
+      content?: unknown;
+      tool_calls?: RawOpenAiToolCall[];
+    };
+  }>;
+  usage?: {
+    prompt_tokens?: unknown;
+    completion_tokens?: unknown;
+    total_tokens?: unknown;
+  };
+}
+
+function toNonNegativeInt(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return 0;
+  return Math.floor(value);
+}
+
+export function normalizeToolCall(raw: RawOpenAiToolCall, index: number): AgentToolCall {
+  const id =
+    typeof raw.id === "string" && raw.id.trim().length > 0 ? raw.id.trim() : `call_${index + 1}`;
+  const name = typeof raw.function?.name === "string" ? raw.function.name.trim() : "";
+  const rawArgsField = raw.function?.arguments;
+
+  if (rawArgsField && typeof rawArgsField === "object" && !Array.isArray(rawArgsField)) {
+    const argsObj = rawArgsField as Record<string, unknown>;
+    return {
+      id,
+      name,
+      rawArguments: JSON.stringify(argsObj),
+      arguments: argsObj,
+    };
+  }
+
+  const rawArguments =
+    typeof rawArgsField === "string"
+      ? rawArgsField
+      : rawArgsField === undefined || rawArgsField === null
+        ? "{}"
+        : String(rawArgsField);
+
+  if (!rawArguments.trim()) {
+    return {
+      id,
+      name,
+      rawArguments: "{}",
+      arguments: {},
+    };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(rawArguments);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const kind = parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed;
+      return {
+        id,
+        name,
+        rawArguments,
+        parseError: `tool arguments must be a JSON object, got ${kind}`,
+      };
+    }
+    return {
+      id,
+      name,
+      rawArguments,
+      arguments: parsed as Record<string, unknown>,
+    };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      id,
+      name,
+      rawArguments,
+      parseError: `unparseable JSON arguments: ${message}`,
+    };
+  }
+}
+
+export function assistantMessageFromTurn(turn: AgentModelTurn): AgentMessage {
+  if (turn.toolCalls.length === 0) {
+    return {
+      role: "assistant",
+      content: turn.content,
+    };
+  }
+  return {
+    role: "assistant",
+    content: turn.content || null,
+    tool_calls: turn.toolCalls.map((call) => ({
+      id: call.id,
+      type: "function",
+      function: {
+        name: call.name,
+        arguments: call.rawArguments,
+      },
+    })),
+  };
+}
+
+function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
+  if (msg.role === "tool") {
+    return {
+      role: "tool",
+      tool_call_id: msg.tool_call_id,
+      content: msg.content,
+    };
+  }
+  if (msg.role === "assistant") {
+    return {
+      role: "assistant",
+      content: msg.content,
+      ...(msg.tool_calls && msg.tool_calls.length > 0 ? { tool_calls: msg.tool_calls } : {}),
+    };
+  }
+  return {
+    role: msg.role,
+    content: msg.content,
+  };
+}
+
+/**
+ * Creates a model client speaking OpenAI-compatible POST /v1/chat/completions
+ * with tools/tool_calls against the base URL from resolveLlmBaseUrl().
+ */
+export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}): AgentModelClient {
+  const baseUrl = resolveLlmBaseUrl(options.baseUrl).replace(/\/+$/, "");
+  const endpoint = `${baseUrl}/v1/chat/completions`;
+  const fetchFn = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? resolveWorkerTimeoutMs();
+  const env = options.env ?? process.env;
+
+  return async (request: AgentModelRequest): Promise<AgentModelTurn> => {
+    const model =
+      request.model ||
+      options.model ||
+      env.BUILDER_MODEL ||
+      env.MODEL_NAME ||
+      DEFAULT_PRIMARY_MODEL;
+
+    const resolvedSampling: AgentSamplingOptions = {
+      ...resolveAgentSamplingOptions(env),
+      ...(request.sampling || {}),
+    };
+
+    const maxTokens = request.maxTokens ?? options.maxTokens ?? resolveAgentMaxOutputTokens(env);
+
+    const body = {
+      model,
+      messages: request.messages.map(serializeMessageForWire),
+      tools: request.tools,
+      tool_choice: "auto",
+      stream: false,
+      max_tokens: maxTokens,
+      temperature: resolvedSampling.temperature,
+      top_p: resolvedSampling.top_p,
+      top_k: resolvedSampling.top_k,
+      min_p: resolvedSampling.min_p,
+      presence_penalty: resolvedSampling.presence_penalty,
+      repetition_penalty: resolvedSampling.repetition_penalty,
+    };
+
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (request.signal) {
+      if (request.signal.aborted) {
+        controller.abort();
+      } else {
+        request.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+
+    let response: Response;
+    try {
+      response = await fetchFn(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      request.signal?.removeEventListener("abort", onExternalAbort);
+    }
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      throw new Error(
+        `Agent model request failed (${response.status} ${response.statusText}) at ${endpoint}: ${errText.slice(0, 400)}`
+      );
+    }
+
+    const payload = (await response.json()) as RawOpenAiChatResponse;
+    const choice = payload?.choices?.[0];
+    const message = choice?.message;
+    if (!message) {
+      throw new Error(`Agent model response at ${endpoint} contained no choices[0].message`);
+    }
+
+    const finishReason =
+      typeof choice.finish_reason === "string" && choice.finish_reason.trim().length > 0
+        ? choice.finish_reason.trim()
+        : undefined;
+    const truncatedByLength = finishReason === "length";
+    const content = typeof message.content === "string" ? message.content : "";
+    const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const toolCalls = rawToolCalls.map((tc, idx) => {
+      const normalized = normalizeToolCall(tc, idx);
+      if (!truncatedByLength) return normalized;
+      if (normalized.parseError) {
+        return {
+          ...normalized,
+          parseError: `${normalized.parseError} (truncated: finish_reason="length", max_tokens=${maxTokens})`,
+        };
+      }
+      const rawArgsField = tc.function?.arguments;
+      const isTrailingEmptyArgs =
+        idx === rawToolCalls.length - 1 &&
+        (rawArgsField === undefined ||
+          rawArgsField === null ||
+          (typeof rawArgsField === "string" && !rawArgsField.trim()));
+      if (isTrailingEmptyArgs) {
+        return {
+          id: normalized.id,
+          name: normalized.name,
+          rawArguments: normalized.rawArguments,
+          parseError: `tool call arguments truncated (finish_reason="length", max_tokens=${maxTokens})`,
+        };
+      }
+      return normalized;
+    });
+
+    const promptTokens = toNonNegativeInt(payload.usage?.prompt_tokens);
+    const completionTokens = toNonNegativeInt(payload.usage?.completion_tokens);
+    const reportedTotal = toNonNegativeInt(payload.usage?.total_tokens);
+    const totalTokens = reportedTotal > 0 ? reportedTotal : promptTokens + completionTokens;
+
+    return {
+      content,
+      toolCalls,
+      usage: {
+        promptTokens,
+        completionTokens,
+        totalTokens,
+      },
+      model: typeof payload.model === "string" && payload.model ? payload.model : model,
+      ...(finishReason ? { finishReason } : {}),
+    };
+  };
+}

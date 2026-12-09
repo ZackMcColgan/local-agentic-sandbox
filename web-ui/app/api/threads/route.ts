@@ -18,6 +18,7 @@ import type { ChunkBudgetConfig } from "@/lib/jobChunking";
 import { getSharedSlotScheduler, SlotPriority } from "@/lib/slotScheduler";
 import { parseJsonBody } from "@/lib/apiJson";
 import { buildJobTokenRollup } from "@/lib/tokenEconomics";
+import { readExecutorMode } from "@/lib/threads/directExecutorRoute";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -69,7 +70,9 @@ export async function POST(req: Request) {
             ? { maxRounds: body.maxRounds }
             : undefined;
 
-      // Persist-first launch: create manifest with status "planning" and write checkpoint before planner runs
+      const isDirectMode = readExecutorMode() === "direct";
+
+      // Persist-first launch: create manifest with status "planning" (or "active" in direct mode) before background work runs
       const manifest: TaskManifest = {
         taskId,
         goal,
@@ -79,7 +82,7 @@ export async function POST(req: Request) {
         autoDeployOnGreen,
         toolchain,
         scope,
-        status: "planning",
+        status: isDirectMode ? "active" : "planning",
         milestones: [],
         currentMilestoneIndex: 0,
         checkpoints: [],
@@ -87,8 +90,10 @@ export async function POST(req: Request) {
         journal: [
           {
             timestamp: new Date().toISOString(),
-            role: "planner",
-            message: `Planning engineering task for goal: ${goal}`,
+            role: isDirectMode ? "supervisor" : "planner",
+            message: isDirectMode
+              ? `Direct executor mode active; skipping tower planner for goal: ${goal}`
+              : `Planning engineering task for goal: ${goal}`,
           },
         ],
         startedAt: new Date().toISOString(),
@@ -272,112 +277,142 @@ export async function POST(req: Request) {
         },
       });
       (async () => {
-        console.log(`[threads] decomposing goal for task ${taskId}`);
-        try {
-          const abortPromise = new Promise<never>((_, reject) => {
-            if (planController.signal.aborted) {
-              const abortErr = new Error("Planning aborted by user");
-              abortErr.name = "AbortError";
-              reject(abortErr);
-              return;
-            }
-            planController.signal.addEventListener(
-              "abort",
-              () => {
+        if (isDirectMode) {
+          console.log(
+            `[threads] direct executor mode active for task ${taskId}; skipping tower planner`
+          );
+        } else {
+          console.log(`[threads] decomposing goal for task ${taskId}`);
+          try {
+            const abortPromise = new Promise<never>((_, reject) => {
+              if (planController.signal.aborted) {
                 const abortErr = new Error("Planning aborted by user");
                 abortErr.name = "AbortError";
                 reject(abortErr);
-              },
-              { once: true }
-            );
-          });
-          const planSpec = await Promise.race([
-            getSharedSlotScheduler().runWithSlot(
-              { priority: SlotPriority.P2_ORCHESTRATOR, label: `planner:${taskId}` },
-              () =>
-                generatePlanSpec({
-                  taskId,
-                  goal,
-                  toolchain,
-                  scope,
-                  model: effectiveModel,
-                  onUsage: (usage) => {
-                    const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
-                    const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
-                    if (p <= 0 && o <= 0) return;
-                    const rounds = (manifest.tokenEconomics?.rounds ?? 0) + 1;
-                    const promptTokens = (manifest.tokenEconomics?.promptTokens ?? 0) + p;
-                    const outputTokens = (manifest.tokenEconomics?.outputTokens ?? 0) + o;
-                    manifest.roundPromptTokens = [
-                      ...(manifest.roundPromptTokens || []),
-                      ...(p > 0 ? [p] : []),
-                    ];
-                    manifest.tokenEconomics = buildJobTokenRollup({
-                      rounds,
-                      promptTokens,
-                      outputTokens,
-                      compactions: manifest.tokenEconomics?.compactions ?? 0,
-                    });
-                    try {
-                      threadStore.upsertTaskProgress(activeThreadId, taskId, {
-                        roundPromptTokens: manifest.roundPromptTokens,
-                        outputTokens: manifest.tokenEconomics.outputTokens,
-                        tokenEconomics: manifest.tokenEconomics,
+                return;
+              }
+              planController.signal.addEventListener(
+                "abort",
+                () => {
+                  const abortErr = new Error("Planning aborted by user");
+                  abortErr.name = "AbortError";
+                  reject(abortErr);
+                },
+                { once: true }
+              );
+            });
+            const planSpec = await Promise.race([
+              getSharedSlotScheduler().runWithSlot(
+                { priority: SlotPriority.P2_ORCHESTRATOR, label: `planner:${taskId}` },
+                () =>
+                  generatePlanSpec({
+                    taskId,
+                    goal,
+                    toolchain,
+                    scope,
+                    model: effectiveModel,
+                    onUsage: (usage) => {
+                      const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
+                      const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
+                      if (p <= 0 && o <= 0) return;
+                      const rounds = (manifest.tokenEconomics?.rounds ?? 0) + 1;
+                      const promptTokens = (manifest.tokenEconomics?.promptTokens ?? 0) + p;
+                      const outputTokens = (manifest.tokenEconomics?.outputTokens ?? 0) + o;
+                      manifest.roundPromptTokens = [
+                        ...(manifest.roundPromptTokens || []),
+                        ...(p > 0 ? [p] : []),
+                      ];
+                      manifest.tokenEconomics = buildJobTokenRollup({
+                        rounds,
+                        promptTokens,
+                        outputTokens,
+                        compactions: manifest.tokenEconomics?.compactions ?? 0,
                       });
-                    } catch {
-                      // Best-effort planner usage persistence
-                    }
-                  },
-                })
-            ),
-            abortPromise,
-          ]);
-          if (planController.signal.aborted) {
-            const abortErr = new Error("Planning aborted by user");
-            abortErr.name = "AbortError";
-            throw abortErr;
-          }
-          manifest.complexity = planSpec.complexity;
-          manifest.milestones = planSpec.milestones;
-          manifest.status = "active";
-          manifest.journal.push({
-            timestamp: new Date().toISOString(),
-            role: "planner",
-            message: `Decomposed goal into ${planSpec.milestones.length} milestones (Scope: ${scope}). SPEC.md generated.`,
-          });
-          supervisor.saveCheckpoint(manifest);
-
-          const currentThread = await threadStore.getThread(activeThreadId);
-          if (currentThread) {
-            const lastAsst = currentThread.messages
-              .slice()
-              .reverse()
-              .find((m) => m.role === "assistant" && m.taskId === taskId);
-            if (lastAsst) {
-              lastAsst.content = `Started autonomous engineering run (${planSpec.milestones.length} milestones).`;
+                      try {
+                        threadStore.upsertTaskProgress(activeThreadId, taskId, {
+                          roundPromptTokens: manifest.roundPromptTokens,
+                          outputTokens: manifest.tokenEconomics.outputTokens,
+                          tokenEconomics: manifest.tokenEconomics,
+                        });
+                      } catch {
+                        // Best-effort planner usage persistence
+                      }
+                    },
+                  })
+              ),
+              abortPromise,
+            ]);
+            if (planController.signal.aborted) {
+              const abortErr = new Error("Planning aborted by user");
+              abortErr.name = "AbortError";
+              throw abortErr;
             }
-            threadStore.saveThread(currentThread);
-          }
-        } catch (planErr: unknown) {
-          const planErrName = planErr instanceof Error ? planErr.name : undefined;
-          const wasAborted = planController.signal.aborted || planErrName === "AbortError";
-          if (wasAborted) {
-            console.log(`[threads] Planning aborted for task ${taskId}`);
-            manifest.status = "cancelled";
-            manifest.parkedReason = "Planning aborted by user";
+            manifest.complexity = planSpec.complexity;
+            manifest.milestones = planSpec.milestones;
+            manifest.status = "active";
             manifest.journal.push({
               timestamp: new Date().toISOString(),
               role: "planner",
-              message: "Planning aborted by user",
+              message: `Decomposed goal into ${planSpec.milestones.length} milestones (Scope: ${scope}). SPEC.md generated.`,
+            });
+            supervisor.saveCheckpoint(manifest);
+
+            const currentThread = await threadStore.getThread(activeThreadId);
+            if (currentThread) {
+              const lastAsst = currentThread.messages
+                .slice()
+                .reverse()
+                .find((m) => m.role === "assistant" && m.taskId === taskId);
+              if (lastAsst) {
+                lastAsst.content = `Started autonomous engineering run (${planSpec.milestones.length} milestones).`;
+              }
+              threadStore.saveThread(currentThread);
+            }
+          } catch (planErr: unknown) {
+            const planErrName = planErr instanceof Error ? planErr.name : undefined;
+            const wasAborted = planController.signal.aborted || planErrName === "AbortError";
+            if (wasAborted) {
+              console.log(`[threads] Planning aborted for task ${taskId}`);
+              manifest.status = "cancelled";
+              manifest.parkedReason = "Planning aborted by user";
+              manifest.journal.push({
+                timestamp: new Date().toISOString(),
+                role: "planner",
+                message: "Planning aborted by user",
+              });
+              supervisor.saveCheckpoint(manifest);
+              const currentThread = await threadStore.getThread(activeThreadId);
+              if (currentThread) {
+                currentThread.status = "stopped";
+                currentThread.messages.push({
+                  id: `msg-${Date.now()}-abort`,
+                  role: "assistant",
+                  content: "Task cancelled: Planning aborted by user",
+                  taskId,
+                  timestamp: new Date().toISOString(),
+                });
+                threadStore.saveThread(currentThread);
+              }
+              supervisor.deleteAbortController(taskId);
+              activeExecutionSet.delete(taskId);
+              return;
+            }
+            console.error(`[threads] Planning failed for task ${taskId}:`, planErr);
+            manifest.status = "failed";
+            manifest.parkedReason = planErr instanceof Error ? planErr.message : String(planErr);
+            manifest.journal.push({
+              timestamp: new Date().toISOString(),
+              role: "planner",
+              message: `Planning failed: ${manifest.parkedReason}`,
             });
             supervisor.saveCheckpoint(manifest);
             const currentThread = await threadStore.getThread(activeThreadId);
             if (currentThread) {
-              currentThread.status = "stopped";
+              currentThread.status = "failed";
               currentThread.messages.push({
-                id: `msg-${Date.now()}-abort`,
+                id: `msg-${Date.now()}-err`,
                 role: "assistant",
-                content: "Task cancelled: Planning aborted by user",
+                content: `Task failed: ${manifest.parkedReason}`,
                 taskId,
                 timestamp: new Date().toISOString(),
               });
@@ -387,30 +422,6 @@ export async function POST(req: Request) {
             activeExecutionSet.delete(taskId);
             return;
           }
-          console.error(`[threads] Planning failed for task ${taskId}:`, planErr);
-          manifest.status = "failed";
-          manifest.parkedReason = planErr instanceof Error ? planErr.message : String(planErr);
-          manifest.journal.push({
-            timestamp: new Date().toISOString(),
-            role: "planner",
-            message: `Planning failed: ${manifest.parkedReason}`,
-          });
-          supervisor.saveCheckpoint(manifest);
-          const currentThread = await threadStore.getThread(activeThreadId);
-          if (currentThread) {
-            currentThread.status = "failed";
-            currentThread.messages.push({
-              id: `msg-${Date.now()}-err`,
-              role: "assistant",
-              content: `Task failed: ${manifest.parkedReason}`,
-              taskId,
-              timestamp: new Date().toISOString(),
-            });
-            threadStore.saveThread(currentThread);
-          }
-          supervisor.deleteAbortController(taskId);
-          activeExecutionSet.delete(taskId);
-          return;
         }
 
         console.log(`[threads] launching task ${taskId}, calling executeTaskWithRecovery`);

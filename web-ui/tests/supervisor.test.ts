@@ -10,8 +10,6 @@ import {
   dispatchTaskExecutor,
   ZERO_EVIDENCE_COMPLETION_REASON,
 } from "../lib/subagents/supervisor.js";
-import { READ_ONLY_TURN_CAP } from "../lib/subagents/directLoop.js";
-import { runFinishGate, type FinishGateResult } from "../lib/subagents/directFinishGate.js";
 import { TaskManifest, Milestone } from "../lib/subagents/types.js";
 import { WorkerPool } from "../lib/subagents/workerPool.js";
 
@@ -647,39 +645,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     }
   });
 
-  it("dispatchTaskExecutor: missing modelTurn override in direct mode fails hard", () => {
-    const prevMode = process.env.TASK_EXECUTOR_MODE;
-    process.env.TASK_EXECUTOR_MODE = "direct";
-    try {
-      const task: TaskManifest = {
-        taskId: "task-dispatch-missing-hook",
-        goal: "Missing modelTurn must throw",
-        toolchain: "node:22",
-        branchName: "feat/dispatch-missing-hook",
-        status: "active",
-        milestones: [],
-        currentMilestoneIndex: 0,
-        checkpoints: [],
-        ambiguityFlags: [],
-        journal: [],
-        startedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      assert.throws(
-        () =>
-          dispatchTaskExecutor(task, {
-            directHooks: { modelTurn: undefined },
-          }),
-        /requires a modelTurn hook/i,
-        "production direct dispatch must never silently run with a missing modelTurn"
-      );
-    } finally {
-      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
-      else delete process.env.TASK_EXECUTOR_MODE;
-    }
-  });
-
-  it("behavioral (a): TASK_EXECUTOR_MODE=direct invokes direct loop with production modelTurn, writes changed file, emits to unified stream, and produces gate result", async () => {
+  it("behavioral (a): TASK_EXECUTOR_MODE=direct invokes clean-sheet agent loop once for whole task goal, writes changed file, emits unified stream events, and verifies", async () => {
     const { ThreadStore } = await import("../lib/threads/threadStore.js");
     const tmpBase = path.resolve(process.cwd(), `temp-test-direct-behav-a-${Date.now()}`);
     const tmpRepo = path.join(tmpBase, "repo");
@@ -688,6 +654,12 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     fs.mkdirSync(tmpRepo, { recursive: true });
     fs.mkdirSync(tmpCheckpoints, { recursive: true });
     fs.mkdirSync(tmpThreads, { recursive: true });
+    execSync("git init", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.email "agent-test@example.com"', { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.name "Agent Test"', { cwd: tmpRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(tmpRepo, "README.md"), "# test\n", "utf8");
+    execSync("git add README.md", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git commit -m "init"', { cwd: tmpRepo, stdio: "ignore" });
 
     const prevMode = process.env.TASK_EXECUTOR_MODE;
     const prevThreadsDir = process.env.THREADS_DIR;
@@ -715,18 +687,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         branchName: "feat/direct-behav-a",
         status: "active",
         enableGitOps: false,
-        milestones: [
-          {
-            id: "M1",
-            title: "Add greeting module",
-            description: "Write src/greeting.ts",
-            plannedFiles: ["src/greeting.ts"],
-            acceptanceCriteria: [{ id: "AC-1", assertion: "src/greeting.ts exists" }],
-            status: "pending",
-            builderIterations: 0,
-            criticRounds: 0,
-          },
-        ],
+        milestones: [],
         currentMilestoneIndex: 0,
         checkpoints: [],
         ambiguityFlags: [],
@@ -737,8 +698,8 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
 
       let towerCalls = 0;
       let modelCalls = 0;
-      const seenPrompts: string[] = [];
-      let capturedGateResult: FinishGateResult | undefined;
+      let seenUserGoal = "";
+      let verifierRan = false;
 
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpRepo,
@@ -747,55 +708,49 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           towerCalls += 1;
           return { status: "completed", diff: "+tower should not run" };
         },
-        directGenerate: async (req) => {
+        agentModelClient: async (req) => {
           modelCalls += 1;
-          seenPrompts.push(req.prompt);
           if (modelCalls === 1) {
+            const userMsg = req.messages[1];
+            seenUserGoal = typeof userMsg?.content === "string" ? userMsg.content : "";
             return {
-              text: JSON.stringify({
-                writes: [{ path: "PLAN.md", content: "# PLAN\n- src/greeting.ts\n" }],
-                message: "Plan written",
-              }),
-              model: req.model,
-              promptTokens: 200,
-              outputTokens: 40,
-            };
-          }
-          if (modelCalls <= READ_ONLY_TURN_CAP) {
-            return {
-              text: JSON.stringify({
-                read: "PLAN.md",
-                message: `Exploring turn ${modelCalls}`,
-              }),
-              model: req.model,
-              promptTokens: 150,
-              outputTokens: 25,
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/greeting.ts",
+                    content:
+                      "export function greet(name: string): string {\n  return `Hello, ${name}`;\n}\n",
+                  }),
+                  arguments: {
+                    path: "src/greeting.ts",
+                    content:
+                      "export function greet(name: string): string {\n  return `Hello, ${name}`;\n}\n",
+                  },
+                },
+              ],
+              usage: { promptTokens: 200, completionTokens: 40, totalTokens: 240 },
+              model: "test-model",
             };
           }
           return {
-            text: JSON.stringify({
-              writes: [
-                {
-                  path: "src/greeting.ts",
-                  content:
-                    "export function greet(name: string): string {\n  return `Hello, ${name}`;\n}\n",
-                },
-              ],
-              message: "Created src/greeting.ts. FINISH",
-            }),
-            model: req.model,
-            promptTokens: 250,
-            outputTokens: 60,
+            content: "Created src/greeting.ts exporting greet(name).",
+            toolCalls: [],
+            usage: { promptTokens: 250, completionTokens: 60, totalTokens: 310 },
+            model: "test-model",
           };
         },
-        directHooks: {
-          finish: (gateCtx) => {
-            capturedGateResult = runFinishGate(gateCtx, {
-              run: () => ({ status: 0, output: "ok" }),
-              format: () => {},
-            });
-            return capturedGateResult;
-          },
+        agentVerifier: ({ repoRoot }) => {
+          verifierRan = true;
+          const exists = fs.existsSync(path.join(repoRoot, "src", "greeting.ts"));
+          return {
+            ok: exists,
+            changedFiles: exists ? ["src/greeting.ts"] : [],
+            summary: exists ? "Verified src/greeting.ts" : "Missing file",
+            output: "",
+          };
         },
       });
 
@@ -809,33 +764,21 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         "completed",
         `expected completed, got ${result.status}: ${result.errorSummary}`
       );
-      assert.ok(
-        modelCalls >= READ_ONLY_TURN_CAP + 1,
-        "production modelTurn must run through exploration into build"
-      );
-      assert.ok(
-        seenPrompts.some((p) => p.includes("Create src/greeting.ts exporting greet(name)")),
-        "task goal must reach the production modelTurn prompt"
+      assert.equal(modelCalls, 2, "agent loop must run write turn then finish turn");
+      assert.equal(
+        seenUserGoal,
+        "Create src/greeting.ts exporting greet(name)",
+        "whole task goal must reach the agent loop as messages[1]"
       );
 
       const writtenPath = path.join(tmpRepo, "src", "greeting.ts");
       assert.equal(
         fs.existsSync(writtenPath),
         true,
-        "direct loop must write src/greeting.ts on disk"
+        "agent loop must write src/greeting.ts on disk"
       );
       assert.match(fs.readFileSync(writtenPath, "utf8"), /export function greet/);
-      assert.ok(
-        result.milestones[0].modifiedFiles?.includes("src/greeting.ts"),
-        "changed files must be recorded on the milestone"
-      );
-
-      assert.ok(capturedGateResult, "direct finish gate must have executed");
-      assert.equal(capturedGateResult.ok, true, "finish gate result must pass");
-      assert.ok(
-        capturedGateResult.results.length >= 3,
-        "finish gate must run its verification steps"
-      );
+      assert.equal(verifierRan, true, "agent verifier must have executed");
 
       assert.ok(
         (result.tokenEconomics?.promptTokens ?? 0) > 0,
@@ -846,12 +789,12 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         "real output tokens must be recorded"
       );
       assert.ok(
-        result.journal.some((j) => j.action === "direct:mutation"),
-        "direct loop mutations must emit into the unified task journal stream"
+        result.journal.some((j) => j.action === "agent:tool_result"),
+        "agent loop tool events must emit into the unified task journal stream"
       );
       assert.ok(
-        result.journal.some((j) => j.action === "direct:finish"),
-        "direct loop finish event must emit into the unified task journal stream"
+        result.journal.some((j) => j.action === "agent:finished"),
+        "agent loop finish event must emit into the unified task journal stream"
       );
     } finally {
       if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
@@ -908,15 +851,9 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
             diff: "+export const tower = true;",
           };
         },
-        directGenerate: async () => {
+        agentModelClient: async () => {
           directInvoked = true;
           throw new Error("Direct loop must never run when flag is unset");
-        },
-        directHooks: {
-          modelTurn: () => {
-            directInvoked = true;
-            return { message: "FINISH" };
-          },
         },
       });
 
@@ -982,10 +919,17 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       const directRes = await supervisor.executeTaskWithRecovery(makeTask("task-hollow-direct"), {
         repoRoot: tmpRepo,
         stepExecutor: async () => ({ status: "completed", diff: "+unused" }),
-        directHooks: {
-          modelTurn: async () => ({ message: "FINISH" }),
-          finish: () => ({ ok: true, blocked: false, results: [] }),
-        },
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        }),
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: [],
+          summary: "stub",
+          output: "",
+        }),
       });
       assert.equal(directRes.status, "failed", "zero-evidence direct run must fail");
       assert.equal(directRes.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
@@ -1016,8 +960,8 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     }
   });
 
-  it("Test 6: two sequential direct-loop invocations for one task start the second in building mode (no runway)", async () => {
-    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-runway-once-${Date.now()}`);
+  it("direct mode runs agent loop ONCE for the whole task goal without per-milestone decomposition or retries", async () => {
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-once-${Date.now()}`);
     const tmpRepo = path.join(tmpBase, "repo");
     const tmpCheckpoints = path.join(tmpBase, "checkpoints");
     fs.mkdirSync(tmpRepo, { recursive: true });
@@ -1028,10 +972,10 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     try {
       const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
       const task: TaskManifest = {
-        taskId: `task-runway-once-${Date.now()}`,
-        goal: "Complete M1 then M2 without repeating read-only runway",
+        taskId: `task-direct-once-${Date.now()}`,
+        goal: "Write both src/step1.ts and src/step2.ts in one agent run",
         toolchain: "node:22",
-        branchName: "feat/runway-once",
+        branchName: "feat/direct-once",
         status: "active",
         enableGitOps: false,
         milestones: [
@@ -1064,53 +1008,319 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         updatedAt: new Date().toISOString(),
       };
 
-      const contextsByInvocation: string[][] = [];
-      let currentInvocation = -1;
+      let runStarts = 0;
+      let turnCount = 0;
 
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpRepo,
         stepExecutor: async () => {
           throw new Error("Tower stepExecutor must not run in direct mode");
         },
-        directHooks: {
-          modelTurn: async (turn, context) => {
-            if (turn === 1) {
-              currentInvocation += 1;
-              contextsByInvocation.push([]);
-            }
-            contextsByInvocation[currentInvocation].push(context);
-            if (currentInvocation === 0) {
-              // M1: write step1.ts and finish on turn 1.
-              return {
-                writes: [{ path: "src/step1.ts", content: "export const step1 = 1;\n" }],
-                message: "M1 done. FINISH",
-              };
-            }
-            // M2: first turn should already be BUILDING (no read-only runway).
-            if (turn === 1) {
-              // Verify a read-only plan on M2 turn 1 is rejected because exploration is already closed.
-              return { read: "src/step1.ts" };
-            }
+        agentModelClient: async (req) => {
+          turnCount += 1;
+          if (req.messages.length === 2) {
+            runStarts += 1;
+          }
+          if (turnCount === 1) {
             return {
-              writes: [{ path: "src/step2.ts", content: "export const step2 = 2;\n" }],
-              message: "M2 done. FINISH",
+              content: "",
+              toolCalls: [
+                {
+                  id: "c1",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/step1.ts",
+                    content: "export const step1 = 1;\n",
+                  }),
+                  arguments: { path: "src/step1.ts", content: "export const step1 = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
             };
-          },
-          finish: () => ({ ok: true, blocked: false, results: [] }),
+          }
+          if (turnCount === 2) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "c2",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/step2.ts",
+                    content: "export const step2 = 2;\n",
+                  }),
+                  arguments: { path: "src/step2.ts", content: "export const step2 = 2;\n" },
+                },
+              ],
+              usage: { promptTokens: 120, completionTokens: 20, totalTokens: 140 },
+            };
+          }
+          return {
+            content: "Wrote both src/step1.ts and src/step2.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 140, completionTokens: 20, totalTokens: 160 },
+          };
         },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/step1.ts", "src/step2.ts"],
+          summary: "Verified both files",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "completed");
-      assert.equal(contextsByInvocation.length, 2, "must execute two direct-loop invocations");
-      // First invocation starts with READ-ONLY EXPLORATION (1/10).
-      assert.match(contextsByInvocation[0][0], /READ-ONLY EXPLORATION \(1\/10\)/);
-      // Second invocation starts immediately in BUILDING mode (no read-only runway).
-      assert.match(contextsByInvocation[1][0], /BUILDING:/);
-      assert.equal(/READ-ONLY EXPLORATION/.test(contextsByInvocation[1][0]), false);
-      // And M2 turn 1's read-only plan was rejected as exploration-closed.
-      assert.match(contextsByInvocation[1][1], /Exploration closed:/);
+      assert.equal(runStarts, 1, "direct mode must run runAgentLoop ONCE for the whole task");
       assert.equal(fs.existsSync(path.join(tmpRepo, "src", "step1.ts")), true);
       assert.equal(fs.existsSync(path.join(tmpRepo, "src", "step2.ts")), true);
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("direct mode parks loudly when end-of-task gitOps commit fails and HEAD did not advance", async () => {
+    const { WorkerGitOps } = await import("../lib/git/workerGitOps.js");
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-commit-fail-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    execSync("git init", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.email "agent-test@example.com"', { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.name "Agent Test"', { cwd: tmpRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+    execSync("git add README.md", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git commit -m "init"', { cwd: tmpRepo, stdio: "ignore" });
+
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      const task: TaskManifest = {
+        taskId: `task-direct-commit-fail-${Date.now()}`,
+        goal: "Write src/fail-commit.ts",
+        toolchain: "node:22",
+        branchName: "feat/direct-commit-fail",
+        status: "active",
+        enableGitOps: true,
+        gitOpsBranchCreated: true,
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const failingGitOps = new WorkerGitOps({
+        runId: task.taskId,
+        repoDir: tmpRepo,
+        pushConfigured: false,
+        commandRunner: async (_file, args) => {
+          if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
+            return { exitCode: 0, stdout: "feat/direct-commit-fail\n", stderr: "" };
+          }
+          if (args[0] === "add") {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "commit") {
+            return { exitCode: 1, stdout: "", stderr: "simulated commit hook failure" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      });
+
+      let turn = 0;
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        gitOps: failingGitOps,
+        agentModelClient: async () => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "c_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/fail-commit.ts",
+                    content: "export const ok = true;\n",
+                  }),
+                  arguments: { path: "src/fail-commit.ts", content: "export const ok = true;\n" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+            };
+          }
+          return {
+            content: "Wrote src/fail-commit.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 120, completionTokens: 15, totalTokens: 135 },
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/fail-commit.ts"],
+          summary: "Verified src/fail-commit.ts",
+          output: "",
+          testGatePassed: true,
+        }),
+      });
+
+      assert.equal(result.status, "parked", "failed end-of-task commit must park, not complete");
+      assert.match(
+        result.parkedReason || "",
+        /simulated commit hook failure/,
+        "parkedReason must include the commit error details"
+      );
+      assert.ok(
+        result.journal.some((j) => j.action === "commit-failed"),
+        "journal must record the commit failure"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("direct mode captures advanced HEAD SHA if model committed itself and skips duplicate gitOps.runGateTest when verifier already passed runTestGate", async () => {
+    const { WorkerGitOps } = await import("../lib/git/workerGitOps.js");
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-dedup-gate-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    execSync("git init", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.email "agent-test@example.com"', { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git config user.name "Agent Test"', { cwd: tmpRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+    execSync("git add README.md", { cwd: tmpRepo, stdio: "ignore" });
+    execSync('git commit -m "init"', { cwd: tmpRepo, stdio: "ignore" });
+
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      const task: TaskManifest = {
+        taskId: `task-direct-dedup-gate-${Date.now()}`,
+        goal: "Write src/dedup.ts and finish",
+        toolchain: "node:22",
+        branchName: "feat/direct-dedup-gate",
+        status: "active",
+        enableGitOps: true,
+        gitOpsBranchCreated: true,
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let runGateTestCalls = 0;
+      const scriptedGitOps = new WorkerGitOps({
+        runId: task.taskId,
+        repoDir: tmpRepo,
+        pushConfigured: false,
+        commandRunner: async (_file, args) => {
+          if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") {
+            return { exitCode: 0, stdout: "feat/direct-dedup-gate\n", stderr: "" };
+          }
+          if (args[0] === "add") {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (args[0] === "commit") {
+            // Simulate stageAndCommit failing/returning no SHA after model already committed
+            return { exitCode: 1, stdout: "", stderr: "nothing to commit" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      });
+      scriptedGitOps.stageAndCommit = async () => ({
+        commitSha: "",
+        shortSha: "",
+        eventMarkdown: "nothing staged",
+      });
+      scriptedGitOps.runGateTest = async () => {
+        runGateTestCalls += 1;
+        throw new Error("gitOps.runGateTest must not run twice on direct completion");
+      };
+
+      let turn = 0;
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        gitOps: scriptedGitOps,
+        agentModelClient: async () => {
+          turn += 1;
+          if (turn === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "c_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/dedup.ts",
+                    content: "export const dedup = 1;\n",
+                  }),
+                  arguments: { path: "src/dedup.ts", content: "export const dedup = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+            };
+          }
+          if (turn === 2) {
+            // Simulate the model committing via run_command
+            execSync("git add src/dedup.ts", { cwd: tmpRepo, stdio: "ignore" });
+            execSync('git commit -m "in-loop commit"', { cwd: tmpRepo, stdio: "ignore" });
+          }
+          return {
+            content: "Wrote src/dedup.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 120, completionTokens: 15, totalTokens: 135 },
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/dedup.ts"],
+          summary: "Verified 1 changed file(s) (1 passed, 0 failed).",
+          output: "",
+          testGatePassed: true,
+        }),
+      });
+
+      const expectedHead = execSync("git rev-parse HEAD", {
+        cwd: tmpRepo,
+        encoding: "utf8",
+      }).trim();
+
+      assert.equal(
+        result.status,
+        "completed",
+        `expected completed, got ${result.status}: ${result.errorSummary}`
+      );
+      assert.equal(
+        runGateTestCalls,
+        0,
+        "gitOps.runGateTest must not run a second time when direct verifier passed runTestGate"
+      );
+      assert.equal(result.gatePassed, true);
+      assert.ok(
+        result.journal.some(
+          (j) =>
+            j.action === "commit" &&
+            (j.data as { commitSha?: string } | undefined)?.commitSha === expectedHead
+        ),
+        "supervisor must capture advanced HEAD SHA when model committed itself"
+      );
     } finally {
       if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
       else delete process.env.TASK_EXECUTOR_MODE;

@@ -1,19 +1,13 @@
-import {
-  runDirectLoop,
-  type DirectLoopHooks,
-  type DirectLoopRunResult,
-} from "../subagents/directLoop";
+import { runAgentLoop, type AgentLoopOptions, type AgentRunResult } from "../agent/loop";
 
 /**
- * Flag router for task dispatch (Phase 1 of the anchored task loop).
+ * Flag router for task dispatch.
  *
- * TASK_EXECUTOR_MODE=direct  -> anchored direct loop (runDirectLoop)
+ * TASK_EXECUTOR_MODE=direct  -> clean-sheet agent loop (runAgentLoop)
  * anything else (default)    -> tower
  *
- * This hook is intentionally tiny and side-effect free: it never changes the
- * tower path, the inAppSupervisor/productionDrain liveness behavior, or the
- * host-tool prohibitions. It only decides which executor entrypoint a task
- * dispatch uses.
+ * This router never modifies the tower path. It only selects which executor
+ * entrypoint handles a task dispatch.
  */
 
 export const DIRECT_MODE_FLAG = "TASK_EXECUTOR_MODE";
@@ -22,26 +16,24 @@ export const DEFAULT_EXECUTOR_MODE = "tower";
 export type ExecutorMode = "tower" | "direct";
 
 export interface ExecutorRouteRequest {
-  /** Absolute worktree/cwd the task runs in. */
+  /** Absolute worktree root the task runs in. */
   cwd: string;
   /** Stable task identifier surfaced on stream events. */
   taskId: string;
-  /** Task/milestone goal passed into the direct loop's turn planner context. */
-  goal?: string;
-  /** When true, starts the direct loop directly in building mode (skipping the read-only runway). */
-  skipExplorationRunway?: boolean;
-  /** Per-run options for the direct loop; ignored by the tower path. */
-  directHooks?: DirectLoopHooks;
+  /** Whole task goal passed as the initial user message in direct mode. */
+  goal: string;
+  /** Per-run options for the clean-sheet agent loop; ignored by the tower path. */
+  agentOptions?: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">>;
   /** Mode override for tests; falls back to the environment variable. */
   mode?: ExecutorMode;
 }
 
 export interface ExecutorRoute {
   mode: ExecutorMode;
-  /** True when this route is handled by the direct loop. */
+  /** True when this route is handled by the direct agent loop. */
   isDirect: boolean;
-  /** Runs the direct loop. Only present when mode === "direct". */
-  runDirect?: () => Promise<DirectLoopRunResult>;
+  /** Runs the direct agent loop once for the whole task goal. Only present when mode === "direct". */
+  runDirect?: () => Promise<AgentRunResult>;
 }
 
 /** Reads the flag from the environment, normalizing to a known executor mode. */
@@ -51,8 +43,8 @@ export function readExecutorMode(env: NodeJS.ProcessEnv = process.env): Executor
 }
 
 /**
- * Routes a task dispatch to the direct loop when the flag asks for it.
- * Never throws: an unusable flag simply keeps the tower default.
+ * Routes a task dispatch to the clean-sheet agent loop when TASK_EXECUTOR_MODE=direct.
+ * Never throws: an unset or unrecognized flag keeps the tower default.
  */
 export function routeTaskExecutor(
   req: ExecutorRouteRequest,
@@ -66,14 +58,10 @@ export function routeTaskExecutor(
     mode: "direct",
     isDirect: true,
     runDirect: () =>
-      runDirectLoop(
-        {
-          cwd: req.cwd,
-          taskId: req.taskId,
-          goal: req.goal,
-          skipExplorationRunway: req.skipExplorationRunway,
-        },
-        req.directHooks || {}
-      ),
+      runAgentLoop({
+        ...(req.agentOptions || {}),
+        worktreeRoot: req.cwd,
+        taskGoal: req.goal,
+      }),
   };
 }
