@@ -115,7 +115,7 @@ test("10 read-only turns allow no writes; the forced start-building injection fi
   assert.equal(turnInjectionForTurn(state.turn, state), null, "injected once only");
 });
 
-test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations, FINISH runs the gate", () => {
+test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations, FINISH runs the gate", async () => {
   const root = tmpRoot();
   const plans: DirectTurnPlan[] = Array.from({ length: 12 }, () => ({
     writes: [{ path: "src/app.ts", content: "export const a = 1;\n" }],
@@ -127,8 +127,8 @@ test("loop run: writes stay blocked until the cap, WIP commits every 3 mutations
   let gateCalls = 0;
   const seenContexts: string[] = [];
 
-  const { state, finish } = runDirectLoop(
-    { cwd: root, taskId: "t1" },
+  const { state, finish } = await runDirectLoop(
+    { cwd: root, taskId: "t1", goal: "Implement src/app.ts" },
     {
       maxTurns: 14,
       modelTurn: (turn, context) => {
@@ -301,4 +301,64 @@ test("two consecutive identical gate failure signatures park the run as blocked"
   assert.equal(fresh.record(failing("line A")), false);
   assert.equal(fresh.record(failing("line B")), false);
   assert.equal(fresh.record(failing("line C")), false);
+});
+
+test("runDirectLoop rejects loudly when modelTurn hook is absent (never returns empty-plan success)", async () => {
+  const root = tmpRoot();
+  await assert.rejects(
+    async () => {
+      await runDirectLoop({ cwd: root, taskId: "t-missing-hook", goal: "Do work" }, {});
+    },
+    /requires a modelTurn hook/i,
+    "missing modelTurn must be a hard failure"
+  );
+});
+
+test("production direct modelTurn forwards goal into prompt, parses think+JSON plan, and records token usage", async () => {
+  const { createProductionDirectModelTurn, parseDirectTurnPlan } =
+    await import("../lib/subagents/directModelTurn");
+  const seenPrompts: string[] = [];
+  const observedUsage: Array<{ promptTokens: number; outputTokens: number }> = [];
+
+  const parsed = parseDirectTurnPlan(
+    '<think>planning</think>\n```json\n{"writes":[{"path":"PLAN.md","content":"# Plan\\n"}],"message":"wrote plan"}\n```'
+  );
+  assert.equal(parsed.writes?.[0]?.path, "PLAN.md");
+  assert.equal(parsed.message, "wrote plan");
+
+  const { modelTurn, getUsage } = createProductionDirectModelTurn({
+    goal: "Create hello.ts exporting greeting",
+    cwd: tmpRoot(),
+    taskId: "t-prod-turn",
+    model: "test-model",
+    generate: async (req) => {
+      seenPrompts.push(req.prompt);
+      return {
+        text: JSON.stringify({
+          writes: [{ path: "PLAN.md", content: "# PLAN\n- hello.ts\n" }],
+          message: "PLAN written",
+        }),
+        model: req.model,
+        promptTokens: 320,
+        outputTokens: 85,
+      };
+    },
+    onUsage: (u) => {
+      observedUsage.push({ promptTokens: u.promptTokens, outputTokens: u.outputTokens });
+    },
+  });
+
+  const plan = await modelTurn(1, "taskId=t-prod-turn turn=1");
+  assert.equal(seenPrompts.length, 1);
+  assert.match(seenPrompts[0], /Create hello\.ts exporting greeting/);
+  assert.equal(plan.writes?.[0]?.path, "PLAN.md");
+  assert.equal(observedUsage.length, 1);
+  assert.deepEqual(observedUsage[0], { promptTokens: 320, outputTokens: 85 });
+  assert.deepEqual(getUsage(), {
+    rounds: 1,
+    promptTokens: 320,
+    outputTokens: 85,
+    roundPromptTokens: [320],
+    model: "test-model",
+  });
 });
