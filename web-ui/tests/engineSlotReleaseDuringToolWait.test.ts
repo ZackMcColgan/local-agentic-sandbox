@@ -155,6 +155,7 @@ describe("engine slot release during tool waits (#129 P5-B)", () => {
             status: "ok",
             protocolVersion: PROTOCOL_VERSION,
             bridgeSourceSha256: manifest.bridgeSourceSha256,
+            protocolContractSha256: manifest.protocolContractSha256,
           })
         );
         return;
@@ -896,6 +897,7 @@ describe("slot scheduler overlap cap and workspace isolation (R1 + R5)", () => {
             status: "ok",
             protocolVersion: PROTOCOL_VERSION,
             bridgeSourceSha256: manifest.bridgeSourceSha256,
+            protocolContractSha256: manifest.protocolContractSha256,
           })
         );
         return;
@@ -1003,6 +1005,7 @@ describe("slot scheduler overlap cap and workspace isolation (R1 + R5)", () => {
               status: "ok",
               protocolVersion: PROTOCOL_VERSION,
               bridgeSourceSha256: manifest.bridgeSourceSha256,
+              protocolContractSha256: manifest.protocolContractSha256,
             })
           );
           return;
