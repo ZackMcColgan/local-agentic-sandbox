@@ -19,7 +19,9 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function initTempGitRepo(dir: string): void {
+function initTempGitRepo(dir: string): string {
+  const originDir = makeTempDir("item2-origin-");
+  execFileSync("git", ["init", "--bare", originDir], { stdio: "pipe" });
   execFileSync("git", ["init", "-b", "develop"], { cwd: dir, stdio: "pipe" });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "pipe" });
   execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir, stdio: "pipe" });
@@ -39,16 +41,19 @@ function initTempGitRepo(dir: string): void {
   );
   execFileSync("git", ["add", "."], { cwd: dir, stdio: "pipe" });
   execFileSync("git", ["commit", "-m", "initial commit"], { cwd: dir, stdio: "pipe" });
-  // Add an unreachable origin remote to simulate zero port-443 egress in web-ui pod
-  execFileSync("git", ["remote", "add", "origin", "https://127.0.0.1:1/unreachable.git"], {
+  // Wire origin to a local bare repo (zero external network egress, supports fetch-first worktree base).
+  execFileSync("git", ["remote", "add", "origin", originDir], {
     cwd: dir,
     stdio: "pipe",
   });
+  execFileSync("git", ["push", "-u", "origin", "develop"], { cwd: dir, stdio: "pipe" });
+  return originDir;
 }
 
 describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => {
   it("1. launchTask creates isolated worktree/branch without outbound egress even when shared workspace is dirty", async () => {
     const dirtyRepo = makeTempDir("item2-dirty-ws-");
+    let localOriginDir: string | undefined;
     const threadsDir = makeTempDir("item2-threads-");
     const checkpointsDir = makeTempDir("item2-ckpt-");
     const origWorkspaceDir = process.env.WORKSPACE_DIR;
@@ -64,7 +69,7 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
         stderr: "",
         passed: true,
       });
-      initTempGitRepo(dirtyRepo);
+      localOriginDir = initTempGitRepo(dirtyRepo);
       // Make shared /workspace durably dirty like prod (M retryAfter.mjs + untracked file)
       fs.writeFileSync(
         path.join(dirtyRepo, "retryAfter.mjs"),
@@ -155,6 +160,7 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
       if (origCheckpointsDir === undefined) delete process.env.CHECKPOINTS_DIR;
       else process.env.CHECKPOINTS_DIR = origCheckpointsDir;
       fs.rmSync(dirtyRepo, { recursive: true, force: true });
+      if (localOriginDir) fs.rmSync(localOriginDir, { recursive: true, force: true });
       fs.rmSync(threadsDir, { recursive: true, force: true });
       fs.rmSync(checkpointsDir, { recursive: true, force: true });
     }
