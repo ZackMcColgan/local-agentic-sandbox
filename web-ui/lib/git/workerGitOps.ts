@@ -48,9 +48,16 @@ export interface IsolatedWorktreeResult {
 }
 
 /**
- * Provisions an isolated per-job git worktree from local refs (origin/develop,
- * develop, or HEAD) without requiring outbound network fetch or a clean shared
- * workspace. Idempotent when resuming an existing task worktree.
+ * Provisions an isolated per-job git worktree.
+ *
+ * Fresh-pull discipline (matching WorkerGitOps.createAndSwitchBranch):
+ * - When an `origin` remote is configured, fetches `origin` `develop` first and
+ *   branches from the freshly fetched `origin/develop` ref. If the fetch fails
+ *   (e.g. offline, unreachable remote, missing ref), fails loudly rather than
+ *   silently branching from a stale local ref.
+ * - When no `origin` remote is configured (e.g. isolated local-only repos in
+ *   tests), falls back to local `develop` or `HEAD`.
+ * - Idempotent when resuming an existing task worktree (`reused: true`).
  */
 export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): IsolatedWorktreeResult {
   const { baseRepoDir, taskId, branchName } = options;
@@ -81,19 +88,65 @@ export function ensureIsolatedWorktree(options: IsolatedWorktreeOptions): Isolat
 
   let localRef = "HEAD";
   let baseSha: string | undefined;
-  for (const candidate of ["origin/develop", "develop", "HEAD"]) {
+
+  let originUrl = "";
+  try {
+    originUrl = execFileSync("git", ["remote", "get-url", "origin"], {
+      cwd: baseRepoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    originUrl = "";
+  }
+
+  if (originUrl) {
     try {
-      const sha = execFileSync("git", ["rev-parse", "--verify", candidate], {
+      execFileSync("git", ["fetch", "origin", "+refs/heads/develop:refs/remotes/origin/develop"], {
+        cwd: baseRepoDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 60_000,
+      });
+    } catch (err: unknown) {
+      const e = err as { stderr?: string | Buffer; stdout?: string | Buffer; message?: string };
+      const detail = String(e?.stderr || e?.stdout || e?.message || err).trim();
+      throw new Error(
+        `Bootstrap failed: git fetch origin develop failed (refusing to branch worktree from stale ref): ${detail}`
+      );
+    }
+
+    try {
+      const sha = execFileSync("git", ["rev-parse", "--verify", "origin/develop"], {
         cwd: baseRepoDir,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
-      if (sha) {
-        localRef = candidate;
-        baseSha = sha;
-        break;
+      if (!sha) {
+        throw new Error("empty SHA returned for origin/develop");
       }
-    } catch {}
+      localRef = "origin/develop";
+      baseSha = sha;
+    } catch (err: unknown) {
+      const e = err as { stderr?: string | Buffer; stdout?: string | Buffer; message?: string };
+      const detail = String(e?.stderr || e?.stdout || e?.message || err).trim();
+      throw new Error(`Bootstrap failed: cannot resolve origin/develop after fetch: ${detail}`);
+    }
+  } else {
+    for (const candidate of ["develop", "HEAD"]) {
+      try {
+        const sha = execFileSync("git", ["rev-parse", "--verify", candidate], {
+          cwd: baseRepoDir,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        if (sha) {
+          localRef = candidate;
+          baseSha = sha;
+          break;
+        }
+      } catch {}
+    }
   }
 
   execFileSync("git", ["worktree", "add", "-B", branchName, worktreePath, localRef], {

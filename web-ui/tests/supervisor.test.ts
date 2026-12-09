@@ -8,7 +8,10 @@ import {
   createOvernightGraph,
   createProductionStepExecutor,
   dispatchTaskExecutor,
+  ZERO_EVIDENCE_COMPLETION_REASON,
 } from "../lib/subagents/supervisor.js";
+import { READ_ONLY_TURN_CAP } from "../lib/subagents/directLoop.js";
+import { runFinishGate, type FinishGateResult } from "../lib/subagents/directFinishGate.js";
 import { TaskManifest, Milestone } from "../lib/subagents/types.js";
 import { WorkerPool } from "../lib/subagents/workerPool.js";
 
@@ -85,6 +88,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           return {
             status: "completed",
             gitSha: `commit-${m.id}-${attempt}`,
+            diff: `+// completed ${m.id}`,
           };
         },
       });
@@ -186,6 +190,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         stepExecutor: async (m) => ({
           status: "completed",
           gitSha: `sha-${m.id}-final`,
+          diff: `+// completed ${m.id}`,
         }),
       });
 
@@ -575,7 +580,9 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           gitSha: "sha-no-usage",
         }),
       });
-      assert.equal(resNoUsage.status, "completed");
+      // Adjusted for completion-truth guard: zero diff + zero tokens + zero justification must fail.
+      assert.equal(resNoUsage.status, "failed");
+      assert.equal(resNoUsage.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
       const zeroRollup = store.getTokenEconomics(threadNoUsage.id);
       assert.deepEqual(zeroRollup, { rounds: 0, promptTokens: 0, outputTokens: 0, compactions: 0 });
     } finally {
@@ -637,6 +644,375 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     } finally {
       if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
       else delete process.env.TASK_EXECUTOR_MODE;
+    }
+  });
+
+  it("dispatchTaskExecutor: missing modelTurn override in direct mode fails hard", () => {
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+    try {
+      const task: TaskManifest = {
+        taskId: "task-dispatch-missing-hook",
+        goal: "Missing modelTurn must throw",
+        toolchain: "node:22",
+        branchName: "feat/dispatch-missing-hook",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      assert.throws(
+        () =>
+          dispatchTaskExecutor(task, {
+            directHooks: { modelTurn: undefined },
+          }),
+        /requires a modelTurn hook/i,
+        "production direct dispatch must never silently run with a missing modelTurn"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+    }
+  });
+
+  it("behavioral (a): TASK_EXECUTOR_MODE=direct invokes direct loop with production modelTurn, writes changed file, emits to unified stream, and produces gate result", async () => {
+    const { ThreadStore } = await import("../lib/threads/threadStore.js");
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-behav-a-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    const tmpThreads = path.join(tmpBase, "threads");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    fs.mkdirSync(tmpThreads, { recursive: true });
+
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    const prevThreadsDir = process.env.THREADS_DIR;
+    process.env.TASK_EXECUTOR_MODE = "direct";
+    process.env.THREADS_DIR = tmpThreads;
+
+    try {
+      const store = new ThreadStore(tmpThreads);
+      const thread = store.createThread({
+        id: `thread-direct-a-${Date.now()}`,
+        title: "Direct dispatch behavioral test",
+        isTest: true,
+      });
+
+      const supervisor = new OvernightSupervisor({
+        checkpointDirectory: tmpCheckpoints,
+        threadsDirectory: tmpThreads,
+      });
+
+      const task: TaskManifest = {
+        taskId: `task-direct-a-${Date.now()}`,
+        threadId: thread.id,
+        goal: "Create src/greeting.ts exporting greet(name)",
+        toolchain: "node:22",
+        branchName: "feat/direct-behav-a",
+        status: "active",
+        enableGitOps: false,
+        milestones: [
+          {
+            id: "M1",
+            title: "Add greeting module",
+            description: "Write src/greeting.ts",
+            plannedFiles: ["src/greeting.ts"],
+            acceptanceCriteria: [{ id: "AC-1", assertion: "src/greeting.ts exists" }],
+            status: "pending",
+            builderIterations: 0,
+            criticRounds: 0,
+          },
+        ],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let towerCalls = 0;
+      let modelCalls = 0;
+      const seenPrompts: string[] = [];
+      let capturedGateResult: FinishGateResult | undefined;
+
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
+        threadsDirectory: tmpThreads,
+        stepExecutor: async () => {
+          towerCalls += 1;
+          return { status: "completed", diff: "+tower should not run" };
+        },
+        directGenerate: async (req) => {
+          modelCalls += 1;
+          seenPrompts.push(req.prompt);
+          if (modelCalls === 1) {
+            return {
+              text: JSON.stringify({
+                writes: [{ path: "PLAN.md", content: "# PLAN\n- src/greeting.ts\n" }],
+                message: "Plan written",
+              }),
+              model: req.model,
+              promptTokens: 200,
+              outputTokens: 40,
+            };
+          }
+          if (modelCalls <= READ_ONLY_TURN_CAP) {
+            return {
+              text: JSON.stringify({
+                read: "PLAN.md",
+                message: `Exploring turn ${modelCalls}`,
+              }),
+              model: req.model,
+              promptTokens: 150,
+              outputTokens: 25,
+            };
+          }
+          return {
+            text: JSON.stringify({
+              writes: [
+                {
+                  path: "src/greeting.ts",
+                  content:
+                    "export function greet(name: string): string {\n  return `Hello, ${name}`;\n}\n",
+                },
+              ],
+              message: "Created src/greeting.ts. FINISH",
+            }),
+            model: req.model,
+            promptTokens: 250,
+            outputTokens: 60,
+          };
+        },
+        directHooks: {
+          finish: (gateCtx) => {
+            capturedGateResult = runFinishGate(gateCtx, {
+              run: () => ({ status: 0, output: "ok" }),
+              format: () => {},
+            });
+            return capturedGateResult;
+          },
+        },
+      });
+
+      assert.equal(
+        towerCalls,
+        0,
+        "tower stepExecutor must be skipped when TASK_EXECUTOR_MODE=direct"
+      );
+      assert.equal(
+        result.status,
+        "completed",
+        `expected completed, got ${result.status}: ${result.errorSummary}`
+      );
+      assert.ok(
+        modelCalls >= READ_ONLY_TURN_CAP + 1,
+        "production modelTurn must run through exploration into build"
+      );
+      assert.ok(
+        seenPrompts.some((p) => p.includes("Create src/greeting.ts exporting greet(name)")),
+        "task goal must reach the production modelTurn prompt"
+      );
+
+      const writtenPath = path.join(tmpRepo, "src", "greeting.ts");
+      assert.equal(
+        fs.existsSync(writtenPath),
+        true,
+        "direct loop must write src/greeting.ts on disk"
+      );
+      assert.match(fs.readFileSync(writtenPath, "utf8"), /export function greet/);
+      assert.ok(
+        result.milestones[0].modifiedFiles?.includes("src/greeting.ts"),
+        "changed files must be recorded on the milestone"
+      );
+
+      assert.ok(capturedGateResult, "direct finish gate must have executed");
+      assert.equal(capturedGateResult.ok, true, "finish gate result must pass");
+      assert.ok(
+        capturedGateResult.results.length >= 3,
+        "finish gate must run its verification steps"
+      );
+
+      assert.ok(
+        (result.tokenEconomics?.promptTokens ?? 0) > 0,
+        "real prompt tokens must be recorded"
+      );
+      assert.ok(
+        (result.tokenEconomics?.outputTokens ?? 0) > 0,
+        "real output tokens must be recorded"
+      );
+      assert.ok(
+        result.journal.some((j) => j.action === "direct:mutation"),
+        "direct loop mutations must emit into the unified task journal stream"
+      );
+      assert.ok(
+        result.journal.some((j) => j.action === "direct:finish"),
+        "direct loop finish event must emit into the unified task journal stream"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      if (prevThreadsDir !== undefined) process.env.THREADS_DIR = prevThreadsDir;
+      else delete process.env.THREADS_DIR;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("behavioral (b): TASK_EXECUTOR_MODE unset never invokes the direct loop and executes the tower stepExecutor", async () => {
+    const tmpBase = path.resolve(process.cwd(), `temp-test-direct-behav-b-${Date.now()}`);
+    fs.mkdirSync(tmpBase, { recursive: true });
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+    delete process.env.TASK_EXECUTOR_MODE;
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpBase });
+      const task: TaskManifest = {
+        taskId: `task-tower-only-${Date.now()}`,
+        goal: "Run tower path when flag is unset",
+        toolchain: "node:22",
+        branchName: "feat/tower-only",
+        status: "active",
+        enableGitOps: false,
+        milestones: [
+          {
+            id: "M1",
+            title: "Tower step",
+            description: "Execute on tower",
+            acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
+            status: "pending",
+            builderIterations: 0,
+            criticRounds: 0,
+          },
+        ],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      let directInvoked = false;
+      let towerInvoked = 0;
+
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        stepExecutor: async () => {
+          towerInvoked += 1;
+          return {
+            status: "completed",
+            gitSha: "sha-tower-1",
+            diff: "+export const tower = true;",
+          };
+        },
+        directGenerate: async () => {
+          directInvoked = true;
+          throw new Error("Direct loop must never run when flag is unset");
+        },
+        directHooks: {
+          modelTurn: () => {
+            directInvoked = true;
+            return { message: "FINISH" };
+          },
+        },
+      });
+
+      assert.equal(directInvoked, false, "direct loop must never be invoked when flag is unset");
+      assert.equal(towerInvoked, 1, "tower stepExecutor must execute once");
+      assert.equal(result.status, "completed");
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("behavioral (c): zero-evidence finish fails with completion-truth guard reason on both tower and direct routes", async () => {
+    const tmpBase = path.resolve(process.cwd(), `temp-test-truth-guard-${Date.now()}`);
+    const tmpRepo = path.join(tmpBase, "repo");
+    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    fs.mkdirSync(tmpCheckpoints, { recursive: true });
+    const prevMode = process.env.TASK_EXECUTOR_MODE;
+
+    const makeTask = (taskId: string): TaskManifest => ({
+      taskId,
+      goal: "Verify completion-truth guard rejects hollow runs",
+      toolchain: "node:22",
+      branchName: `feat/${taskId}`,
+      status: "active",
+      enableGitOps: false,
+      milestones: [
+        {
+          id: "M1",
+          title: "Step 1",
+          description: "Zero-evidence test step",
+          acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
+          status: "pending",
+          builderIterations: 0,
+          criticRounds: 0,
+        },
+      ],
+      currentMilestoneIndex: 0,
+      checkpoints: [],
+      ambiguityFlags: [],
+      journal: [],
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    try {
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+
+      // 1. Tower route zero-evidence finish -> fails with exact guard reason
+      delete process.env.TASK_EXECUTOR_MODE;
+      const towerRes = await supervisor.executeTaskWithRecovery(makeTask("task-hollow-tower"), {
+        repoRoot: tmpRepo,
+        stepExecutor: async () => ({ status: "completed" }),
+      });
+      assert.equal(towerRes.status, "failed", "zero-evidence tower run must fail");
+      assert.equal(towerRes.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
+      assert.equal(towerRes.milestones[0].status, "failed");
+      assert.equal(towerRes.milestones[0].lastError, ZERO_EVIDENCE_COMPLETION_REASON);
+
+      // 2. Direct route zero-evidence finish (no files, no tokens, no justification) -> fails with exact guard reason
+      process.env.TASK_EXECUTOR_MODE = "direct";
+      const directRes = await supervisor.executeTaskWithRecovery(makeTask("task-hollow-direct"), {
+        repoRoot: tmpRepo,
+        stepExecutor: async () => ({ status: "completed", diff: "+unused" }),
+        directHooks: {
+          modelTurn: async () => ({ message: "FINISH" }),
+          finish: () => ({ ok: true, blocked: false, results: [] }),
+        },
+      });
+      assert.equal(directRes.status, "failed", "zero-evidence direct run must fail");
+      assert.equal(directRes.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
+      assert.equal(directRes.milestones[0].status, "failed");
+      assert.equal(directRes.milestones[0].lastError, ZERO_EVIDENCE_COMPLETION_REASON);
+
+      // 3. Explicit no-change justification allows legitimate completion
+      delete process.env.TASK_EXECUTOR_MODE;
+      const justifiedRes = await supervisor.executeTaskWithRecovery(
+        makeTask("task-justified-nochange"),
+        {
+          repoRoot: tmpRepo,
+          stepExecutor: async () => ({
+            status: "completed",
+            noChangeReason: "Target behavior already present and verified by tests.",
+          }),
+        }
+      );
+      assert.equal(
+        justifiedRes.status,
+        "completed",
+        "explicit noChangeReason must allow completion"
+      );
+    } finally {
+      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
+      else delete process.env.TASK_EXECUTOR_MODE;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
 });

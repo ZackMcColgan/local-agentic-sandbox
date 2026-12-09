@@ -138,7 +138,11 @@ describe("Fix 3 — Progress signals that reflect reality", () => {
             modifiedFiles: ["a.ts", "b.ts"],
           };
         }
-        return { status: "completed", gitSha: "cccc3333cccc3333cccc3333cccc3333cccc3333" };
+        return {
+          status: "completed",
+          gitSha: "cccc3333cccc3333cccc3333cccc3333cccc3333",
+          diff: "+// follow-up milestone",
+        };
       },
     });
 

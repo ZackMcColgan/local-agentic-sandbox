@@ -288,7 +288,11 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
       const resOff = await supervisor.executeTaskWithRecovery(makeTask("task-chunk-off"), {
         repoRoot: tmpRepo,
         chunkBudget: { maxRounds: 1 },
-        stepExecutor: async () => ({ status: "completed", gitSha: headSha }),
+        stepExecutor: async () => ({
+          status: "completed",
+          gitSha: headSha,
+          diff: "+// chunking toggle milestone",
+        }),
       });
       assert.equal(
         resOff.status,
@@ -304,7 +308,11 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
       const resOn = await supervisor.executeTaskWithRecovery(makeTask("task-chunk-on"), {
         repoRoot: tmpRepo,
         chunkBudget: { maxRounds: 1 },
-        stepExecutor: async () => ({ status: "completed", gitSha: headSha }),
+        stepExecutor: async () => ({
+          status: "completed",
+          gitSha: headSha,
+          diff: "+// chunking toggle milestone",
+        }),
       });
       assert.equal(
         resOn.status,

@@ -291,4 +291,125 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
       fs.rmSync(tcDir, { recursive: true, force: true });
     }
   });
+
+  it("ensureIsolatedWorktree fetches current origin/develop before branching instead of using a stale local ref", async () => {
+    const { execFileSync } = await import("child_process");
+    const { ensureIsolatedWorktree } = await import("../lib/git/workerGitOps.js");
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "gitops-wt-fresh-"));
+    const originDir = path.join(tmpBase, "origin.git");
+    const seedDir = path.join(tmpBase, "seed");
+    const localRepo = path.join(tmpBase, "local");
+    try {
+      execFileSync("git", ["init", "--bare", "-q", originDir]);
+      execFileSync("git", ["clone", "-q", originDir, seedDir]);
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: seedDir });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: seedDir });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: seedDir });
+      execFileSync("git", ["checkout", "-q", "-b", "develop"], { cwd: seedDir });
+      fs.writeFileSync(path.join(seedDir, "README.md"), "v1\n");
+      execFileSync("git", ["add", "."], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v1"], { cwd: seedDir });
+      execFileSync("git", ["push", "-q", "-u", "origin", "develop"], { cwd: seedDir });
+      const staleSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: seedDir,
+        encoding: "utf8",
+      }).trim();
+
+      // Clone localRepo while origin/develop is still at v1 (staleSha).
+      execFileSync("git", ["clone", "-q", "-b", "develop", originDir, localRepo]);
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: localRepo });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: localRepo });
+      execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: localRepo });
+
+      // Advance origin/develop via seedDir to v2 (freshSha) while localRepo stays stale.
+      fs.writeFileSync(path.join(seedDir, "fresh.txt"), "from-origin-develop\n");
+      execFileSync("git", ["add", "fresh.txt"], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v2"], { cwd: seedDir });
+      execFileSync("git", ["push", "-q", "origin", "develop"], { cwd: seedDir });
+      const freshSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: seedDir,
+        encoding: "utf8",
+      }).trim();
+      assert.notEqual(freshSha, staleSha);
+
+      const preFetchSha = execFileSync("git", ["rev-parse", "origin/develop"], {
+        cwd: localRepo,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(preFetchSha, staleSha, "local origin/develop must start stale before call");
+
+      const created = ensureIsolatedWorktree({
+        baseRepoDir: localRepo,
+        taskId: "task-fresh-base",
+        branchName: "feat/task-fresh-base",
+      });
+
+      assert.equal(created.reused, false);
+      assert.equal(
+        created.baseSha,
+        freshSha,
+        "ensureIsolatedWorktree must fetch and resolve the latest origin/develop SHA"
+      );
+      const wtHead = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: created.worktreePath,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(wtHead, freshSha, "worktree HEAD must match fetched origin/develop");
+      assert.equal(
+        fs.readFileSync(path.join(created.worktreePath, "fresh.txt"), "utf8"),
+        "from-origin-develop\n",
+        "worktree must contain commits pushed to origin/develop after local clone"
+      );
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
+
+  it("ensureIsolatedWorktree fails loudly when origin fetch fails instead of silently branching from a stale ref", async () => {
+    const { execFileSync } = await import("child_process");
+    const { ensureIsolatedWorktree } = await import("../lib/git/workerGitOps.js");
+
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "gitops-wt-offline-"));
+    const originDir = path.join(tmpBase, "origin.git");
+    const seedDir = path.join(tmpBase, "seed");
+    const localRepo = path.join(tmpBase, "local");
+    try {
+      execFileSync("git", ["init", "--bare", "-q", originDir]);
+      execFileSync("git", ["clone", "-q", originDir, seedDir]);
+      execFileSync("git", ["config", "user.email", "t@t.io"], { cwd: seedDir });
+      execFileSync("git", ["config", "user.name", "t"], { cwd: seedDir });
+      execFileSync("git", ["checkout", "-q", "-b", "develop"], { cwd: seedDir });
+      fs.writeFileSync(path.join(seedDir, "README.md"), "v1\n");
+      execFileSync("git", ["add", "."], { cwd: seedDir });
+      execFileSync("git", ["commit", "-q", "-m", "v1"], { cwd: seedDir });
+      execFileSync("git", ["push", "-q", "-u", "origin", "develop"], { cwd: seedDir });
+
+      execFileSync("git", ["clone", "-q", "-b", "develop", originDir, localRepo]);
+      // Point origin at an unreachable path to simulate offline / broken remote fetch.
+      execFileSync(
+        "git",
+        ["remote", "set-url", "origin", path.join(tmpBase, "unreachable-origin.git")],
+        { cwd: localRepo }
+      );
+
+      assert.throws(
+        () =>
+          ensureIsolatedWorktree({
+            baseRepoDir: localRepo,
+            taskId: "task-offline-fail",
+            branchName: "feat/task-offline-fail",
+          }),
+        /Bootstrap failed: git fetch origin develop failed/i,
+        "offline fetch failure must fail loudly rather than silently branching from stale ref"
+      );
+      assert.equal(
+        fs.existsSync(path.join(localRepo, ".worktrees", "task-offline-fail")),
+        false,
+        "no worktree should be created when origin fetch fails"
+      );
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+  });
 });

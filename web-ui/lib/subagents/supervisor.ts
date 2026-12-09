@@ -116,7 +116,70 @@ import { evaluatePrePrGate } from "../prePrPipeline";
 import { WorkerGitOps, ensureIsolatedWorktree } from "../git/workerGitOps";
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
-import { routeTaskExecutor, type ExecutorRoute } from "../threads/directExecutorRoute";
+import {
+  readExecutorMode,
+  routeTaskExecutor,
+  type ExecutorRoute,
+} from "../threads/directExecutorRoute";
+import type { DirectLoopHooks } from "./directLoop";
+import {
+  buildDirectTaskGoal,
+  createProductionDirectHooks,
+  type DirectModelTurnUsage,
+} from "./directModelTurn";
+import type { GenerateFn } from "./llmClient";
+import type { WorkerUsageEvent } from "./workerPool";
+
+export const ZERO_EVIDENCE_COMPLETION_REASON =
+  "Completion-truth guard rejected zero-evidence completion: no diff, no tokens, no justification.";
+
+export interface CompletionTruthInput {
+  changedFiles?: string[];
+  targetFile?: string;
+  diff?: string;
+  bankedCommitCount?: number;
+  promptTokens?: number;
+  outputTokens?: number;
+  noChangeReason?: string;
+}
+
+/**
+ * Completion-truth guard shared across both executor routes (tower and direct).
+ * A step or task may graduate to "completed" only with evidence of work:
+ * - a non-empty changed-files / diff / banked-commit set, OR
+ * - recorded token spend greater than zero, OR
+ * - an explicit no-change justification recorded by the executor.
+ */
+export function evaluateCompletionTruth(input: CompletionTruthInput): {
+  ok: boolean;
+  reason?: string;
+} {
+  const hasChangedFiles =
+    (Array.isArray(input.changedFiles) &&
+      input.changedFiles.some((f) => typeof f === "string" && f.trim().length > 0)) ||
+    Boolean(typeof input.targetFile === "string" && input.targetFile.trim().length > 0) ||
+    Boolean(typeof input.diff === "string" && input.diff.trim().length > 0) ||
+    (typeof input.bankedCommitCount === "number" && input.bankedCommitCount > 0);
+  const promptTok =
+    typeof input.promptTokens === "number" &&
+    Number.isFinite(input.promptTokens) &&
+    input.promptTokens > 0
+      ? input.promptTokens
+      : 0;
+  const outputTok =
+    typeof input.outputTokens === "number" &&
+    Number.isFinite(input.outputTokens) &&
+    input.outputTokens > 0
+      ? input.outputTokens
+      : 0;
+  const hasJustification =
+    typeof input.noChangeReason === "string" && input.noChangeReason.trim().length > 0;
+
+  if (hasChangedFiles || promptTok + outputTok > 0 || hasJustification) {
+    return { ok: true };
+  }
+  return { ok: false, reason: ZERO_EVIDENCE_COMPLETION_REASON };
+}
 
 /**
  * Resolves genuine Git commit SHA via getResolvedGitSha.
@@ -126,18 +189,74 @@ export function getRealGitSha(repoRoot?: string): string {
   return getResolvedGitSha(repoRoot);
 }
 
+export interface DispatchTaskExecutorOptions {
+  /** Override worktree/cwd (e.g. effectiveRepoRoot after worktree provisioning). */
+  cwd?: string;
+  /** Active milestone context to include alongside task.goal in the direct loop. */
+  milestone?: Milestone;
+  /** Model override for the direct turn planner. */
+  model?: string;
+  /** AbortSignal for cancellation. */
+  signal?: AbortSignal;
+  /** Optional LLM generate transport override for tests (defaults to createLlmGenerate). */
+  generate?: GenerateFn;
+  /** Live token usage observer for direct loop turns. */
+  onUsage?: (usage: WorkerUsageEvent) => void;
+  /** Optional threads directory for unified stream persistence. */
+  threadsDirectory?: string;
+  /** Optional checkpoint persistence callback on state-changing direct events. */
+  onPersist?: () => void;
+  /** Optional hook overrides for tests (cannot silently strip modelTurn). */
+  directHooks?: Partial<DirectLoopHooks>;
+  /** Optional callback receiving the direct loop's usage getter. */
+  onHooksCreated?: (getUsage: () => DirectModelTurnUsage) => void;
+  /** Optional env override for tests. */
+  env?: NodeJS.ProcessEnv;
+}
+
 /**
  * Routes one queued task's dispatch through the executor flag router.
- * Returns a direct route when TASK_EXECUTOR_MODE=direct; the caller then runs
- * route.runDirect() and skips the tower execution path for that task.
+ * Returns a direct route when TASK_EXECUTOR_MODE=direct with production hooks
+ * (modelTurn backed by createLlmGenerate, finish backed by runFinishGate, emit
+ * bridged to the unified thread stream); the caller then awaits route.runDirect()
+ * and skips the tower execution path for that task.
  * Exported as the minimal test seam for the dispatch wiring.
  */
-export function dispatchTaskExecutor(task: TaskManifest): ExecutorRoute {
+export function dispatchTaskExecutor(
+  task: TaskManifest,
+  options?: DispatchTaskExecutorOptions
+): ExecutorRoute {
   const cwd =
+    options?.cwd ||
     (task as TaskManifest & { worktreePath?: string }).worktreePath ||
     process.env.WORKSPACE_DIR ||
     process.cwd();
-  return routeTaskExecutor({ cwd, taskId: task.taskId });
+  const goal = buildDirectTaskGoal(task, options?.milestone);
+  const mode = readExecutorMode(options?.env);
+  if (mode !== "direct") {
+    return routeTaskExecutor({ cwd, taskId: task.taskId, goal }, options?.env);
+  }
+
+  const { hooks, getUsage } = createProductionDirectHooks({
+    task,
+    cwd,
+    milestone: options?.milestone,
+    model: options?.model,
+    signal: options?.signal,
+    generate: options?.generate,
+    onUsage: options?.onUsage,
+    threadsDirectory: options?.threadsDirectory,
+    onPersist: options?.onPersist,
+    overrides: options?.directHooks,
+  });
+  if (!hooks.modelTurn) {
+    throw new Error(
+      "Direct dispatch requires a modelTurn hook; refusing to dispatch without a model planner."
+    );
+  }
+  options?.onHooksCreated?.(getUsage);
+
+  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, directHooks: hooks }, options?.env);
 }
 
 export interface SupervisorOptions {
@@ -157,6 +276,10 @@ export interface StepExecutorOptions {
   signal?: AbortSignal;
   /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
   bankIntervalMs?: number;
+  /** Optional model transport override for direct mode tests. */
+  directGenerate?: GenerateFn;
+  /** Optional direct-loop hook overrides for tests. */
+  directHooks?: Partial<DirectLoopHooks>;
 }
 
 interface GlobalSupervisorState {
@@ -1084,6 +1207,8 @@ export class OvernightSupervisor {
               };
 
               let stepUsageObserved = false;
+              let stepPromptObserved = 0;
+              let stepOutputObserved = 0;
               let verdictRecordedDuringStep = false;
 
               const execCtx: StepExecutorContext = {
@@ -1151,6 +1276,8 @@ export class OvernightSupervisor {
                       : 0;
                   if (p <= 0 && o <= 0) return;
                   stepUsageObserved = true;
+                  stepPromptObserved += p;
+                  stepOutputObserved += o;
                   jobRounds += 1;
                   if (p > 0) jobRoundPromptTokens.push(p);
                   jobPromptTokens += p;
@@ -1221,15 +1348,66 @@ export class OvernightSupervisor {
                 // Executor dispatch point: when TASK_EXECUTOR_MODE=direct this
                 // task is handled by the anchored direct loop and the tower
                 // step executor path is skipped for this task.
-                const route = dispatchTaskExecutor(task);
+                const directUsageRef: { getUsage?: () => DirectModelTurnUsage } = {};
+                const route = dispatchTaskExecutor(task, {
+                  cwd: effectiveRepoRoot,
+                  milestone,
+                  signal,
+                  generate: options?.directGenerate,
+                  directHooks: options?.directHooks,
+                  threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
+                  onUsage: (usage) => {
+                    execCtx.onUsage?.({ ...usage, milestoneId: milestone.id });
+                  },
+                  onPersist: () => {
+                    try {
+                      this.saveCheckpoint(task);
+                    } catch {
+                      // Best-effort checkpoint during direct loop progress
+                    }
+                  },
+                  onHooksCreated: (getUsage) => {
+                    directUsageRef.getUsage = getUsage;
+                  },
+                });
                 if (route.isDirect && route.runDirect) {
-                  const directResult = route.runDirect();
+                  const directResult = await route.runDirect();
+                  const directUsage = directUsageRef.getUsage?.();
+                  const gateFailed = Boolean(directResult.finish && !directResult.finish.ok);
+                  const blocked = Boolean(directResult.state.blocked);
+                  const unfinished = !directResult.state.finished;
+                  const directFailed = gateFailed || blocked || unfinished;
+                  const failReason = gateFailed
+                    ? `Direct finish gate failed (${directResult.finish?.failedStep?.step || "gate"}): ${directResult.finish?.failedStep?.output || "unknown failure"}`
+                    : blocked
+                      ? "Direct loop blocked after repeated finish gate failures."
+                      : unfinished
+                        ? `Direct loop exited after ${directResult.state.turn} turns without FINISH.`
+                        : undefined;
                   res = {
-                    status:
-                      directResult && directResult.finish && !directResult.finish.ok
-                        ? "failed"
-                        : "completed",
-                    modifiedFiles: directResult ? directResult.state.changedFiles : undefined,
+                    status: directFailed ? "failed" : "completed",
+                    modifiedFiles: directResult.state.changedFiles,
+                    ...(directResult.state.changedFiles.length > 0
+                      ? {
+                          targetFile:
+                            directResult.state.changedFiles[
+                              directResult.state.changedFiles.length - 1
+                            ],
+                        }
+                      : {}),
+                    ...(directResult.state.noChangeReason
+                      ? { noChangeReason: directResult.state.noChangeReason }
+                      : {}),
+                    ...(failReason ? { reason: failReason } : {}),
+                    ...(directUsage && directUsage.rounds > 0
+                      ? {
+                          rounds: directUsage.rounds,
+                          promptTokens: directUsage.promptTokens,
+                          outputTokens: directUsage.outputTokens,
+                          roundPromptTokens: directUsage.roundPromptTokens,
+                          builderModel: directUsage.model,
+                        }
+                      : {}),
                   };
                 } else {
                   res = await executor(milestone, attempt, execCtx);
@@ -1264,6 +1442,8 @@ export class OvernightSupervisor {
                         ? 1
                         : 0;
                 if (stepRoundsCount > 0 || stepPrompt > 0 || stepOutput > 0) {
+                  stepPromptObserved += stepPrompt;
+                  stepOutputObserved += stepOutput;
                   if (stepRoundsArr.length > 0) {
                     jobRoundPromptTokens.push(...stepRoundsArr);
                   } else if (stepPrompt > 0) {
@@ -1298,10 +1478,51 @@ export class OvernightSupervisor {
                 `[supervisor] milestone ${milestone.id} attempt ${attempt} returned: ${JSON.stringify(res).slice(0, 200)}`
               );
               if (res.status === "completed") {
+                const stepTruth = evaluateCompletionTruth({
+                  changedFiles: [
+                    ...(Array.isArray(res.modifiedFiles) ? res.modifiedFiles : []),
+                    ...(Array.isArray(milestone.modifiedFiles) ? milestone.modifiedFiles : []),
+                  ],
+                  targetFile: res.targetFile,
+                  diff: res.diff,
+                  bankedCommitCount: milestone.bankedCommits?.length ?? 0,
+                  promptTokens: Math.max(
+                    stepPromptObserved,
+                    milestone.tokenThroughput?.promptTokens ?? 0
+                  ),
+                  outputTokens: Math.max(
+                    stepOutputObserved,
+                    milestone.tokenThroughput?.completionTokens ?? 0
+                  ),
+                  noChangeReason: res.noChangeReason ?? milestone.noChangeReason,
+                });
+                if (!stepTruth.ok) {
+                  const guardReason = stepTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
+                  milestone.status = "failed";
+                  milestone.lastError = guardReason;
+                  task.status = "failed";
+                  task.errorSummary = guardReason;
+                  task.parkedReason = guardReason;
+                  task.completedAt = new Date().toISOString();
+                  task.journal.push({
+                    timestamp: task.completedAt,
+                    role: "supervisor",
+                    action: "Completion-truth guard",
+                    message: guardReason,
+                    data: { milestoneId: milestone.id },
+                  });
+                  this.saveCheckpoint(task);
+                  console.log(
+                    `[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`
+                  );
+                  return task;
+                }
+
                 milestone.status = "completed";
                 if (res.gitSha) milestone.commitSha = res.gitSha;
                 if (res.diff) milestone.diffSummary = res.diff;
                 if (res.modifiedFiles) milestone.modifiedFiles = res.modifiedFiles;
+                if (res.noChangeReason) milestone.noChangeReason = res.noChangeReason;
                 if (res.builderIterations !== undefined)
                   milestone.builderIterations = res.builderIterations;
                 if (res.criticRounds !== undefined) milestone.criticRounds = res.criticRounds;
@@ -1312,13 +1533,17 @@ export class OvernightSupervisor {
                 if (shouldRunGitOps && gitOps && res.targetFile) {
                   try {
                     const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
-                    const commitRes = await gitOps.stageAndCommit([res.targetFile], commitMsg);
+                    const filesToStage =
+                      Array.isArray(res.modifiedFiles) && res.modifiedFiles.length > 0
+                        ? res.modifiedFiles
+                        : [res.targetFile];
+                    const commitRes = await gitOps.stageAndCommit(filesToStage, commitMsg);
                     if (commitRes.commitSha) {
                       milestone.commitSha = commitRes.commitSha;
                       if (!milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)) {
                         persistBankRecord({
                           milestoneId: milestone.id,
-                          files: [res.targetFile],
+                          files: filesToStage,
                           commitSha: commitRes.commitSha,
                           message: commitMsg,
                         });
@@ -1408,7 +1633,11 @@ export class OvernightSupervisor {
               `[supervisor] stepExecutor threw for milestone ${milestone.id}:`,
               errStack || err
             );
-            if (errMsg && /no stepExecutor provided/i.test(errMsg)) {
+            if (
+              errMsg &&
+              (/no stepExecutor provided/i.test(errMsg) ||
+                /requires a modelTurn hook/i.test(errMsg))
+            ) {
               throw err;
             }
             // Worker crashed mid-milestone: record crash in journal and resume from checkpoint
@@ -1691,113 +1920,163 @@ export class OvernightSupervisor {
             });
             console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${gateFailMsg}`);
           } else {
-            task.status = "completed";
-            console.log(`[task:${task.taskId}] phase=terminal status=completed`);
-            if (claimVerification.status === "completed-unverified") {
+            const taskChangedFiles = task.milestones.flatMap((m) =>
+              Array.isArray(m.modifiedFiles) ? m.modifiedFiles : []
+            );
+            const taskHasDiff = task.milestones.some(
+              (m) =>
+                Boolean(m.diff && m.diff.trim()) || Boolean(m.diffSummary && m.diffSummary.trim())
+            );
+            const taskBankedCommits = task.milestones.reduce(
+              (sum, m) => sum + (m.bankedCommits?.length ?? 0),
+              0
+            );
+            const taskPromptTotal = Math.max(
+              jobPromptTokens,
+              task.tokenEconomics?.promptTokens ?? 0,
+              task.milestones.reduce((s, m) => s + (m.tokenThroughput?.promptTokens ?? 0), 0)
+            );
+            const taskOutputTotal = Math.max(
+              jobOutputTokens,
+              task.tokenEconomics?.outputTokens ?? 0,
+              task.milestones.reduce((s, m) => s + (m.tokenThroughput?.completionTokens ?? 0), 0)
+            );
+            const taskNoChangeReason = task.milestones.find(
+              (m) => typeof m.noChangeReason === "string" && m.noChangeReason.trim().length > 0
+            )?.noChangeReason;
+            const taskTruth = evaluateCompletionTruth({
+              changedFiles: taskChangedFiles,
+              diff: taskHasDiff ? "present" : undefined,
+              bankedCommitCount: taskBankedCommits,
+              promptTokens: taskPromptTotal,
+              outputTokens: taskOutputTotal,
+              noChangeReason: taskNoChangeReason,
+            });
+            if (!taskTruth.ok) {
+              const guardReason = taskTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
+              task.status = "failed";
+              task.errorSummary = guardReason;
+              task.parkedReason = guardReason;
               task.journal.push({
                 timestamp: new Date().toISOString(),
                 role: "supervisor",
-                action: "Completion stamped completed-unverified",
-                message: `Completion claims unverified: ${claimVerification.gaps.map((g) => `${g.claim} (${g.found})`).join("; ")}`,
+                action: "Completion-truth guard",
+                message: guardReason,
               });
-            }
+              console.log(
+                `[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`
+              );
+            } else {
+              task.status = "completed";
+              console.log(`[task:${task.taskId}] phase=terminal status=completed`);
+              if (claimVerification.status === "completed-unverified") {
+                task.journal.push({
+                  timestamp: new Date().toISOString(),
+                  role: "supervisor",
+                  action: "Completion stamped completed-unverified",
+                  message: `Completion claims unverified: ${claimVerification.gaps.map((g) => `${g.claim} (${g.found})`).join("; ")}`,
+                });
+              }
 
-            if (shouldRunGitOps && gateExitCode === 0) {
-              task.journal.push({
-                timestamp: new Date().toISOString(),
-                role: "gitops",
-                message: "Pre-merge gate test:gate passed. 1-Click Rollout ready.",
-              });
-
-              const prePr = evaluatePrePrGate({
-                flowChecksPassed: task.milestones.every(
-                  (m) => m.status === "completed" && (m.testsFailed ?? 0) === 0
-                ),
-                reviewerApproved: task.milestones.every((m) => m.criticVerdict !== "FAIL"),
-                gatePassed: true,
-              });
-              if (!prePr.ready) {
-                task.pushStatus = `blocked: ${prePr.reasons.join("; ")}`;
+              if (shouldRunGitOps && gateExitCode === 0) {
                 task.journal.push({
                   timestamp: new Date().toISOString(),
                   role: "gitops",
-                  message: `Pre-PR gate blocked push: ${prePr.reasons.join("; ")}`,
+                  message: "Pre-merge gate test:gate passed. 1-Click Rollout ready.",
                 });
-              } else {
-                // BUILD-1 Honesty Rule: wire pushBranch into terminal path
-                const pushCheck = await gitOps.isPushConfigured();
-                if (!pushCheck.configured) {
-                  task.pushStatus = "completed — local only, push not configured";
+
+                const prePr = evaluatePrePrGate({
+                  flowChecksPassed: task.milestones.every(
+                    (m) => m.status === "completed" && (m.testsFailed ?? 0) === 0
+                  ),
+                  reviewerApproved: task.milestones.every((m) => m.criticVerdict !== "FAIL"),
+                  gatePassed: true,
+                });
+                if (!prePr.ready) {
+                  task.pushStatus = `blocked: ${prePr.reasons.join("; ")}`;
                   task.journal.push({
                     timestamp: new Date().toISOString(),
                     role: "gitops",
-                    message: "completed — local only, push not configured",
+                    message: `Pre-PR gate blocked push: ${prePr.reasons.join("; ")}`,
                   });
-                  console.log(
-                    `[supervisor] Push not configured: ${pushCheck.reason || "local bundle"}`
-                  );
                 } else {
-                  try {
-                    const pushRes = await gitOps.pushBranch(task.branchName);
-                    if (pushRes && pushRes.success) {
-                      task.pushStatus = "pushed";
-                      task.journal.push({
-                        timestamp: new Date().toISOString(),
-                        role: "gitops",
-                        message:
-                          pushRes.eventMarkdown || `Pushed branch \`${task.branchName}\` to origin`,
-                      });
-                    } else {
-                      task.pushStatus = "completed — local only, push failed";
-                      task.journal.push({
-                        timestamp: new Date().toISOString(),
-                        role: "gitops",
-                        message: "completed — local only, push failed",
-                      });
-                    }
-                  } catch (pErr: unknown) {
-                    const pErrMsg = pErr instanceof Error ? pErr.message : String(pErr);
-                    task.pushStatus = `failed: ${pErrMsg}`;
+                  // BUILD-1 Honesty Rule: wire pushBranch into terminal path
+                  const pushCheck = await gitOps.isPushConfigured();
+                  if (!pushCheck.configured) {
+                    task.pushStatus = "completed — local only, push not configured";
                     task.journal.push({
                       timestamp: new Date().toISOString(),
                       role: "gitops",
-                      message: `failed: ${pErrMsg}`,
+                      message: "completed — local only, push not configured",
                     });
-                    console.warn(`[supervisor] pushBranch failed:`, pErrMsg);
+                    console.log(
+                      `[supervisor] Push not configured: ${pushCheck.reason || "local bundle"}`
+                    );
+                  } else {
+                    try {
+                      const pushRes = await gitOps.pushBranch(task.branchName);
+                      if (pushRes && pushRes.success) {
+                        task.pushStatus = "pushed";
+                        task.journal.push({
+                          timestamp: new Date().toISOString(),
+                          role: "gitops",
+                          message:
+                            pushRes.eventMarkdown ||
+                            `Pushed branch \`${task.branchName}\` to origin`,
+                        });
+                      } else {
+                        task.pushStatus = "completed — local only, push failed";
+                        task.journal.push({
+                          timestamp: new Date().toISOString(),
+                          role: "gitops",
+                          message: "completed — local only, push failed",
+                        });
+                      }
+                    } catch (pErr: unknown) {
+                      const pErrMsg = pErr instanceof Error ? pErr.message : String(pErr);
+                      task.pushStatus = `failed: ${pErrMsg}`;
+                      task.journal.push({
+                        timestamp: new Date().toISOString(),
+                        role: "gitops",
+                        message: `failed: ${pErrMsg}`,
+                      });
+                      console.warn(`[supervisor] pushBranch failed:`, pErrMsg);
+                    }
                   }
                 }
-              }
 
-              // Check if autoDeployOnGreen is enabled
-              if (task.autoDeployOnGreen) {
-                task.journal.push({
-                  timestamp: new Date().toISOString(),
-                  role: "deploy",
-                  message:
-                    "autoDeployOnGreen is active — triggering SelfDeployPipeline.executeDeploy rollout...",
-                });
-
-                try {
-                  const pipeline = new SelfDeployPipeline();
-                  const lastSha = task.milestones[task.milestones.length - 1]?.commitSha || "HEAD";
-                  const deployRec = await pipeline.executeDeploy({
-                    branchName: task.branchName,
-                    previousSha: "develop",
-                    newSha: lastSha,
-                    skipPreRollout: true,
-                  });
+                // Check if autoDeployOnGreen is enabled
+                if (task.autoDeployOnGreen) {
                   task.journal.push({
                     timestamp: new Date().toISOString(),
                     role: "deploy",
-                    message: `Self-deploy finished with status: ${deployRec.status}`,
+                    message:
+                      "autoDeployOnGreen is active — triggering SelfDeployPipeline.executeDeploy rollout...",
                   });
-                } catch (dErr: unknown) {
-                  console.error(`[supervisor] autoDeployOnGreen deploy failed:`, dErr);
-                  task.journal.push({
-                    timestamp: new Date().toISOString(),
-                    role: "deploy",
-                    message: `autoDeployOnGreen deploy error: ${dErr instanceof Error ? dErr.message : dErr}`,
-                  });
+
+                  try {
+                    const pipeline = new SelfDeployPipeline();
+                    const lastSha =
+                      task.milestones[task.milestones.length - 1]?.commitSha || "HEAD";
+                    const deployRec = await pipeline.executeDeploy({
+                      branchName: task.branchName,
+                      previousSha: "develop",
+                      newSha: lastSha,
+                      skipPreRollout: true,
+                    });
+                    task.journal.push({
+                      timestamp: new Date().toISOString(),
+                      role: "deploy",
+                      message: `Self-deploy finished with status: ${deployRec.status}`,
+                    });
+                  } catch (dErr: unknown) {
+                    console.error(`[supervisor] autoDeployOnGreen deploy failed:`, dErr);
+                    task.journal.push({
+                      timestamp: new Date().toISOString(),
+                      role: "deploy",
+                      message: `autoDeployOnGreen deploy error: ${dErr instanceof Error ? dErr.message : dErr}`,
+                    });
+                  }
                 }
               }
             }
@@ -1826,10 +2105,10 @@ export class OvernightSupervisor {
           }
         }
 
-        if (task.gatePassed === false) {
+        if (task.gatePassed === false || task.status === "failed") {
           notify("task.failed", {
             title: `Task Failed: ${task.taskId}`,
-            body: `Pre-merge gate test failed: ${task.goal?.slice(0, 100)}`,
+            body: task.errorSummary || `Pre-merge gate test failed: ${task.goal?.slice(0, 100)}`,
           }).catch(() => {});
         } else {
           notify("task.completed", {

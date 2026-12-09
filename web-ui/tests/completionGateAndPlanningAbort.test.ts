@@ -94,6 +94,7 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
       stepExecutor: async () => ({
         status: "completed",
         gitSha: "abc1234",
+        diff: "+export const gateCheck = true;",
         builderIterations: 1,
         criticRounds: 1,
       }),

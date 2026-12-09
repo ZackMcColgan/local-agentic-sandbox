@@ -102,6 +102,8 @@ export interface Milestone {
   toolchain?: ToolchainType;
   lastError?: string;
   lastVerdict?: StructuredDiagnosticVerdict;
+  /** Explicit justification recorded when a milestone finishes with no file diff. */
+  noChangeReason?: string;
 }
 
 export interface AmbiguityFlag {

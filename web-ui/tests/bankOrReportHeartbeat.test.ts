@@ -118,7 +118,11 @@ describe("Fix 1 — Bank-or-report heartbeat in the builder loop", () => {
       stepExecutor: async (_m, _attempt, ctx) => {
         await new Promise((r) => setTimeout(r, 110));
         receivedSteers = ctx?.getSteeringDirectives?.() ?? [];
-        return { status: "completed", gitSha: "sha-after-steer" };
+        return {
+          status: "completed",
+          gitSha: "sha-after-steer",
+          diff: "+// banked after steer",
+        };
       },
     });
 
