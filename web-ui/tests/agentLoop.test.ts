@@ -696,7 +696,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxTotalTokens -> budget_exhausted", async () => {
+  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxCompletionTokens/turnBudgetTokens -> budget_exhausted", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hard-stops-"));
     try {
       // (a) 3 identical consecutive call sets -> blocked
@@ -769,11 +769,11 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(maxTurnsRes.status, "budget_exhausted");
       assert.equal(maxTurnsRes.turns, 2);
 
-      // (d) Exceeding maxTotalTokens -> budget_exhausted
-      const maxTokensRes = await runAgentLoop({
+      // (d) Exceeding maxCompletionTokens -> budget_exhausted (cumulative completion tokens)
+      const maxCompletionRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Exceed maxTotalTokens",
-        maxTotalTokens: 100,
+        taskGoal: "Exceed maxCompletionTokens",
+        maxCompletionTokens: 100,
         modelClient: async () => ({
           content: "",
           toolCalls: [
@@ -784,12 +784,121 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
               arguments: { path: "a.txt" },
             },
           ],
-          usage: { promptTokens: 80, completionTokens: 40, totalTokens: 120 },
+          usage: { promptTokens: 5000, completionTokens: 120, totalTokens: 5120 },
         }),
       });
-      assert.equal(maxTokensRes.status, "budget_exhausted");
-      assert.equal(maxTokensRes.turns, 1);
-      assert.equal(maxTokensRes.usage.totalTokens, 120);
+      assert.equal(maxCompletionRes.status, "budget_exhausted");
+      assert.equal(maxCompletionRes.turns, 1);
+      assert.equal(maxCompletionRes.usage.completionTokens, 120);
+      assert.match(maxCompletionRes.reason || "", /maxCompletionTokens/);
+
+      // (e) Exceeding per-round turnBudgetTokens -> budget_exhausted
+      const contextPressureRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Exceed per-round context pressure budget",
+        turnBudgetTokens: 2000,
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "ctx_1",
+              name: "read_file",
+              rawArguments: '{"path":"a.txt"}',
+              arguments: { path: "a.txt" },
+            },
+          ],
+          usage: { promptTokens: 2500, completionTokens: 20, totalTokens: 2520 },
+        }),
+      });
+      assert.equal(contextPressureRes.status, "budget_exhausted");
+      assert.equal(contextPressureRes.turns, 1);
+      assert.match(contextPressureRes.reason || "", /per-round context budget/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("7b. Budget accounting: 30 turns with large cached prompt_tokens and small completion_tokens finishes; AGENT_MAX_COMPLETION_TOKENS env override trips budget", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-budget-cached-"));
+    try {
+      let step = 0;
+      const manyTurnsRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Run 30 turns with large cached prompt tokens",
+        modelClient: async () => {
+          step += 1;
+          if (step < 30) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `cached_${step}`,
+                  name: "read_file",
+                  rawArguments: JSON.stringify({ path: `missing_${step}.txt` }),
+                  arguments: { path: `missing_${step}.txt` },
+                },
+              ],
+              // 15,000 prompt tokens/turn * 30 = 450,000 cumulative prompt tokens (> old 250k kill)
+              // while per-round context (15,000) << 100,000 and completion (3,000) << 32,000.
+              usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+            };
+          }
+          return {
+            content: "Completed after 30 turns; no file changes required.",
+            toolCalls: [],
+            usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+          };
+        },
+        verifier: () => ({
+          ok: true,
+          changedFiles: [],
+          summary: "verified",
+          output: "",
+          noChangesNeeded: true,
+        }),
+      });
+
+      assert.equal(
+        manyTurnsRes.status,
+        "finished",
+        `Large cached prompt_tokens across many turns must NOT trip budget; got: ${manyTurnsRes.reason}`
+      );
+      assert.equal(manyTurnsRes.turns, 30);
+      assert.equal(manyTurnsRes.usage.promptTokens, 450_000);
+      assert.equal(manyTurnsRes.usage.completionTokens, 3_000);
+
+      // AGENT_MAX_COMPLETION_TOKENS env override triggers budget_exhausted with event
+      let envStep = 0;
+      const envEvents: AgentLoopEvent[] = [];
+      const envCapRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Trip AGENT_MAX_COMPLETION_TOKENS env cap",
+        env: { AGENT_MAX_COMPLETION_TOKENS: "500" },
+        onEvent: (ev) => envEvents.push(ev),
+        modelClient: async () => {
+          envStep += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `env_cap_${envStep}`,
+                name: "read_file",
+                rawArguments: JSON.stringify({ path: `f_${envStep}.txt` }),
+                arguments: { path: `f_${envStep}.txt` },
+              },
+            ],
+            usage: { promptTokens: 10_000, completionTokens: 200, totalTokens: 10_200 },
+          };
+        },
+      });
+
+      assert.equal(envCapRes.status, "budget_exhausted");
+      assert.equal(envCapRes.turns, 3);
+      assert.equal(envCapRes.usage.completionTokens, 600);
+      assert.ok(
+        envEvents.some((e) => e.type === "budget_exhausted" && e.ok === false),
+        "budget_exhausted event must be emitted when completion cap trips"
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

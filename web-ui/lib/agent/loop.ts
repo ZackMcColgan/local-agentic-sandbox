@@ -1,4 +1,5 @@
 import { recordBuilderActivity, type BuilderActivityPhase } from "../subagents/builderActivity";
+import { CHAT_CONTEXT_BUDGET_TOKENS, estimateTokens } from "../contextBudget";
 import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
 import type { TaskManifest } from "../subagents/types";
 import {
@@ -26,7 +27,8 @@ import {
 } from "./verifier";
 
 export const DEFAULT_AGENT_MAX_TURNS = 40;
-export const DEFAULT_AGENT_MAX_TOKENS = 250_000;
+export const DEFAULT_AGENT_MAX_COMPLETION_TOKENS = 32_000;
+export const DEFAULT_AGENT_TURN_BUDGET_TOKENS = CHAT_CONTEXT_BUDGET_TOKENS;
 export const DEFAULT_MAX_IDENTICAL_REPEATS = 3;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
 
@@ -103,9 +105,10 @@ export interface AgentLoopOptions {
   signal?: AbortSignal;
   /** Optional environment overrides for budgets/sampling. */
   env?: Record<string, string | undefined>;
-  /** Budget overrides (defaults match brief: 40 turns, 250k tokens, 3 repeats, 3 verify failures). */
+  /** Budget overrides (defaults: 40 turns, 32k completion tokens, 100k per-round context tokens, 3 repeats, 3 verify failures). */
   maxTurns?: number;
-  maxTotalTokens?: number;
+  maxCompletionTokens?: number;
+  turnBudgetTokens?: number;
   maxIdenticalRepeats?: number;
   maxVerifyFailures?: number;
   compactionThresholdChars?: number;
@@ -272,8 +275,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const env = options.env ?? process.env;
   const maxTurns =
     options.maxTurns ?? parsePositiveIntEnv(env.AGENT_MAX_TURNS, DEFAULT_AGENT_MAX_TURNS);
-  const maxTotalTokens =
-    options.maxTotalTokens ?? parsePositiveIntEnv(env.AGENT_MAX_TOKENS, DEFAULT_AGENT_MAX_TOKENS);
+  const maxCompletionTokens =
+    options.maxCompletionTokens ??
+    parsePositiveIntEnv(env.AGENT_MAX_COMPLETION_TOKENS, DEFAULT_AGENT_MAX_COMPLETION_TOKENS);
+  const turnBudgetTokens =
+    options.turnBudgetTokens ??
+    parsePositiveIntEnv(
+      env.AGENT_TURN_BUDGET_TOKENS ?? env.AGENT_CONTEXT_BUDGET_TOKENS,
+      DEFAULT_AGENT_TURN_BUDGET_TOKENS
+    );
   const maxIdenticalRepeats = options.maxIdenticalRepeats ?? DEFAULT_MAX_IDENTICAL_REPEATS;
   const maxVerifyFailures = options.maxVerifyFailures ?? DEFAULT_MAX_VERIFY_FAILURES;
   const compactionThresholdChars = options.compactionThresholdChars ?? COMPACTION_THRESHOLD_CHARS;
@@ -310,6 +320,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let verifyFailures = 0;
   let lastCallSignature: string | null = null;
   let identicalRepeatCount = 0;
+  let lastMeasuredPromptTokens: number | undefined;
 
   while (true) {
     if (options.signal?.aborted) {
@@ -336,8 +347,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       };
     }
 
-    if (usage.totalTokens >= maxTotalTokens) {
-      const reason = `Exceeded maxTotalTokens budget (${usage.totalTokens}/${maxTotalTokens}).`;
+    if (usage.completionTokens >= maxCompletionTokens) {
+      const reason = `Exceeded maxCompletionTokens budget (${usage.completionTokens}/${maxCompletionTokens}).`;
       options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
       return {
         status: "budget_exhausted",
@@ -354,11 +365,26 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     });
     if (compacted.compactedCount > 0) {
       messages = compacted.messages;
+      lastMeasuredPromptTokens = undefined;
       options.onEvent?.({
         type: "compaction",
         turn: turns + 1,
         message: `Compacted ${compacted.compactedCount} older tool message(s) (context now ${compacted.totalChars} chars).`,
       });
+    }
+
+    const estimatedPromptTokens = estimateTokens(messages);
+    const currentRoundPromptTokens = Math.max(estimatedPromptTokens, lastMeasuredPromptTokens ?? 0);
+    if (currentRoundPromptTokens > turnBudgetTokens) {
+      const reason = `Exceeded per-round context budget (${currentRoundPromptTokens}/${turnBudgetTokens} tokens).`;
+      options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
+      return {
+        status: "budget_exhausted",
+        reason,
+        changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+        turns,
+        usage,
+      };
     }
 
     const nextTurn = turns + 1;
@@ -385,6 +411,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     usage.completionTokens += turnCompletion;
     usage.totalTokens += turnTotal;
     if (turnPrompt > 0) {
+      lastMeasuredPromptTokens = turnPrompt;
       usage.roundPromptTokens.push(turnPrompt);
     }
     if (turnResult.model) {
