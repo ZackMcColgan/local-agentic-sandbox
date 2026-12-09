@@ -172,6 +172,7 @@ export function createHostServer(options: HostServerOptions = {}) {
         JSON.stringify({
           status: "ok",
           protocolVersion: manifest.protocolVersion,
+          protocolContractSha256: manifest.protocolContractSha256,
           bridgeSourceSha256: manifest.bridgeSourceSha256,
           pid: process.pid,
           allowUnattendedGit: gitConfig.allowUnattendedGit,
