@@ -16,6 +16,7 @@ import {
   buildAgentSystemPrompt,
   compactAgentMessages,
   COMPACTION_KEEP_RECENT_TURNS,
+  COMPACTION_REARM_DELTA_CHARS,
   COMPACTION_THRESHOLD_CHARS,
 } from "./context";
 import {
@@ -113,6 +114,7 @@ export interface AgentLoopOptions {
   maxVerifyFailures?: number;
   compactionThresholdChars?: number;
   compactionKeepRecentTurns?: number;
+  compactionRearmDeltaChars?: number;
 }
 
 function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
@@ -289,6 +291,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const compactionThresholdChars = options.compactionThresholdChars ?? COMPACTION_THRESHOLD_CHARS;
   const compactionKeepRecentTurns =
     options.compactionKeepRecentTurns ?? COMPACTION_KEEP_RECENT_TURNS;
+  const compactionRearmDeltaChars =
+    options.compactionRearmDeltaChars ?? COMPACTION_REARM_DELTA_CHARS;
 
   const modelClient =
     options.modelClient ??
@@ -321,6 +325,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let lastCallSignature: string | null = null;
   let identicalRepeatCount = 0;
   let lastMeasuredPromptTokens: number | undefined;
+  let compactionRearmFloorChars = 0;
 
   while (true) {
     if (options.signal?.aborted) {
@@ -362,14 +367,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     const compacted = compactAgentMessages(messages, {
       thresholdChars: compactionThresholdChars,
       keepRecentTurns: compactionKeepRecentTurns,
+      rearmFloorChars: compactionRearmFloorChars,
+      rearmDeltaChars: compactionRearmDeltaChars,
     });
     if (compacted.compactedCount > 0) {
       messages = compacted.messages;
       lastMeasuredPromptTokens = undefined;
+      if (compacted.nextRearmFloorChars !== undefined) {
+        compactionRearmFloorChars = compacted.nextRearmFloorChars;
+      }
       options.onEvent?.({
         type: "compaction",
         turn: turns + 1,
-        message: `Compacted ${compacted.compactedCount} older tool message(s) (context now ${compacted.totalChars} chars).`,
+        message: `Compacted ${compacted.compactedCount} older message/argument payload(s) (context now ${compacted.totalChars} chars).`,
       });
     }
 

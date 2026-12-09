@@ -15,7 +15,12 @@ import {
   type AgentModelClient,
 } from "../lib/agent/modelClient";
 import { executeAgentTool, READ_FILE_CAP_CHARS, RUN_COMMAND_CAP_CHARS } from "../lib/agent/tools";
-import { COMPACTION_THRESHOLD_CHARS, measureMessagesChars } from "../lib/agent/context";
+import {
+  buildAgentSystemPrompt,
+  compactAgentMessages,
+  COMPACTION_THRESHOLD_CHARS,
+  measureMessagesChars,
+} from "../lib/agent/context";
 import { runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
 import {
   collectChangedFiles,
@@ -1029,6 +1034,180 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         (m) => m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length === 1
       );
       assert.equal(assistantWithCalls.length, 10, "assistant tool_calls must always be preserved");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("8b. Compaction elides superseded write_file/edit_file arguments and batches sweeps with hysteresis so prefix stays byte-identical between compactions", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-compaction-hysteresis-"));
+    try {
+      // (a) Direct check: superseded write_file arguments are replaced with a compact stub
+      // carrying path + byte/line counts while the latest write stays verbatim.
+      const largeV1 =
+        Array.from({ length: 40 }, (_, i) => `export const v1_${i} = "${"a".repeat(80)}";`).join(
+          "\n"
+        ) + "\n";
+      const largeV2 =
+        Array.from({ length: 40 }, (_, i) => `export const v2_${i} = "${"b".repeat(80)}";`).join(
+          "\n"
+        ) + "\n";
+
+      const msgs: AgentMessage[] = [
+        { role: "system", content: "sys" },
+        { role: "user", content: "goal" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "w1",
+              type: "function",
+              function: {
+                name: "write_file",
+                arguments: JSON.stringify({ path: "src/app.ts", content: largeV1 }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "w1", name: "write_file", content: "ok: wrote src/app.ts" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "w2",
+              type: "function",
+              function: {
+                name: "write_file",
+                arguments: JSON.stringify({ path: "src/app.ts", content: largeV2 }),
+              },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "w2", name: "write_file", content: "ok: wrote src/app.ts" },
+      ];
+
+      const swept = compactAgentMessages(msgs, {
+        thresholdChars: 2_000,
+        keepRecentTurns: 6,
+        rearmDeltaChars: 3_000,
+      });
+      assert.equal(swept.compactedCount, 1, "superseded write_file args must be stubbed");
+      assert.ok(swept.nextRearmFloorChars && swept.nextRearmFloorChars > swept.totalChars);
+
+      const firstAssistant = swept.messages[2];
+      assert.equal(firstAssistant.role, "assistant");
+      const firstArgs = JSON.parse(firstAssistant.tool_calls![0].function.arguments) as {
+        path: string;
+        content: string;
+      };
+      assert.equal(firstArgs.path, "src/app.ts");
+      assert.match(
+        firstArgs.content,
+        /^\[compacted: write_file src\/app\.ts, \d+ bytes, 40 lines\]$/,
+        "earlier write_file arguments must be stubbed with path + byte/line counts"
+      );
+
+      const secondAssistant = swept.messages[4];
+      assert.equal(secondAssistant.role, "assistant");
+      const secondArgs = JSON.parse(secondAssistant.tool_calls![0].function.arguments) as {
+        path: string;
+        content: string;
+      };
+      assert.equal(secondArgs.content, largeV2, "latest write_file arguments must stay verbatim");
+
+      // (b) End-to-end loop hysteresis check: between compaction events, the existing
+      // message prefix must remain byte-identical turn over turn (no per-turn KV thrash).
+      const snapshots: AgentMessage[][] = [];
+      const compactionTurns: number[] = [];
+      let turn = 0;
+
+      const loopRes = await runAgentLoop({
+        worktreeRoot: tmpDir,
+        taskGoal: "Rewrite target.ts several times with hysteresis compaction",
+        compactionThresholdChars: 3_500,
+        compactionKeepRecentTurns: 2,
+        compactionRearmDeltaChars: 4_500,
+        onEvent: (ev) => {
+          if (ev.type === "compaction") compactionTurns.push(ev.turn);
+        },
+        modelClient: async (req) => {
+          snapshots.push(JSON.parse(JSON.stringify(req.messages)) as AgentMessage[]);
+          turn += 1;
+          if (turn <= 8) {
+            const payload =
+              `// turn ${turn}\n` + `export const s_${turn} = "${"x".repeat(1200)}";\n`;
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `wt_${turn}`,
+                  name: "write_file",
+                  rawArguments: JSON.stringify({ path: "target.ts", content: payload }),
+                  arguments: { path: "target.ts", content: payload },
+                },
+              ],
+              usage: { promptTokens: 2_000, completionTokens: 50, totalTokens: 2_050 },
+            };
+          }
+          return {
+            content: "Rewrote target.ts.",
+            toolCalls: [],
+            usage: { promptTokens: 2_000, completionTokens: 25, totalTokens: 2_025 },
+          };
+        },
+        verifier: () => ({
+          ok: true,
+          changedFiles: ["target.ts"],
+          summary: "verified",
+          output: "",
+        }),
+      });
+
+      assert.equal(loopRes.status, "finished");
+      assert.ok(compactionTurns.length >= 1, "at least one batch compaction sweep must fire");
+      assert.ok(
+        compactionTurns.length <= 3,
+        `hysteresis must batch compactions instead of firing every turn (fired on turns: ${compactionTurns.join(", ")})`
+      );
+
+      // On every turn where compaction did NOT fire, the entire previous message list
+      // must be a byte-identical prefix of the new message list.
+      const compactionTurnSet = new Set(compactionTurns);
+      let checkedByteIdenticalTurns = 0;
+      for (let t = 1; t < snapshots.length; t++) {
+        const turnNumber = t + 1;
+        if (compactionTurnSet.has(turnNumber)) continue;
+        const prev = snapshots[t - 1];
+        const currPrefix = snapshots[t].slice(0, prev.length);
+        assert.equal(
+          JSON.stringify(currPrefix),
+          JSON.stringify(prev),
+          `turn ${turnNumber} (no compaction) must keep prior messages byte-identical`
+        );
+        checkedByteIdenticalTurns += 1;
+      }
+      assert.ok(
+        checkedByteIdenticalTurns >= 4,
+        "must verify multiple byte-identical turns between sweeps"
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("8c. System prompt command guidance explicitly states commands run from web-ui (cd web-ui && ...)", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-prompt-guidance-"));
+    try {
+      const defaultPrompt = buildAgentSystemPrompt(tmpDir);
+      assert.match(defaultPrompt, /cd web-ui && npx tsc --noEmit/);
+      assert.match(defaultPrompt, /cd web-ui && npx tsx --test/);
+
+      const customPrompt = buildAgentSystemPrompt(tmpDir, {
+        repoInstructions: "Custom instructions without commands.",
+      });
+      assert.match(customPrompt, /cd web-ui &&/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
