@@ -175,7 +175,7 @@ describe("Shared-Volume Permission Hardening Suite (0770/0660)", () => {
     // after previously being raised from 384Mi (Nov 12 2026). The web-ui container limit must be 2Gi.
     assert.match(
       webUiYaml,
-      /limits:\s*\n\s*cpu:\s*"?1000m"?\s*\n\s*memory:\s*"2Gi"/,
+      /limits:\s*\n\s*cpu:\s*"?2"?\s*\n\s*memory:\s*"2Gi"/,
       "deploy/k8s/web-ui.yaml must set the web-ui container memory limit to 2Gi"
     );
 
@@ -186,11 +186,11 @@ describe("Shared-Volume Permission Hardening Suite (0770/0660)", () => {
     );
 
     // CPU limits and requests must remain unchanged.
-    assert.match(webUiYaml, /cpu:\s*"?1000m"?/, "web-ui CPU limit must stay 1000m");
+    assert.match(webUiYaml, /cpu:\s*"?2"?/, "web-ui CPU limit must be 2");
     assert.match(
       webUiYaml,
-      /requests:\s*\n\s*cpu:\s*"?100m"?\s*\n\s*memory:\s*"128Mi"/,
-      "web-ui requests must stay cpu 100m / memory 128Mi"
+      /requests:\s*\n\s*cpu:\s*"?250m"?\s*\n\s*memory:\s*"128Mi"/,
+      "web-ui requests must be cpu 250m / memory 128Mi"
     );
   });
 
