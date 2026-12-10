@@ -203,20 +203,19 @@ describe("Sprint A4 — WorkerGitOps & SelfDeployPipeline Integration Suite", ()
         updatedAt: new Date().toISOString(),
       };
 
-      const mockStepExecutor = async () => {
-        return {
-          status: "completed",
-          gitSha: "commit-sha-abc123",
-          targetFile: "lib/core.ts",
-          deliverableContent: "export const core = 1;",
-          thinking: "Done",
-        };
-      };
-
       const result = await supervisor.executeTaskWithRecovery(task, {
-        stepExecutor: mockStepExecutor as unknown as NonNullable<
-          Parameters<typeof supervisor.executeTaskWithRecovery>[1]
-        >["stepExecutor"],
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
         gitOps: mockGitOps,
         gateRunner: async () => {
           gateRan = true;
