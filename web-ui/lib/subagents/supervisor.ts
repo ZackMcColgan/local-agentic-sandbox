@@ -1,48 +1,11 @@
 import fs from "fs";
 import path from "path";
+import { execSync } from "child_process";
 import { atomicWriteFileSync } from "../fsAtomic";
-import { FileCheckpointSaver } from "./checkpointSaver";
-export { FileCheckpointSaver };
 import { buildVerificationAdapters } from "./verification";
 export { buildVerificationAdapters };
-export { runSycophancyProbe } from "./probes";
-export {
-  OvernightStateAnnotation,
-  createOvernightGraph,
-  type CreateGraphOptions,
-} from "./overnightGraph";
-import {
-  runMilestoneTestRunner,
-  createProductionStepExecutor,
-  BUILDER_BANK_INTERVAL_MS,
-  type StepExecutorResult,
-  type StepExecutor,
-  type StepExecutorContext,
-  type ProductionStepExecutorOptions,
-  type MilestoneTestRunResult,
-} from "./stepExecutor";
-export {
-  runMilestoneTestRunner,
-  createProductionStepExecutor,
-  BUILDER_BANK_INTERVAL_MS,
-  type StepExecutorResult,
-  type StepExecutor,
-  type StepExecutorContext,
-  type ProductionStepExecutorOptions,
-  type MilestoneTestRunResult,
-};
-import {
-  BankOrReportWatchdog,
-  clearBuilderActivity,
-  getBuilderActivity,
-  listUncommittedWorktreeFiles,
-  readCommitFileStats,
-  recordBuilderActivity,
-  type BankCommitFileStat,
-} from "./builderActivity";
-import type { TurnFileDiff } from "../chatDiffs";
+import { clearBuilderActivity, getBuilderActivity } from "./builderActivity";
 import { TaskManifest, Milestone, CheckpointState, TaskStatus } from "./types";
-import { getResolvedGitSha } from "./workerPool";
 import { TelemetryTracer } from "../telemetry";
 import {
   generateOvernightMorningReport,
@@ -58,37 +21,18 @@ export {
 };
 import { getSharedRunLedger, RunLedgerStatus } from "../ledger/runLedger";
 import { FlywheelSkillsStore, extractSkillsFromCompletedTask } from "../flywheel/skillsStore";
-import {
-  verifyJobCompletion,
-  writeMilestoneHandoff,
-  readMilestoneHandoff,
-} from "./finishVerificationGate";
-import {
-  resolveSupervisorChunkResume,
-  resolveThreadChunkBudget,
-  handleLiveTurnChunkBudget,
-  type ChunkBudgetConfig,
-} from "../jobChunking";
-import { getHostSettings } from "../hostSettings";
-import { touchActiveTurn, ThreadStore, resolveThreadsDir } from "../threads/threadStore";
+import { verifyJobCompletion } from "./finishVerificationGate";
+import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
 import { buildJobTokenRollup, sumRoundPromptTokens } from "../tokenEconomics";
 import {
   MAX_MILESTONE_ATTEMPTS,
   MAX_MILESTONE_BANK_COMMITS,
   SAME_SIGNATURE_CONSECUTIVE_CAP,
   SAME_SIGNATURE_TOTAL_CAP,
-  applyBlockedTransitionToTask,
   ensurePersistentAccounting,
   evaluateCircuitBreaker,
-  getMilestoneAttempts,
-  getMilestoneBankCommits,
-  getMilestoneRewrittenFiles,
-  incrementMilestoneAttempt,
-  incrementMilestoneBankCommit,
   incrementTaskResumeCount,
   isTaskAutoResumeBlocked,
-  recordMilestoneFailureSignature,
-  recordMilestoneRewrittenFile,
   type CircuitBreakerBlockerRecord,
   type CircuitBreakerTrigger,
 } from "./circuitBreaker";
@@ -103,7 +47,6 @@ export {
   type CircuitBreakerBlockerRecord,
   type CircuitBreakerTrigger,
 };
-import type { StructuredDiagnosticVerdict } from "./diagnosticVerdict";
 import { STALL_WINDOW_MS } from "../threads/inAppSupervisor";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import {
@@ -117,18 +60,31 @@ import { WorkerGitOps, StaleWorktreeBaseError, ensureIsolatedWorktree } from "..
 import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
 import {
-  readExecutorMode,
-  routeTaskExecutor,
-  type ExecutorRoute,
-} from "../threads/directExecutorRoute";
-import { createAgentStreamEmitter, type AgentLoopOptions } from "../agent/loop";
+  createAgentStreamEmitter,
+  runAgentLoop,
+  type AgentLoopOptions,
+  type AgentRunResult,
+} from "../agent/loop";
 import type { AgentModelClient } from "../agent/modelClient";
 import {
   getGitHeadSha,
   type AgentVerificationResult,
   type VerifyAgentWorkInput,
 } from "../agent/verifier";
-import type { WorkerUsageEvent } from "./workerPool";
+
+export interface WorkerUsageEvent {
+  role: string;
+  promptTokens: number;
+  outputTokens: number;
+  durationMs: number;
+  model: string;
+}
+
+export interface DirectExecutorRoute {
+  mode: "direct";
+  isDirect: true;
+  runDirect: () => Promise<AgentRunResult>;
+}
 
 export const ZERO_EVIDENCE_COMPLETION_REASON =
   "Completion-truth guard rejected zero-evidence completion: no diff, no tokens, no justification.";
@@ -144,8 +100,8 @@ export interface CompletionTruthInput {
 }
 
 /**
- * Completion-truth guard shared across both executor routes (tower and direct).
- * A step or task may graduate to "completed" only with evidence of work:
+ * Completion-truth guard for task runs.
+ * A task may graduate to "completed" only with evidence of work:
  * - a non-empty changed-files / diff / banked-commit set, OR
  * - recorded token spend greater than zero, OR
  * - an explicit no-change justification recorded by the executor.
@@ -182,11 +138,47 @@ export function evaluateCompletionTruth(input: CompletionTruthInput): {
 }
 
 /**
- * Resolves genuine Git commit SHA via getResolvedGitSha.
+ * Resolves genuine Git commit SHA from a repository root or workspace candidates.
  * Per the Provenance rule, never synthesizes fake SHAs.
  */
-export function getRealGitSha(repoRoot?: string): string {
-  return getResolvedGitSha(repoRoot);
+export function getRealGitSha(repoRoot?: string, opts?: { strict?: boolean }): string {
+  const envWorkspace = process.env.WORKSPACE_DIR;
+  const candidates = (
+    opts?.strict
+      ? [repoRoot]
+      : [
+          repoRoot,
+          envWorkspace,
+          fs.existsSync("/workspace") ? "/workspace" : undefined,
+          process.cwd(),
+          path.resolve(process.cwd(), ".."),
+          path.resolve(process.cwd(), "../.."),
+        ]
+  ).filter(Boolean) as string[];
+
+  for (const dir of candidates) {
+    try {
+      const top = execSync("git -c safe.directory=* rev-parse --show-toplevel", {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "ignore"],
+      }).trim();
+      if (opts?.strict && path.resolve(top).toLowerCase() !== path.resolve(dir).toLowerCase()) {
+        continue;
+      }
+      const sha = execSync("git -c safe.directory=* rev-parse HEAD", {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "ignore"],
+      }).trim();
+      if (/^[0-9a-f]{40}$/i.test(sha)) {
+        return sha;
+      }
+    } catch {}
+  }
+  throw new Error(
+    `No git repository found (searched: ${candidates.join(", ")}); refusing to fabricate a commit SHA.`
+  );
 }
 
 export interface DispatchTaskExecutorOptions {
@@ -215,25 +207,19 @@ export interface DispatchTaskExecutorOptions {
 }
 
 /**
- * Routes one queued task's dispatch through the executor flag router.
- * Returns a direct route when TASK_EXECUTOR_MODE=direct wired to the clean-sheet
- * agent loop (whole task goal, unified stream emitter); otherwise returns the
- * tower route untouched.
+ * Wires one task's dispatch to the direct clean-sheet agent loop
+ * (whole task goal, unified stream emitter).
  */
 export function dispatchTaskExecutor(
   task: TaskManifest,
   options?: DispatchTaskExecutorOptions
-): ExecutorRoute {
+): DirectExecutorRoute {
   const cwd =
     options?.cwd ||
     (task as TaskManifest & { worktreePath?: string }).worktreePath ||
     process.env.WORKSPACE_DIR ||
     process.cwd();
   const goal = (task.goal || "").trim();
-  const mode = readExecutorMode(options?.env);
-  if (mode !== "direct") {
-    return routeTaskExecutor({ cwd, taskId: task.taskId, goal }, options?.env);
-  }
 
   const onEvent = createAgentStreamEmitter({
     task,
@@ -263,7 +249,16 @@ export function dispatchTaskExecutor(
     ...(options?.agentOptions || {}),
   };
 
-  return routeTaskExecutor({ cwd, taskId: task.taskId, goal, agentOptions }, options?.env);
+  return {
+    mode: "direct",
+    isDirect: true,
+    runDirect: () =>
+      runAgentLoop({
+        ...agentOptions,
+        worktreeRoot: cwd,
+        taskGoal: goal,
+      }),
+  };
 }
 
 export interface SupervisorOptions {
@@ -274,15 +269,12 @@ export interface SupervisorOptions {
 }
 
 export interface StepExecutorOptions {
-  stepExecutor?: StepExecutor;
   gitOps?: WorkerGitOps;
   gateRunner?: () => Promise<{ exitCode: number; stdout: string; stderr: string }>;
-  chunkBudget?: ChunkBudgetConfig | null;
   repoRoot?: string;
   threadsDirectory?: string;
+  model?: string;
   signal?: AbortSignal;
-  /** Override bank-or-report watchdog interval (defaults to BUILDER_BANK_INTERVAL_MS). */
-  bankIntervalMs?: number;
   /** Optional model client override for direct agent mode tests. */
   agentModelClient?: AgentModelClient;
   /** Optional verifier override for direct agent mode tests. */
@@ -291,7 +283,7 @@ export interface StepExecutorOptions {
   ) => AgentVerificationResult | Promise<AgentVerificationResult>;
   /** Additional options forwarded to runAgentLoop in direct mode. */
   agentOptions?: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">>;
-  /** Optional env override for executor routing in tests. */
+  /** Optional env override for tests. */
   env?: NodeJS.ProcessEnv;
 }
 
@@ -323,8 +315,8 @@ export function cancelTask(taskId: string): boolean {
 
 /**
  * Overnight Supervisor / Watchdog
- * Reconciles desired task state against actual state, persists LangGraph checkpoints,
- * handles automatic crash recovery, and performs stall detection.
+ * Manages worktree provisioning, direct agent execution, durable JSON checkpoints,
+ * finish verification, git commit/push, and stall detection.
  */
 export class OvernightSupervisor {
   private customCheckpointDirectory?: string;
@@ -338,7 +330,6 @@ export class OvernightSupervisor {
     );
   }
   readonly stallTimeoutMs: number;
-  readonly checkpointer: FileCheckpointSaver;
   readonly tracer?: TelemetryTracer;
 
   isPaused(taskId?: string): boolean {
@@ -368,79 +359,7 @@ export class OvernightSupervisor {
     this.customThreadsDirectory = options?.threadsDirectory;
     // Default stall detection threshold: unified STALL_WINDOW_MS (10 minutes)
     this.stallTimeoutMs = options?.stallTimeoutMs ?? STALL_WINDOW_MS;
-    this.checkpointer = new FileCheckpointSaver(this.checkpointDirectory);
     this.tracer = options?.tracer;
-  }
-
-  /**
-   * Atomically transitions both the task record and its linked thread (if present)
-   * to `blocked`, hard-blocks auto-resume, and persists one structured blocker record.
-   */
-  private transitionTaskAndThreadToBlocked(params: {
-    task: TaskManifest;
-    milestone: Milestone;
-    trigger: CircuitBreakerTrigger;
-    reason: string;
-    verdict?: StructuredDiagnosticVerdict;
-    repoRoot?: string;
-    threadsDirectory?: string;
-  }): CircuitBreakerBlockerRecord {
-    const record = applyBlockedTransitionToTask({
-      task: params.task,
-      milestone: params.milestone,
-      trigger: params.trigger,
-      reason: params.reason,
-      verdict: params.verdict,
-      repoRoot: params.repoRoot,
-    });
-    this.saveCheckpoint(params.task);
-
-    const activeThreadId = params.task.threadId;
-    if (activeThreadId) {
-      try {
-        const dir = params.threadsDirectory || this.customThreadsDirectory || resolveThreadsDir();
-        const store = new ThreadStore(dir);
-        const threadFile = path.join(dir, `${activeThreadId}.json`);
-        if (fs.existsSync(threadFile)) {
-          const raw = JSON.parse(fs.readFileSync(threadFile, "utf8")) as {
-            id: string;
-            status: string;
-            liveness?: string;
-            needsAttention?: boolean;
-            autoResumeBlocked?: boolean;
-            parkedReason?: string;
-            updatedAt?: string;
-            messages?: Array<{
-              role: string;
-              status?: string;
-              isStopped?: boolean;
-              content?: string;
-            }>;
-          };
-          raw.status = "blocked";
-          raw.liveness = "settled";
-          raw.needsAttention = true;
-          raw.autoResumeBlocked = true;
-          raw.parkedReason = params.reason;
-          raw.updatedAt = record.timestamp;
-          if (Array.isArray(raw.messages)) {
-            for (const msg of raw.messages) {
-              if (msg.role === "assistant" && msg.status === "streaming") {
-                msg.status = "incomplete";
-                msg.isStopped = true;
-              }
-            }
-          }
-          store.saveThread(raw as Parameters<ThreadStore["saveThread"]>[0]);
-        }
-      } catch (tErr: unknown) {
-        console.warn(
-          `[supervisor] Could not transition linked thread ${activeThreadId} to blocked:`,
-          tErr instanceof Error ? tErr.message : tErr
-        );
-      }
-    }
-    return record;
   }
 
   /**
@@ -799,30 +718,6 @@ export class OvernightSupervisor {
       incrementTaskResumeCount(task);
       this.persistTaskManifest(task);
     }
-    const isDirectMode = readExecutorMode(options?.env) === "direct";
-    if (!isDirectMode && (!Array.isArray(task.milestones) || task.milestones.length === 0)) {
-      const emptyMsg = "Task has no milestones to execute (milestones: []).";
-      task.status = "failed";
-      task.errorSummary = emptyMsg;
-      task.parkedReason = emptyMsg;
-      task.completedAt = new Date().toISOString();
-      task.journal.push({
-        timestamp: new Date().toISOString(),
-        role: "supervisor",
-        action: "Empty milestones guard",
-        message: emptyMsg,
-      });
-      this.saveCheckpoint(task);
-      console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${emptyMsg}`);
-      return task;
-    }
-    const executor = options?.stepExecutor;
-    const hasPending = task.milestones
-      .slice(task.currentMilestoneIndex)
-      .some((m) => m.status !== "completed");
-    if (!isDirectMode && !executor && hasPending) {
-      throw new Error("No stepExecutor provided; refusing to fake completion.");
-    }
 
     const explicitRepoRoot =
       options?.repoRoot ||
@@ -927,13 +822,6 @@ export class OvernightSupervisor {
     const isPaused = () => Boolean(task.status === "paused" || this.isPaused(task.taskId));
     const isAbortedOrCancelled = () =>
       Boolean(!isPaused() && (signal?.aborted || (task.status as TaskStatus) === "cancelled"));
-    const jobChunkingEnabled = getHostSettings().jobChunkingEnabled;
-    const chunkBudget = jobChunkingEnabled
-      ? (options?.chunkBudget ??
-        resolveThreadChunkBudget(task as Parameters<typeof resolveThreadChunkBudget>[0]))
-      : undefined;
-    const runStartTime = Date.now();
-    let roundsUsed = 0;
     const jobRoundPromptTokens: number[] = Array.isArray(task.roundPromptTokens)
       ? task.roundPromptTokens.filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0)
       : [];
@@ -1002,32 +890,32 @@ export class OvernightSupervisor {
     let directBaseShaRef: string | undefined;
 
     try {
-      if (isDirectMode) {
-        if (isPaused()) {
-          task.status = "paused";
-          this.saveCheckpoint(task);
-          return task;
-        }
-        if (isAbortedOrCancelled()) {
-          task.status = "cancelled";
-          this.saveCheckpoint(task);
-          return task;
-        }
+      if (isPaused()) {
+        task.status = "paused";
+        this.saveCheckpoint(task);
+        return task;
+      }
+      if (isAbortedOrCancelled()) {
+        task.status = "cancelled";
+        this.saveCheckpoint(task);
+        return task;
+      }
 
-        const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
-        directBaseShaRef = directBaseSha;
+      const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
+      directBaseShaRef = directBaseSha;
 
-        const route = dispatchTaskExecutor(task, {
-          cwd: effectiveRepoRoot,
-          signal,
-          modelClient: options?.agentModelClient,
-          verifier: options?.agentVerifier,
-          agentOptions: {
-            ...(options?.agentOptions || {}),
-            ...(directBaseSha ? { baseSha: directBaseSha } : {}),
-          },
-          threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
-          env: options?.env,
+      const route = dispatchTaskExecutor(task, {
+        cwd: effectiveRepoRoot,
+        model: options?.model,
+        signal,
+        modelClient: options?.agentModelClient,
+        verifier: options?.agentVerifier,
+        agentOptions: {
+          ...(options?.agentOptions || {}),
+          ...(directBaseSha ? { baseSha: directBaseSha } : {}),
+        },
+        threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
+        env: options?.env,
           onUsage: (usage) => {
             const p =
               typeof usage.promptTokens === "number" &&
@@ -1057,7 +945,7 @@ export class OvernightSupervisor {
           },
         });
 
-        const directResult = await route.runDirect!();
+        const directResult = await route.runDirect();
 
         if (isPaused()) {
           task.status = "paused";
@@ -1209,772 +1097,8 @@ export class OvernightSupervisor {
             m.noChangeReason = directNoChangeReason;
           }
         }
-        task.currentMilestoneIndex = task.milestones.length;
-        this.saveCheckpoint(task, directCommitSha);
-      }
-
-      while (task.currentMilestoneIndex < task.milestones.length) {
-        if (isPaused()) {
-          task.status = "paused";
-          console.log(
-            `[supervisor] Task ${task.taskId} paused. Halting milestone loop at boundary.`
-          );
-          break;
-        }
-        if (isAbortedOrCancelled()) {
-          task.status = "cancelled";
-          console.log(
-            `[supervisor] Task ${task.taskId} aborted/cancelled. Halting milestone loop at boundary.`
-          );
-          break;
-        }
-        const mIdx = task.currentMilestoneIndex;
-        const milestone = task.milestones[mIdx];
-        ensurePersistentAccounting(task);
-        let crashCountInRun = 0;
-        const handoffPath = path.join(this.checkpointDirectory, `${task.taskId}.handoff.json`);
-        const priorHandoff = readMilestoneHandoff(handoffPath);
-        if (priorHandoff) {
-          if (priorHandoff.chunkComplete) {
-            const taskChunkExt = task as TaskManifest & { chunkResumeCount?: number };
-            const currentResumes = taskChunkExt.chunkResumeCount ?? 0;
-            const decision = resolveSupervisorChunkResume(currentResumes);
-            if (decision.action === "needs-attention") {
-              task.status = "parked";
-              task.parkedReason =
-                "needs-attention: exceeded max auto-resumes for chunk-complete job";
-              this.saveCheckpoint(task);
-              break;
-            }
-            taskChunkExt.chunkResumeCount = decision.nextResumeCount;
-          }
-          task.journal.push({
-            timestamp: new Date().toISOString(),
-            role: "supervisor",
-            message: `Resumed with handoff from ${priorHandoff.nextMilestone || priorHandoff.jobId}`,
-          });
-        }
-        let milestoneCompleted = false;
-
-        while (!milestoneCompleted) {
-          if (isPaused()) {
-            task.status = "paused";
-            break;
-          }
-          if (isAbortedOrCancelled()) {
-            task.status = "cancelled";
-            break;
-          }
-          const preCheck = evaluateCircuitBreaker(task, milestone.id, { checkAttemptCap: true });
-          if (preCheck.tripped) {
-            this.transitionTaskAndThreadToBlocked({
-              task,
-              milestone,
-              trigger: preCheck.trigger || "max_milestone_attempts",
-              reason:
-                preCheck.reason ||
-                `Circuit breaker tripped on milestone ${milestone.id} before attempt.`,
-              verdict: milestone.lastVerdict,
-              repoRoot: effectiveRepoRoot,
-              threadsDirectory: options?.threadsDirectory,
-            });
-            return task;
-          }
-          const attempt = incrementMilestoneAttempt(task, milestone.id);
-          try {
-            if (executor) {
-              console.log(`[supervisor] executing milestone ${milestone.id} attempt ${attempt}`);
-              console.log(
-                `[task:${task.taskId}] phase=step milestone=${milestone.id} attempt=${attempt}`
-              );
-              const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;
-              if (taskThreadId) {
-                touchActiveTurn(taskThreadId);
-              }
-              const stepStartIso = new Date().toISOString();
-              if (milestone.status === "pending") {
-                milestone.status = "in_progress";
-                milestone.startedAt = milestone.startedAt || stepStartIso;
-              }
-              task.builderActivity = recordBuilderActivity({
-                taskId: task.taskId,
-                threadId: taskThreadId,
-                milestoneId: milestone.id,
-                phase: "editing",
-                activity: `Working on milestone ${milestone.id}: ${milestone.title}`,
-                bankedCommitCount: milestone.bankedCommits?.length ?? 0,
-                lastBankedAt: milestone.lastBankedAt,
-              });
-              task.updatedAt = stepStartIso;
-              this.saveCheckpoint(task);
-              const hasExplicitOrIsolatedRepo = Boolean(
-                explicitRepoRoot || task.gitOpsBranchCreated
-              );
-              const effectiveBankIntervalMs = options?.bankIntervalMs ?? BUILDER_BANK_INTERVAL_MS;
-              const bankWatchdog = new BankOrReportWatchdog({
-                milestoneId: milestone.id,
-                intervalMs: effectiveBankIntervalMs,
-              });
-
-              const persistBankRecord = (info: {
-                milestoneId: string;
-                files: string[];
-                commitSha: string;
-                message: string;
-                fileStats?: BankCommitFileStat[];
-              }) => {
-                const nowIso = new Date().toISOString();
-                const resolvedStats =
-                  Array.isArray(info.fileStats) && info.fileStats.length > 0
-                    ? info.fileStats
-                    : readCommitFileStats(effectiveRepoRoot, info.commitSha, info.files);
-                const hasStats = resolvedStats.length > 0;
-                bankWatchdog.recordBank({
-                  sha: info.commitSha,
-                  files: info.files,
-                  message: info.message,
-                  timestamp: nowIso,
-                  ...(hasStats ? { fileStats: resolvedStats } : {}),
-                });
-                if (milestone.status === "pending") {
-                  milestone.status = "in_progress";
-                  milestone.startedAt = milestone.startedAt || nowIso;
-                }
-                milestone.bankedCommits = milestone.bankedCommits || [];
-                if (!milestone.bankedCommits.some((c) => c.sha === info.commitSha)) {
-                  incrementMilestoneBankCommit(task, milestone.id);
-                  milestone.bankedCommits.push({
-                    sha: info.commitSha,
-                    files: info.files,
-                    message: info.message,
-                    timestamp: nowIso,
-                    ...(hasStats ? { fileStats: resolvedStats } : {}),
-                  });
-                }
-                milestone.commitSha = info.commitSha;
-                milestone.lastBankedAt = nowIso;
-                if (info.files.length > 0) {
-                  const filesForManifest = options?.gitOps
-                    ? info.files.filter((f) => fs.existsSync(path.resolve(effectiveRepoRoot, f)))
-                    : info.files;
-                  if (filesForManifest.length > 0) {
-                    const merged = new Set([
-                      ...(milestone.modifiedFiles || []),
-                      ...filesForManifest,
-                    ]);
-                    milestone.modifiedFiles = Array.from(merged);
-                  }
-                }
-                task.journal.push({
-                  timestamp: nowIso,
-                  role: "builder",
-                  action: "bank",
-                  message: `Banked commit ${info.commitSha.slice(0, 7)} for ${milestone.id}: ${info.files.join(", ") || "worktree"} — ${info.message}`,
-                  data: {
-                    milestoneId: milestone.id,
-                    commitSha: info.commitSha,
-                    files: info.files,
-                    ...(hasStats ? { fileStats: resolvedStats } : {}),
-                  },
-                });
-                const hb = recordBuilderActivity({
-                  taskId: task.taskId,
-                  threadId: taskThreadId,
-                  milestoneId: milestone.id,
-                  phase: "banking",
-                  activity: `Banked ${info.files.join(", ") || "changes"} (${info.commitSha.slice(0, 7)})`,
-                  targetFile: info.files[0],
-                  tool: "git_commit",
-                  bankedCommitCount: milestone.bankedCommits.length,
-                  lastBankedAt: nowIso,
-                });
-                task.builderActivity = hb;
-                if (taskThreadId) {
-                  touchActiveTurn(taskThreadId);
-                  if (hasStats) {
-                    const textDiffs: TurnFileDiff[] = resolvedStats
-                      .filter((s) => !s.binary)
-                      .map((s) => ({
-                        path: s.path,
-                        diff: s.diff || "",
-                        addedLines: s.addedLines,
-                        removedLines: s.removedLines,
-                      }));
-                    if (textDiffs.length > 0) {
-                      try {
-                        const store = new ThreadStore();
-                        store.upsertTaskProgress(taskThreadId, task.taskId, {
-                          diffs: textDiffs,
-                        });
-                      } catch (dErr: unknown) {
-                        console.warn(
-                          `[supervisor] Could not persist banked diffs to thread ${taskThreadId}:`,
-                          dErr instanceof Error ? dErr.message : dErr
-                        );
-                      }
-                    }
-                  }
-                }
-                this.saveCheckpoint(task, info.commitSha);
-              };
-
-              const persistBlockerRecord = (info: { milestoneId: string; reason: string }) => {
-                const nowIso = new Date().toISOString();
-                bankWatchdog.recordBlocker(info.reason);
-                milestone.blockers = milestone.blockers || [];
-                milestone.blockers.push({ timestamp: nowIso, reason: info.reason });
-                task.journal.push({
-                  timestamp: nowIso,
-                  role: "builder",
-                  action: "blocker",
-                  message: `Blocker in ${milestone.id}: ${info.reason}`,
-                  data: { milestoneId: milestone.id, reason: info.reason },
-                });
-                const hb = recordBuilderActivity({
-                  taskId: task.taskId,
-                  threadId: taskThreadId,
-                  milestoneId: milestone.id,
-                  phase: "blocked",
-                  activity: `Blocker: ${info.reason.slice(0, 180)}`,
-                });
-                task.builderActivity = hb;
-                if (taskThreadId) {
-                  touchActiveTurn(taskThreadId);
-                }
-                this.saveCheckpoint(task);
-              };
-
-              let stepUsageObserved = false;
-              let stepPromptObserved = 0;
-              let stepOutputObserved = 0;
-              let verdictRecordedDuringStep = false;
-
-              const execCtx: StepExecutorContext = {
-                ...(hasExplicitOrIsolatedRepo || !isTestEnv ? { repoRoot: effectiveRepoRoot } : {}),
-                bankIntervalMs: effectiveBankIntervalMs,
-                recordBank: persistBankRecord,
-                recordBlocker: persistBlockerRecord,
-                consumeMilestoneAttempt: (mId) => {
-                  const currentCheck = evaluateCircuitBreaker(task, mId, { checkAttemptCap: true });
-                  if (currentCheck.tripped) {
-                    return {
-                      allowed: false,
-                      cumulativeAttempts: currentCheck.cumulativeAttempts,
-                      trigger: currentCheck.trigger,
-                      reason: currentCheck.reason,
-                    };
-                  }
-                  const nextAttempts = incrementMilestoneAttempt(task, mId);
-                  this.persistTaskManifest(task);
-                  return { allowed: true, cumulativeAttempts: nextAttempts };
-                },
-                recordFailureVerdict: ({ milestoneId: mId, verdict }) => {
-                  verdictRecordedDuringStep = true;
-                  milestone.lastVerdict = verdict;
-                  recordMilestoneFailureSignature(task, mId, verdict.failure_signature);
-                  this.saveCheckpoint(task);
-                  const breakerCheck = evaluateCircuitBreaker(task, mId, {
-                    checkAttemptCap: false,
-                  });
-                  return {
-                    tripped: breakerCheck.tripped,
-                    trigger: breakerCheck.trigger,
-                    reason: breakerCheck.reason,
-                  };
-                },
-                canBankCommit: (mId) => {
-                  const bankCommits = getMilestoneBankCommits(task, mId);
-                  if (bankCommits >= MAX_MILESTONE_BANK_COMMITS) {
-                    return {
-                      allowed: false,
-                      bankCommits,
-                      trigger: "max_bank_commits",
-                      reason: `Circuit breaker tripped on ${mId}: cumulative bank commits (${bankCommits}) reached cap (${MAX_MILESTONE_BANK_COMMITS}).`,
-                    };
-                  }
-                  return { allowed: true, bankCommits };
-                },
-                getRewrittenFiles: (mId) => getMilestoneRewrittenFiles(task, mId),
-                onFileRewritten: (mId, file) => {
-                  recordMilestoneRewrittenFile(task, mId, file);
-                  this.persistTaskManifest(task);
-                },
-                onUsage: (usage) => {
-                  const p =
-                    typeof usage.promptTokens === "number" &&
-                    Number.isFinite(usage.promptTokens) &&
-                    usage.promptTokens > 0
-                      ? usage.promptTokens
-                      : 0;
-                  const o =
-                    typeof usage.outputTokens === "number" &&
-                    Number.isFinite(usage.outputTokens) &&
-                    usage.outputTokens > 0
-                      ? usage.outputTokens
-                      : 0;
-                  if (p <= 0 && o <= 0) return;
-                  stepUsageObserved = true;
-                  stepPromptObserved += p;
-                  stepOutputObserved += o;
-                  jobRounds += 1;
-                  if (p > 0) jobRoundPromptTokens.push(p);
-                  jobPromptTokens += p;
-                  jobOutputTokens += o;
-                  milestone.tokenThroughput = {
-                    promptTokens: (milestone.tokenThroughput?.promptTokens || 0) + p,
-                    completionTokens: (milestone.tokenThroughput?.completionTokens || 0) + o,
-                  };
-                  persistLiveUsage();
-                },
-                recordActivity: (act) => {
-                  const hb = recordBuilderActivity({
-                    taskId: task.taskId,
-                    threadId: taskThreadId,
-                    milestoneId: act.milestoneId,
-                    phase: act.phase,
-                    activity: act.activity,
-                    targetFile: act.targetFile,
-                    tool: act.tool,
-                    bankedCommitCount: milestone.bankedCommits?.length ?? 0,
-                    lastBankedAt: milestone.lastBankedAt,
-                  });
-                  task.builderActivity = hb;
-                  task.updatedAt = hb.lastActivityAt;
-                  if (taskThreadId) {
-                    touchActiveTurn(taskThreadId);
-                  }
-                },
-                getSteeringDirectives: () => bankWatchdog.consumeSteeringDirectives(),
-              };
-
-              const pollCadenceMs = Math.max(
-                15,
-                Math.min(Math.floor(effectiveBankIntervalMs / 2), 30_000)
-              );
-              const watchdogTimer = setInterval(() => {
-                const uncommittedFiles = listUncommittedWorktreeFiles(effectiveRepoRoot);
-                const check = bankWatchdog.check(Date.now(), uncommittedFiles);
-                if (check.lapsed && check.steeringMessage) {
-                  const nowIso = new Date().toISOString();
-                  task.journal.push({
-                    timestamp: nowIso,
-                    role: "supervisor",
-                    action: "no-bank",
-                    message: check.steeringMessage,
-                    data: {
-                      milestoneId: milestone.id,
-                      elapsedMs: check.elapsedMs,
-                      intervalMs: check.intervalMs,
-                      noBankCount: check.noBankCount,
-                      uncommittedFiles,
-                      steeringMessage: check.steeringMessage,
-                    },
-                  });
-                  try {
-                    this.saveCheckpoint(task);
-                  } catch {
-                    // Best-effort checkpoint during watchdog tick
-                  }
-                }
-              }, pollCadenceMs);
-              if (typeof watchdogTimer.unref === "function") {
-                watchdogTimer.unref();
-              }
-
-              let res: StepExecutorResult;
-              try {
-                res = await executor(milestone, attempt, execCtx);
-              } finally {
-                clearInterval(watchdogTimer);
-              }
-              if (!stepUsageObserved) {
-                const stepRoundsArr = Array.isArray(res.roundPromptTokens)
-                  ? res.roundPromptTokens.filter(
-                      (n) => typeof n === "number" && Number.isFinite(n) && n > 0
-                    )
-                  : [];
-                const stepPrompt =
-                  typeof res.promptTokens === "number" &&
-                  Number.isFinite(res.promptTokens) &&
-                  res.promptTokens > 0
-                    ? res.promptTokens
-                    : sumRoundPromptTokens(stepRoundsArr);
-                const stepOutput =
-                  typeof res.outputTokens === "number" &&
-                  Number.isFinite(res.outputTokens) &&
-                  res.outputTokens > 0
-                    ? res.outputTokens
-                    : 0;
-                const stepRoundsCount =
-                  typeof res.rounds === "number" && Number.isFinite(res.rounds) && res.rounds > 0
-                    ? res.rounds
-                    : stepRoundsArr.length > 0
-                      ? stepRoundsArr.length
-                      : stepPrompt > 0 || stepOutput > 0
-                        ? 1
-                        : 0;
-                if (stepRoundsCount > 0 || stepPrompt > 0 || stepOutput > 0) {
-                  stepPromptObserved += stepPrompt;
-                  stepOutputObserved += stepOutput;
-                  if (stepRoundsArr.length > 0) {
-                    jobRoundPromptTokens.push(...stepRoundsArr);
-                  } else if (stepPrompt > 0) {
-                    jobRoundPromptTokens.push(stepPrompt);
-                  }
-                  jobPromptTokens += stepPrompt;
-                  jobOutputTokens += stepOutput;
-                  jobRounds += stepRoundsCount;
-                  milestone.tokenThroughput = {
-                    promptTokens: (milestone.tokenThroughput?.promptTokens || 0) + stepPrompt,
-                    completionTokens:
-                      (milestone.tokenThroughput?.completionTokens || 0) + stepOutput,
-                  };
-                  persistLiveUsage();
-                }
-              }
-              if (isPaused()) {
-                task.status = "paused";
-                console.log(
-                  `[supervisor] Task ${task.taskId} paused during/after milestone ${milestone.id}. Halting.`
-                );
-                break;
-              }
-              if (isAbortedOrCancelled()) {
-                task.status = "cancelled";
-                console.log(
-                  `[supervisor] Task ${task.taskId} aborted during milestone ${milestone.id}. Halting.`
-                );
-                break;
-              }
-              console.log(
-                `[supervisor] milestone ${milestone.id} attempt ${attempt} returned: ${JSON.stringify(res).slice(0, 200)}`
-              );
-              if (res.status === "completed") {
-                const stepTruth = evaluateCompletionTruth({
-                  changedFiles: [
-                    ...(Array.isArray(res.modifiedFiles) ? res.modifiedFiles : []),
-                    ...(Array.isArray(milestone.modifiedFiles) ? milestone.modifiedFiles : []),
-                  ],
-                  targetFile: res.targetFile,
-                  diff: res.diff,
-                  bankedCommitCount: milestone.bankedCommits?.length ?? 0,
-                  promptTokens: Math.max(
-                    stepPromptObserved,
-                    milestone.tokenThroughput?.promptTokens ?? 0
-                  ),
-                  outputTokens: Math.max(
-                    stepOutputObserved,
-                    milestone.tokenThroughput?.completionTokens ?? 0
-                  ),
-                  noChangeReason: res.noChangeReason ?? milestone.noChangeReason,
-                });
-                if (!stepTruth.ok) {
-                  const guardReason = stepTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
-                  milestone.status = "failed";
-                  milestone.lastError = guardReason;
-                  task.status = "failed";
-                  task.errorSummary = guardReason;
-                  task.parkedReason = guardReason;
-                  task.completedAt = new Date().toISOString();
-                  task.journal.push({
-                    timestamp: task.completedAt,
-                    role: "supervisor",
-                    action: "Completion-truth guard",
-                    message: guardReason,
-                    data: { milestoneId: milestone.id },
-                  });
-                  this.saveCheckpoint(task);
-                  console.log(
-                    `[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`
-                  );
-                  return task;
-                }
-
-                milestone.status = "completed";
-                if (res.gitSha) milestone.commitSha = res.gitSha;
-                if (res.diff) milestone.diffSummary = res.diff;
-                if (res.modifiedFiles) milestone.modifiedFiles = res.modifiedFiles;
-                if (res.noChangeReason) milestone.noChangeReason = res.noChangeReason;
-                if (res.builderIterations !== undefined)
-                  milestone.builderIterations = res.builderIterations;
-                if (res.criticRounds !== undefined) milestone.criticRounds = res.criticRounds;
-                if (res.builderModel) milestone.builderModel = res.builderModel;
-                milestone.completedAt = new Date().toISOString();
-                milestoneCompleted = true;
-
-                if (shouldRunGitOps && gitOps && res.targetFile) {
-                  try {
-                    const commitMsg = `feat: complete milestone ${milestone.id} - ${milestone.title.slice(0, 50)}`;
-                    const filesToStage =
-                      Array.isArray(res.modifiedFiles) && res.modifiedFiles.length > 0
-                        ? res.modifiedFiles
-                        : [res.targetFile];
-                    const commitRes = await gitOps.stageAndCommit(filesToStage, commitMsg);
-                    if (commitRes.commitSha) {
-                      milestone.commitSha = commitRes.commitSha;
-                      if (!milestone.bankedCommits?.some((c) => c.sha === commitRes.commitSha)) {
-                        persistBankRecord({
-                          milestoneId: milestone.id,
-                          files: filesToStage,
-                          commitSha: commitRes.commitSha,
-                          message: commitMsg,
-                        });
-                      }
-                    }
-                  } catch (cErr: unknown) {
-                    console.warn(
-                      `[supervisor] GitOps milestone commit warning:`,
-                      cErr instanceof Error ? cErr.message : cErr
-                    );
-                  }
-                }
-
-                if (res.thinking) {
-                  milestone.builderThinking = res.thinking;
-                  task.builderThinking = res.thinking;
-                  task.journal.push({
-                    timestamp: new Date().toISOString(),
-                    role: "builder",
-                    message: `Builder reasoning: ${res.thinking}`,
-                  });
-                }
-
-                task.journal.push({
-                  timestamp: new Date().toISOString(),
-                  role: "builder",
-                  message: `Generated deliverable ${res.targetFile || milestone.title} (${res.deliverableContent?.length || 0} bytes).`,
-                });
-              } else {
-                // Step returned status === "failed": record diagnostics (if not already recorded) and evaluate circuit breaker
-                if (res.diagnostics) {
-                  milestone.lastVerdict = res.diagnostics;
-                  if (!verdictRecordedDuringStep) {
-                    recordMilestoneFailureSignature(
-                      task,
-                      milestone.id,
-                      res.diagnostics.failure_signature
-                    );
-                  }
-                }
-                this.saveCheckpoint(task);
-                const postStepCheck = evaluateCircuitBreaker(task, milestone.id, {
-                  checkAttemptCap: true,
-                });
-                if (res.circuitBreakerTripped || postStepCheck.tripped) {
-                  const trigger =
-                    res.circuitBreakerTrigger || postStepCheck.trigger || "max_milestone_attempts";
-                  const reason =
-                    postStepCheck.reason ||
-                    res.reason ||
-                    `Circuit breaker tripped on milestone ${milestone.id}.`;
-                  this.transitionTaskAndThreadToBlocked({
-                    task,
-                    milestone,
-                    trigger,
-                    reason,
-                    verdict: res.diagnostics || milestone.lastVerdict,
-                    repoRoot: effectiveRepoRoot,
-                    threadsDirectory: options?.threadsDirectory,
-                  });
-                  return task;
-                }
-              }
-            } else {
-              throw new Error("No stepExecutor provided; refusing to fake completion.");
-            }
-          } catch (err: unknown) {
-            crashCountInRun++;
-            const errName = err instanceof Error ? err.name : undefined;
-            const errMsg = err instanceof Error ? err.message : String(err);
-            const errStack = err instanceof Error ? err.stack : undefined;
-            if (isPaused() || isAbortedOrCancelled() || errName === "AbortError") {
-              if (isPaused()) {
-                task.status = "paused";
-                console.log(
-                  `[supervisor] Task ${task.taskId} caught pause during milestone ${milestone.id}. Halting.`
-                );
-              } else {
-                task.status = "cancelled";
-                console.log(
-                  `[supervisor] Task ${task.taskId} caught abort during milestone ${milestone.id}. Halting.`
-                );
-              }
-              break;
-            }
-            console.error(
-              `[supervisor] stepExecutor threw for milestone ${milestone.id}:`,
-              errStack || err
-            );
-            if (
-              errMsg &&
-              (/no stepExecutor provided/i.test(errMsg) ||
-                /requires a modelTurn hook/i.test(errMsg))
-            ) {
-              throw err;
-            }
-            // Worker crashed mid-milestone: record crash in journal and resume from checkpoint
-            task.journal.push({
-              timestamp: new Date().toISOString(),
-              role: "supervisor",
-              message: `Worker crash detected in milestone ${milestone.id} (attempt ${attempt}): ${errMsg}. Resuming from checkpoint...`,
-            });
-
-            // Reload state from checkpoint or re-arm milestone.
-            // Preserve "in_progress" whenever banked commits or modified files have already landed.
-            const hasLandedWork =
-              (milestone.bankedCommits?.length ?? 0) > 0 ||
-              (milestone.modifiedFiles?.length ?? 0) > 0;
-            milestone.status = hasLandedWork ? "in_progress" : "pending";
-            if (attempt >= 2) {
-              // Self-healing retry with fresh checkpoint reload (NEVER reset persistent accounting!)
-              const savedAttempts = { ...(task.milestone_attempts || {}) };
-              const savedBanks = { ...(task.milestone_bank_commits || {}) };
-              const savedResumes = task.task_resume_count ?? 0;
-              const savedSigs = { ...(task.milestone_failure_signatures || {}) };
-              const savedRewrites = { ...(task.milestone_rewritten_files || {}) };
-              const reloaded = await this.resumeTaskFromCheckpoint(task.taskId);
-              if (reloaded) {
-                const currentJournal = task.journal;
-                task = reloaded;
-                task.journal = currentJournal;
-                task.milestone_attempts = savedAttempts;
-                task.milestone_bank_commits = savedBanks;
-                task.task_resume_count = savedResumes;
-                task.milestone_failure_signatures = savedSigs;
-                task.milestone_rewritten_files = savedRewrites;
-                if (jobRounds > 0 || jobPromptTokens > 0 || jobOutputTokens > 0) {
-                  task.tokenEconomics = buildJobTokenRollup({
-                    rounds: jobRounds,
-                    promptTokens: jobPromptTokens,
-                    outputTokens: jobOutputTokens,
-                    compactions: task.tokenEconomics?.compactions ?? 0,
-                  });
-                  task.roundPromptTokens = [...jobRoundPromptTokens];
-                }
-              }
-            }
-            this.saveCheckpoint(task);
-            const crashBreaker = evaluateCircuitBreaker(task, milestone.id, {
-              checkAttemptCap: true,
-            });
-            if (crashBreaker.tripped) {
-              this.transitionTaskAndThreadToBlocked({
-                task,
-                milestone,
-                trigger: crashBreaker.trigger || "max_milestone_attempts",
-                reason:
-                  crashBreaker.reason ||
-                  `Circuit breaker tripped on milestone ${milestone.id} after ${getMilestoneAttempts(task, milestone.id)} attempts.`,
-                verdict: milestone.lastVerdict,
-                repoRoot: effectiveRepoRoot,
-                threadsDirectory: options?.threadsDirectory,
-              });
-              return task;
-            }
-            if (crashCountInRun >= 3) {
-              break;
-            }
-          }
-        }
-
-        if (isPaused()) {
-          task.status = "paused";
-          console.log(`[supervisor] Task ${task.taskId} paused. Halting milestone loop.`);
-          break;
-        }
-
-        if (isAbortedOrCancelled()) {
-          task.status = "cancelled";
-          console.log(
-            `[supervisor] Task ${task.taskId} aborted/cancelled. Halting milestone loop.`
-          );
-          break;
-        }
-
-        if (milestoneCompleted) {
-          roundsUsed += 1;
-          writeMilestoneHandoff(handoffPath, {
-            jobId: task.taskId,
-            completedMilestones: task.milestones.slice(0, mIdx + 1).map((m) => m.id),
-            nextMilestone: task.milestones[mIdx + 1]?.id ?? null,
-            summary: milestone.title,
-            updatedAt: milestone.completedAt || new Date().toISOString(),
-          });
-          task.currentMilestoneIndex = mIdx + 1;
-          this.saveCheckpoint(task, milestone.commitSha);
-
-          if (chunkBudget && task.currentMilestoneIndex < task.milestones.length) {
-            const runlogPath = path.join(this.checkpointDirectory, `${task.taskId}-runlog.md`);
-            const nextMilestone = task.milestones[task.currentMilestoneIndex];
-            const chunkResult = await handleLiveTurnChunkBudget({
-              roundsUsed,
-              elapsedMs: Date.now() - runStartTime,
-              budget: chunkBudget,
-              jobId: task.taskId,
-              workspaceRoot: effectiveRepoRoot,
-              handoffPath,
-              runlogPath,
-              currentState: `Completed milestone ${milestone.id} (${milestone.title})`,
-              nextStep: nextMilestone
-                ? `Execute milestone ${nextMilestone.id}: ${nextMilestone.title}`
-                : "Finish verification",
-              openQuestions: [],
-            });
-
-            if (chunkResult.exceeded) {
-              task.status = "paused";
-              task.parkedReason = chunkResult.marker;
-              task.journal.push({
-                timestamp: new Date().toISOString(),
-                role: "supervisor",
-                action: "chunk-complete",
-                message: `Paused at chunk boundary (${chunkResult.reason}) after ${roundsUsed} rounds. Banked handoff at ${handoffPath}.`,
-              });
-              this.saveCheckpoint(task, milestone.commitSha);
-              console.log(
-                `[task:${task.taskId}] phase=chunk-complete reason=${chunkResult.reason} rounds=${roundsUsed}`
-              );
-
-              const activeThreadId = (task as TaskManifest & { threadId?: string }).threadId;
-              if (activeThreadId) {
-                const port = process.env.PORT || "3000";
-                try {
-                  await fetch(`http://127.0.0.1:${port}/api/threads/${activeThreadId}`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "resume" }),
-                  });
-                } catch (resumeErr: unknown) {
-                  console.warn(
-                    `[supervisor] Chunk auto-resume dispatch failed:`,
-                    resumeErr instanceof Error ? resumeErr.message : resumeErr
-                  );
-                }
-              }
-              return task;
-            }
-          }
-        } else {
-          // Failed after retries: park task and flag ambiguity
-          milestone.status = "failed";
-          if (task.milestones[mIdx]) {
-            task.milestones[mIdx].status = "failed";
-          }
-          task.status = "parked";
-          task.parkedReason = `Milestone ${milestone.id} failed after 3 recovery attempts`;
-          task.ambiguityFlags.push({
-            id: `amb-${Date.now()}`,
-            milestoneId: milestone.id,
-            question: `Milestone ${milestone.title} encountered repeated unrecoverable failures.`,
-            judgmentCall: "Parked task to preserve git integrity and avoid infinite loop.",
-            reasoning: "Autonomy policy: Never spin forever on failing steps without human review.",
-            revertAction: { type: "re_plan", target: milestone.id },
-            reviewed: false,
-          });
-          this.saveCheckpoint(task);
-          return task;
-        }
-      }
+      task.currentMilestoneIndex = task.milestones.length;
+      this.saveCheckpoint(task, directCommitSha);
 
       if (isPaused()) {
         task.status = "paused";
@@ -2020,7 +1144,7 @@ export class OvernightSupervisor {
           let gateOut = "";
 
           if (shouldRunGitOps) {
-            if (isDirectMode && directVerifierGatePassed && !options?.gateRunner) {
+            if (directVerifierGatePassed && !options?.gateRunner) {
               gateExitCode = 0;
               gateOut =
                 directVerifierSummary ||

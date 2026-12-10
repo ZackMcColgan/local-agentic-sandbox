@@ -14,8 +14,7 @@ import {
 } from "./projectStore";
 import { runGit } from "./projectGit";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
-import { generatePlanSpec } from "../subagents/planner";
-import { OvernightSupervisor, createProductionStepExecutor } from "../subagents/supervisor";
+import { OvernightSupervisor } from "../subagents/supervisor";
 import { calculateNextRun, scheduleTask } from "../subagents/scheduler";
 import { ToolchainType, TaskManifest } from "../subagents/types";
 
@@ -214,54 +213,35 @@ async function runTaskMilestones(params: {
     } else if (projectTaskExecutorOverride) {
       await projectTaskExecutorOverride(project, branch, task, controller.signal);
     } else {
-      const plan = await generatePlanSpec({
+      const supervisor = new OvernightSupervisor();
+      const taskManifest: TaskManifest = {
         taskId: task.task_id,
         goal: prompt,
+        status: "active",
+        startedAt: task.created_at,
+        updatedAt: task.updated_at,
         toolchain: project.toolchain as ToolchainType,
+        milestones: [],
+        branchName: branch,
         scope: "PROJECT",
-        model: DEFAULT_PRIMARY_MODEL,
-      });
-
-      const supervisor = new OvernightSupervisor();
-      const stepExecutor = createProductionStepExecutor({
+        projectId: project.project_id,
+        projectName: project.name,
+        projectRoot: project.root_path,
+        reviewUrl: `/projects?projectId=${project.project_id}&tab=diffs`,
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+      };
+      const result = await supervisor.executeTaskWithRecovery(taskManifest, {
         repoRoot: project.root_path,
         model: DEFAULT_PRIMARY_MODEL,
         signal: controller.signal,
       });
-
-      for (let i = 0; i < plan.milestones.length; i++) {
-        if (controller.signal.aborted) {
-          throw new Error("Task aborted by supervisor signal");
-        }
-        const taskManifest: TaskManifest = {
-          taskId: task.task_id,
-          goal: prompt,
-          status: "active",
-          startedAt: task.created_at,
-          updatedAt: task.updated_at,
-          toolchain: project.toolchain as ToolchainType,
-          milestones: plan.milestones,
-          branchName: branch,
-          scope: "PROJECT",
-          projectId: project.project_id,
-          projectName: project.name,
-          projectRoot: project.root_path,
-          reviewUrl: `/projects?projectId=${project.project_id}&tab=diffs`,
-          currentMilestoneIndex: i,
-          checkpoints: [],
-          ambiguityFlags: [],
-          journal: [],
-        };
-
-        await supervisor.executeMilestoneWithTelemetry(taskManifest, i, async (m) => {
-          const res = await stepExecutor(m, 1);
-          return {
-            diff: res.diff || "",
-            gitSha: res.gitSha || baseSha,
-            approved: res.status === "completed",
-            feedback: res.reason ? [res.reason] : [],
-          };
-        });
+      if (result.status !== "completed" && !controller.signal.aborted) {
+        throw new Error(
+          result.errorSummary || result.parkedReason || `Project task ended as ${result.status}`
+        );
       }
     }
 

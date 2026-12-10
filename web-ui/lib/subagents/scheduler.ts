@@ -6,9 +6,9 @@ export function sanitizeScheduleBranchName(id: string): string {
 import fs from "fs";
 import path from "path";
 import { TaskManifest } from "./types";
-import { OvernightSupervisor, createProductionStepExecutor, type StepExecutor } from "./supervisor";
-import { generatePlanSpec, type PlanSpec, type PlanSpecInput } from "./planner";
-import { WorkerPool } from "./workerPool";
+import { OvernightSupervisor } from "./supervisor";
+import type { AgentModelClient } from "../agent/modelClient";
+import type { AgentVerificationResult, VerifyAgentWorkInput } from "../agent/verifier";
 import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import { atomicWriteFileSync, quarantineCorruptFile } from "../fsAtomic";
 
@@ -36,16 +36,20 @@ export interface SchedulerHeartbeat {
 
 export interface SchedulerExecutionOptions {
   runner?: (manifest: TaskManifest) => Promise<TaskManifest>;
-  stepExecutor?: StepExecutor;
-  workerPool?: WorkerPool;
+  agentModelClient?: AgentModelClient;
+  agentVerifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
 }
 
 export interface SchedulerOptions {
   storageFile?: string;
   workspaceDir?: string;
   supervisor?: OvernightSupervisor;
-  stepExecutor?: StepExecutor;
-  workerPool?: WorkerPool;
+  agentModelClient?: AgentModelClient;
+  agentVerifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
 }
 
 function getDefaultWorkspace(): string {
@@ -115,15 +119,17 @@ export class UnattendedScheduler {
   readonly storageFile: string;
   readonly workspaceDir: string;
   private supervisor?: OvernightSupervisor;
-  private stepExecutor?: StepExecutor;
-  private workerPool?: WorkerPool;
+  private agentModelClient?: AgentModelClient;
+  private agentVerifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
 
   constructor(options?: SchedulerOptions) {
     this.workspaceDir = options?.workspaceDir || getDefaultWorkspace();
     this.storageFile = options?.storageFile || path.join(this.workspaceDir, "schedules.json");
     this.supervisor = options?.supervisor;
-    this.stepExecutor = options?.stepExecutor;
-    this.workerPool = options?.workerPool;
+    this.agentModelClient = options?.agentModelClient;
+    this.agentVerifier = options?.agentVerifier;
 
     this.ensureDirectories();
   }
@@ -469,52 +475,13 @@ ${manifest?.parkedReason ? `\n**Parked Reason**: ${manifest.parkedReason}` : ""}
       `Starting unattended scheduled run for schedule: ${sched.id} (${sched.taskDescription})`
     );
 
-    const planGen = (
-      options as { planGenerator?: (input: PlanSpecInput) => Promise<PlanSpec> } | undefined
-    )?.planGenerator;
-    let planSpec: PlanSpec;
-    if (planGen) {
-      planSpec = await planGen({
-        taskId: runId,
-        goal: sched.taskDescription,
-      });
-    } else if (options?.stepExecutor || options?.workerPool) {
-      planSpec = {
-        taskId: runId,
-        goal: sched.taskDescription,
-        toolchain: "node:22",
-        complexity: "SIMPLE_SCRIPT",
-        toMarkdown: () => sched.taskDescription,
-        milestones: [
-          {
-            id: "M1",
-            title: "Execute scheduled task",
-            description: sched.taskDescription,
-            status: "pending",
-            builderIterations: 0,
-            criticRounds: 0,
-            acceptanceCriteria: [],
-          },
-        ],
-      };
-    } else {
-      planSpec = await generatePlanSpec({
-        taskId: runId,
-        goal: sched.taskDescription,
-      });
-    }
     const manifest: TaskManifest = {
-      taskId: planSpec.taskId || `task-${Date.now()}`,
-      goal: planSpec.goal || sched.taskDescription,
-      toolchain: planSpec.toolchain || "node:22",
+      taskId: runId,
+      goal: sched.taskDescription,
+      toolchain: "node:22",
       branchName: sanitizeScheduleBranchName(sched.id),
       status: "active",
-      milestones: planSpec.milestones.map((m) => ({
-        ...m,
-        status: m.status || "pending",
-        builderIterations: m.builderIterations ?? 0,
-        criticRounds: m.criticRounds ?? 0,
-      })),
+      milestones: [],
       currentMilestoneIndex: 0,
       checkpoints: [],
       ambiguityFlags: [],
@@ -533,18 +500,12 @@ ${manifest?.parkedReason ? `\n**Parked Reason**: ${manifest.parkedReason}` : ""}
           new OvernightSupervisor({
             checkpointDirectory: path.join(this.workspaceDir, ".agent/checkpoints"),
           });
-        const executor =
-          options?.stepExecutor ||
-          this.stepExecutor ||
-          createProductionStepExecutor({
-            workerPool: options?.workerPool || this.workerPool,
-            repoRoot: this.workspaceDir,
-            model: process.env.BUILDER_MODEL || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL,
-            scope: manifest.scope,
-          });
 
         result = await supervisor.executeTaskWithRecovery(manifest, {
-          stepExecutor: executor,
+          repoRoot: this.workspaceDir,
+          model: process.env.BUILDER_MODEL || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL,
+          agentModelClient: options?.agentModelClient ?? this.agentModelClient,
+          agentVerifier: options?.agentVerifier ?? this.agentVerifier,
         });
       }
       if (result.status === "completed") {

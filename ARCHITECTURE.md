@@ -188,7 +188,7 @@ local-agentic-sandbox/
 │   │   └── tools/
 │   │       ├── codeRunner.ts           # Sandboxed Python execution & kernel attestation
 │   │       ├── attestation.ts          # Runtime /proc/self/status boundary verification (reports SCOUT_CLI_UNAVAILABLE when Scout CLI absent)
-│   │       ├── patchCore.ts            # Surgical file patch engine for workspace_patch_file
+│   │       ├── fileMutationGateway.ts  # Shared write-time validation & surgical patch gateway
 │   │       └── workspaceTools.ts       # 10 argv-safe git & filesystem tools (ReDoS guarded; 13 MCP tools total)
 │   └── tests/                          # Unit & security integration tests
 ├── web-ui/
@@ -221,7 +221,7 @@ local-agentic-sandbox/
 │   │   ├── fileParser.ts               # File ingestion & multimodal base64 extractor
 │   │   ├── ledger/runLedger.ts         # SQLite-backed durable run ledger & lifecycle tracking
 │   │   ├── subagents/supervisor.ts     # LangGraph supervisor, fail-closed recovery, and watchdog
-│   │   ├── subagents/workerPool.ts     # Builder & Critic worker pool with AST pre-validation
+│   │   ├── agent/loop.ts             # Direct agent executor loop with verification triggers
 │   │   ├── subagents/llmClient.ts      # Scoped context scaling & <think> stream parser
 │   │   ├── telemetry.ts                # OpenTelemetry SDK span generation & Jaeger export
 │   │   ├── toolParser.ts               # XML/JSON tool call extractor & tag cleaner
