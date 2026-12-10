@@ -7,7 +7,10 @@ import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../test
 let verificationQueue: Promise<unknown> = Promise.resolve();
 export function withVerificationLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = verificationQueue.then(fn, fn);
-  verificationQueue = run.then(() => undefined, () => undefined);
+  verificationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
   return run;
 }
 
@@ -252,78 +255,80 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
  * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
  */
 export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
-  return runVerificationLocked(() => Promise.resolve(verifyAgentWorkOnce(input)));
+  return runVerificationLocked(() => verifyAgentWorkOnce(input));
 }
 
-/** Queued, serialized execution of the verification body (shared across calls). */
-function runVerificationLocked(runFn: () => Promise<AgentVerificationResult>): AgentVerificationResult {
-  const queued = withVerificationLock(runFn);
-  let settled = false;
-  let result: AgentVerificationResult | undefined;
-  void queued.then(
-    (value) => {
-      settled = true;
-      result = value;
-    },
-    (err) => {
-      settled = true;
-      result = {
-        ok: false,
-        changedFiles: [],
-        summary: "Verification failed.",
-        output: err instanceof Error ? err.message : String(err),
-      };
-    }
-  );
-  if (!settled) {
+let verificationInFlight = false;
+
+/**
+ * Serialized execution of the verification body (shared across calls).
+ * The verification body is fully synchronous, so it runs directly under a
+ * single-flight guard instead of awaiting a promise that could never settle
+ * in the same tick.
+ */
+function runVerificationLocked(runFn: () => AgentVerificationResult): AgentVerificationResult {
+  if (verificationInFlight) {
     throw new Error("verification lock did not settle synchronously");
   }
-  return result as AgentVerificationResult;
+  verificationInFlight = true;
+  try {
+    return runFn();
+  } finally {
+    verificationInFlight = false;
+  }
 }
 
-async function verifyAgentWorkOnce(input: VerifyAgentWorkInput): Promise<AgentVerificationResult> {
-    const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
+function verifyAgentWorkOnce(input: VerifyAgentWorkInput): AgentVerificationResult {
+  const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
-    if (changedFiles.length === 0) {
-      if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
-        return {
-          ok: true,
-          changedFiles: [],
-          summary: "No file changes required.",
-          output: "",
-          noChangesNeeded: true,
-        };
-      }
-      return {
-        ok: false,
-        changedFiles: [],
-        summary: "Verification failed: no file changes detected.",
-        output:
-          "No file changes detected in the worktree. Apply the required edits or explain why no changes are needed.",
-      };
-    }
-
-    const gateRunner = input.testGateRunner ?? runTestGate;
-    const outcome = gateRunner({
-      repoRoot: input.repoRoot,
-      changedFiles,
-    });
-
-    if (outcome.status === "passed") {
+  if (changedFiles.length === 0) {
+    if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
       return {
         ok: true,
-        changedFiles,
-        summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+        changedFiles: [],
+        summary: "No file changes required.",
         output: "",
-        testGatePassed: true,
+        noChangesNeeded: true,
       };
     }
-
-    const failureOutput = formatGateFailureOutput(outcome);
     return {
       ok: false,
-      changedFiles,
-      summary: outcome.error || "Test gate verification failed.",
-      output: failureOutput,
+      changedFiles: [],
+      summary: "Verification failed: no file changes detected.",
+      output:
+        "No file changes detected in the worktree. Apply the required edits or explain why no changes are needed.",
     };
+  }
+
+  // Seed tsbuildinfo before the test gate runs so an incremental build
+  // cache exists in the worktree even on fresh checkouts.
+  const seed = "/opt/gate-toolchain/tsconfig.tsbuildinfo";
+  const dest = path.join(input.repoRoot, "web-ui", "tsconfig.tsbuildinfo");
+  try {
+    if (!fs.existsSync(dest) && fs.existsSync(seed)) fs.copyFileSync(seed, dest);
+  } catch {}
+
+  const gateRunner = input.testGateRunner ?? runTestGate;
+  const outcome = gateRunner({
+    repoRoot: input.repoRoot,
+    changedFiles,
+  });
+
+  if (outcome.status === "passed") {
+    return {
+      ok: true,
+      changedFiles,
+      summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+      output: "",
+      testGatePassed: true,
+    };
+  }
+
+  const failureOutput = formatGateFailureOutput(outcome);
+  return {
+    ok: false,
+    changedFiles,
+    summary: outcome.error || "Test gate verification failed.",
+    output: failureOutput,
+  };
 }
