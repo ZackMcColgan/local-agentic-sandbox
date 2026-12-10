@@ -204,8 +204,7 @@ async function runTaskMilestones(params: {
   milestonesExecutor?: (project: ProjectRecord, branch: string) => Promise<void>;
   rethrowOnError: boolean;
 }): Promise<ProjectTaskRecord> {
-  const { task, project, branch, baseSha, prompt, controller, milestonesExecutor, rethrowOnError } =
-    params;
+  const { task, project, branch, prompt, controller, milestonesExecutor, rethrowOnError } = params;
 
   try {
     if (milestonesExecutor) {
