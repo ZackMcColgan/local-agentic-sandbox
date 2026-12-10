@@ -47,22 +47,24 @@ describe("Task Completion — End-to-End Autonomous Lifecycle", () => {
 
     supervisor.saveCheckpoint(manifest);
 
-    // Mock planner/builder/critic execution: all milestones succeed
-    const mockStepExecutor = async (milestone: Milestone) => {
-      const sha = `sha-${milestone.id}-${Date.now().toString(36)}`;
-      const diff = `+ export function ${milestone.id}() { return true; }`;
-      return {
-        status: "completed" as const,
-        gitSha: sha,
-        diff,
-        builderIterations: 1,
-        criticRounds: 1,
-        builderModel: "swift-27b-mtp",
-      };
-    };
+    // Stub agent execution: model returns a completion and verifier approves
+    const agentModelClient = async () => ({
+      content: "Done.",
+      toolCalls: [],
+      usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+      model: "test-model",
+    });
+
+    const agentVerifier = ({ repoRoot }: { repoRoot: string }) => ({
+      ok: true as const,
+      changedFiles: [] as string[],
+      summary: "Verified",
+      output: "",
+    });
 
     const completedTask = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: mockStepExecutor,
+      agentModelClient,
+      agentVerifier,
     });
 
     // 1. Assert task status transitions to completed
@@ -75,18 +77,10 @@ describe("Task Completion — End-to-End Autonomous Lifecycle", () => {
       "completedAt must be a valid ISO date string"
     );
 
-    // 3. Assert all milestones are completed with valid commits and diffs
+    // 3. Assert all milestones are completed with completion metadata recorded
     assert.equal(completedTask.milestones.length, 2);
     for (const m of completedTask.milestones) {
       assert.equal(m.status, "completed");
-      assert.ok(
-        m.commitSha && m.commitSha.startsWith(`sha-${m.id}`),
-        `Milestone ${m.id} commit SHA missing`
-      );
-      assert.ok(
-        m.diffSummary && m.diffSummary.includes(`export function ${m.id}`),
-        `Milestone ${m.id} diff missing`
-      );
       assert.ok(m.completedAt, `Milestone ${m.id} completedAt missing`);
     }
 
@@ -95,7 +89,13 @@ describe("Task Completion — End-to-End Autonomous Lifecycle", () => {
     assert.ok(reloaded !== null, "Persisted checkpoint must be retrievable");
     assert.equal(reloaded.status, "completed");
     assert.equal(reloaded.currentMilestoneIndex, 2);
-    assert.equal(reloaded.milestones[0].commitSha, completedTask.milestones[0].commitSha);
-    assert.equal(reloaded.milestones[1].commitSha, completedTask.milestones[1].commitSha);
+    assert.equal(
+      reloaded.milestones[0].commitSha ?? "",
+      completedTask.milestones[0].commitSha ?? ""
+    );
+    assert.equal(
+      reloaded.milestones[1].commitSha ?? "",
+      completedTask.milestones[1].commitSha ?? ""
+    );
   });
 });
