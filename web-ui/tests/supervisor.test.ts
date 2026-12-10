@@ -95,23 +95,21 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         updatedAt: new Date().toISOString(),
       };
 
-      const slowExecutor = async () => {
-        // Simulate a 2s slow model inference
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        return {
-          status: "completed" as const,
-          gitSha: "sha-slow-ok",
-          diff: "+export const slow = true;",
-          builderIterations: 1,
-          criticRounds: 1,
-          builderModel: "swift-27b-mtp",
-        };
-      };
-
-      const result = await supervisor.executeTaskWithRecovery(task, { stepExecutor: slowExecutor });
+      const result = await supervisor.executeTaskWithRecovery(task, {
+        agentModelClient: async () => {
+          // Simulate a 2s slow Ollama response
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+            model: "test-model",
+          };
+        },
+        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+      });
       assert.equal(result.status, "completed", "Task must complete after slow executor completes");
       assert.equal(result.milestones[0].status, "completed");
-      assert.equal(result.milestones[0].commitSha, "sha-slow-ok");
     } finally {
       if (fs.existsSync(testDir)) {
         fs.rmSync(testDir, { recursive: true, force: true });
@@ -175,27 +173,23 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         updatedAt: new Date().toISOString(),
       };
 
+      const usageSchedule = [
+        { promptTokens: 500, completionTokens: 200 },
+        { promptTokens: 700, completionTokens: 150 },
+        { promptTokens: 900, completionTokens: 150 },
+      ];
+      let usageCall = 0;
       const resWithUsage = await supervisor.executeTaskWithRecovery(taskWithUsage, {
-        stepExecutor: async (m) => {
-          if (m.id === "M1") {
-            return {
-              status: "completed",
-              gitSha: "sha-m1",
-              rounds: 2,
-              promptTokens: 1200,
-              outputTokens: 350,
-              roundPromptTokens: [500, 700],
-            };
-          }
+        agentModelClient: async () => {
+          const u = usageSchedule[Math.min(usageCall++, usageSchedule.length - 1)];
           return {
-            status: "completed",
-            gitSha: "sha-m2",
-            rounds: 1,
-            promptTokens: 900,
-            outputTokens: 150,
-            roundPromptTokens: [900],
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: u.promptTokens, completionTokens: u.completionTokens, totalTokens: u.promptTokens + u.completionTokens },
+            model: "test-model",
           };
         },
+        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
       });
 
       assert.equal(resWithUsage.status, "completed");
@@ -245,10 +239,13 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       };
 
       const resNoUsage = await supervisor.executeTaskWithRecovery(taskNoUsage, {
-        stepExecutor: async () => ({
-          status: "completed",
-          gitSha: "sha-no-usage",
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
         }),
+        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
       });
       // Adjusted for completion-truth guard: zero diff + zero tokens + zero justification must fail.
       assert.equal(resNoUsage.status, "failed");
