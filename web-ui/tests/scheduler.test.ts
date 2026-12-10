@@ -8,8 +8,6 @@ import {
   resetGlobalScheduler,
 } from "../lib/subagents/scheduler.js";
 import { TaskManifest } from "../lib/subagents/types.js";
-import { type StepExecutor } from "../lib/subagents/supervisor.js";
-import { WorkerPool } from "../lib/subagents/workerPool.js";
 import { closeSharedRunLedger } from "../lib/ledger/runLedger";
 
 describe("Phase 2 — Item 1: Unattended Overnight Scheduler Suite", () => {
