@@ -340,12 +340,27 @@ describe("Sprint A1 — Zero VRAM Eviction & Multi-File Iterative Builder Suite"
         };
       };
 
+      const agentModelClient = async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      });
+      const agentVerifier = (_deps: { repoRoot?: string } = {}) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      });
+
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "builder-num-predict-"));
       try {
         const builder = new BuilderWorker({
           generate: mockGenerate as unknown as NonNullable<
             NonNullable<ConstructorParameters<typeof BuilderWorker>[0]>["generate"]
           >,
+          agentModelClient: agentModelClient as never,
+          agentVerifier: agentVerifier as never,
         });
         const m: Milestone = {
           id: "M1",
@@ -418,10 +433,25 @@ describe("Sprint A1 — Zero VRAM Eviction & Multi-File Iterative Builder Suite"
         };
       };
 
+      const agentModelClient = async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      });
+      const agentVerifier = (_deps: { repoRoot?: string } = {}) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      });
+
       const builder = new BuilderWorker({
         generate: mockGenerate as unknown as NonNullable<
           NonNullable<ConstructorParameters<typeof BuilderWorker>[0]>["generate"]
         >,
+        agentModelClient: agentModelClient as never,
+        agentVerifier: agentVerifier as never,
       });
       const m: Milestone = {
         id: "M1",
