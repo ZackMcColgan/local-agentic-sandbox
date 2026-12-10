@@ -5,13 +5,10 @@ import path from "path";
 import { execSync } from "child_process";
 import {
   OvernightSupervisor,
-  createOvernightGraph,
-  createProductionStepExecutor,
   dispatchTaskExecutor,
   ZERO_EVIDENCE_COMPLETION_REASON,
 } from "../lib/subagents/supervisor.js";
 import { TaskManifest, Milestone } from "../lib/subagents/types.js";
-import { WorkerPool } from "../lib/subagents/workerPool.js";
 
 describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
   const testCheckpointDir = path.resolve(process.cwd(), "temp-test-checkpoints");
