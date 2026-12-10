@@ -55,7 +55,7 @@ describe("Fix 2.1 & 2.2: resume & restart drive executeTaskWithRecovery", () => 
     supervisor.saveCheckpoint(manifest);
     // Resume semantics: clear any paused state before executing recovery.
     supervisor.resumeTask(taskId);
-    manifest.status = "pending";
+    manifest.status = "active";
 
     const { agentVerifier, calls } = makeVerifier();
 
