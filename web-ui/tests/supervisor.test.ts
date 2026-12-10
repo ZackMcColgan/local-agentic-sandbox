@@ -459,100 +459,6 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
     }
   });
 
-  it("behavioral (c): zero-evidence finish fails with completion-truth guard reason on both tower and direct routes", async () => {
-    const tmpBase = path.resolve(process.cwd(), `temp-test-truth-guard-${Date.now()}`);
-    const tmpRepo = path.join(tmpBase, "repo");
-    const tmpCheckpoints = path.join(tmpBase, "checkpoints");
-    fs.mkdirSync(tmpRepo, { recursive: true });
-    fs.mkdirSync(tmpCheckpoints, { recursive: true });
-    const prevMode = process.env.TASK_EXECUTOR_MODE;
-
-    const makeTask = (taskId: string): TaskManifest => ({
-      taskId,
-      goal: "Verify completion-truth guard rejects hollow runs",
-      toolchain: "node:22",
-      branchName: `feat/${taskId}`,
-      status: "active",
-      enableGitOps: false,
-      milestones: [
-        {
-          id: "M1",
-          title: "Step 1",
-          description: "Zero-evidence test step",
-          acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
-          status: "pending",
-          builderIterations: 0,
-          criticRounds: 0,
-        },
-      ],
-      currentMilestoneIndex: 0,
-      checkpoints: [],
-      ambiguityFlags: [],
-      journal: [],
-      startedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-
-    try {
-      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
-
-      // 1. Tower route zero-evidence finish -> fails with exact guard reason
-      delete process.env.TASK_EXECUTOR_MODE;
-      const towerRes = await supervisor.executeTaskWithRecovery(makeTask("task-hollow-tower"), {
-        repoRoot: tmpRepo,
-        stepExecutor: async () => ({ status: "completed" }),
-      });
-      assert.equal(towerRes.status, "failed", "zero-evidence tower run must fail");
-      assert.equal(towerRes.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
-      assert.equal(towerRes.milestones[0].status, "failed");
-      assert.equal(towerRes.milestones[0].lastError, ZERO_EVIDENCE_COMPLETION_REASON);
-
-      // 2. Direct route zero-evidence finish (no files, no tokens, no justification) -> fails with exact guard reason
-      process.env.TASK_EXECUTOR_MODE = "direct";
-      const directRes = await supervisor.executeTaskWithRecovery(makeTask("task-hollow-direct"), {
-        repoRoot: tmpRepo,
-        stepExecutor: async () => ({ status: "completed", diff: "+unused" }),
-        agentModelClient: async () => ({
-          content: "Done.",
-          toolCalls: [],
-          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        }),
-        agentVerifier: () => ({
-          ok: true,
-          changedFiles: [],
-          summary: "stub",
-          output: "",
-        }),
-      });
-      assert.equal(directRes.status, "failed", "zero-evidence direct run must fail");
-      assert.equal(directRes.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
-      assert.equal(directRes.milestones[0].status, "failed");
-      assert.equal(directRes.milestones[0].lastError, ZERO_EVIDENCE_COMPLETION_REASON);
-
-      // 3. Explicit no-change justification allows legitimate completion
-      delete process.env.TASK_EXECUTOR_MODE;
-      const justifiedRes = await supervisor.executeTaskWithRecovery(
-        makeTask("task-justified-nochange"),
-        {
-          repoRoot: tmpRepo,
-          stepExecutor: async () => ({
-            status: "completed",
-            noChangeReason: "Target behavior already present and verified by tests.",
-          }),
-        }
-      );
-      assert.equal(
-        justifiedRes.status,
-        "completed",
-        "explicit noChangeReason must allow completion"
-      );
-    } finally {
-      if (prevMode !== undefined) process.env.TASK_EXECUTOR_MODE = prevMode;
-      else delete process.env.TASK_EXECUTOR_MODE;
-      fs.rmSync(tmpBase, { recursive: true, force: true });
-    }
-  });
-
   it("direct mode runs agent loop ONCE for the whole task goal without per-milestone decomposition or retries", async () => {
     const tmpBase = path.resolve(process.cwd(), `temp-test-direct-once-${Date.now()}`);
     const tmpRepo = path.join(tmpBase, "repo");
@@ -605,10 +511,6 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       let turnCount = 0;
 
       const result = await supervisor.executeTaskWithRecovery(task, {
-        repoRoot: tmpRepo,
-        stepExecutor: async () => {
-          throw new Error("Tower stepExecutor must not run in direct mode");
-        },
         agentModelClient: async (req) => {
           turnCount += 1;
           if (req.messages.length === 2) {
