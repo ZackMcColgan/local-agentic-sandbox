@@ -837,6 +837,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       const manyTurnsRes = await runAgentLoop({
         worktreeRoot: tmpDir,
         taskGoal: "Run 30 turns with large cached prompt tokens",
+        env: { AGENT_IDLE_BLOCK_TURNS: "40" },
         modelClient: async () => {
           step += 1;
           if (step < 30) {
