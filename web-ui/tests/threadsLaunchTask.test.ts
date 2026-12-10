@@ -107,21 +107,20 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const mockExecutor = async (_milestone: unknown, _attempt: number) => {
-      return {
-        status: "completed" as const,
-        gitSha: "c0ffee1",
-        diff: '+ <svg class="weather">weather forecast</svg>',
-        diffSummary: "Added weather SVG component",
-        builderIterations: 1,
-        criticRounds: 1,
-        builderModel: "swift-27b-mtp",
-      };
-    };
-
     const completedTask = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: mockExecutor,
-    });
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: () => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }) as never,
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     assert.equal(
       completedTask.milestones[0].status,
@@ -164,20 +163,20 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const mockExecutor = async (_milestone: unknown, _attempt: number) => {
-      return {
-        status: "completed" as const,
-        gitSha: "f00d123",
-        diff: "+ <svg>weather</svg>",
-        diffSummary: "Created weather SVG",
-        builderIterations: 2,
-        criticRounds: 1,
-      };
-    };
-
     const result = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: mockExecutor,
-    });
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: () => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }) as never,
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     const allPending = result.milestones.every((m) => m.status === "pending");
     const zeroIterations = result.milestones.every((m) => (m.builderIterations ?? 0) === 0);
@@ -216,13 +215,11 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const failingExecutor = async (_milestone: unknown, _attempt: number) => {
-      throw new Error("Unrecoverable worker execution failure");
-    };
-
     const parkedTask = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: failingExecutor,
-    });
+      agentModelClient: async () => {
+        throw new Error("Unrecoverable worker execution failure");
+      },
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     assert.equal(
       parkedTask.status,
