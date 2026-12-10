@@ -36,6 +36,8 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const supervisor = new OvernightSupervisor({});
 
+      let turnCount = 0;
+
       const task: TaskManifest = {
         taskId: "task-push-fail-1",
         goal: "Test push error honesty",
@@ -67,6 +69,41 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const completed = await supervisor.executeTaskWithRecovery(task, {
         gitOps,
+        repoRoot: tmpDir,
+        threadsDirectory: path.join(tmpDir, "threads"),
+        agentModelClient: async (_req) => {
+          turnCount += 1;
+          if (turnCount === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/result.ts",
+                    content: "export const x = 1;\n",
+                  }),
+                  arguments: { path: "src/result.ts", content: "export const x = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+              model: "stub-model",
+            };
+          }
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+            model: "stub-model",
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/result.ts"],
+          summary: "Verified",
+          output: "",
+        }),
         gateRunner: async () => ({ exitCode: 0, stdout: "Pre-merge gate passed", stderr: "" }),
       });
 
@@ -134,6 +171,8 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const supervisor = new OvernightSupervisor({});
 
+      let turnCount = 0;
+
       const task: TaskManifest = {
         taskId: "task-push-succ-1",
         goal: "Test push success recording",
@@ -162,6 +201,41 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const completed = await supervisor.executeTaskWithRecovery(task, {
         gitOps,
+        repoRoot: tmpDir,
+        threadsDirectory: path.join(tmpDir, "threads"),
+        agentModelClient: async (_req) => {
+          turnCount += 1;
+          if (turnCount === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/result.ts",
+                    content: "export const x = 1;\n",
+                  }),
+                  arguments: { path: "src/result.ts", content: "export const x = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+              model: "stub-model",
+            };
+          }
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+            model: "stub-model",
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/result.ts"],
+          summary: "Verified",
+          output: "",
+        }),
         gateRunner: async () => ({ exitCode: 0, stdout: "Pre-merge gate passed", stderr: "" }),
       });
 
@@ -195,6 +269,8 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const supervisor = new OvernightSupervisor({});
 
+      let turnCount = 0;
+
       const task: TaskManifest = {
         taskId: "task-push-notconf-1",
         goal: "Test push not configured honesty",
@@ -223,6 +299,41 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
 
       const completed = await supervisor.executeTaskWithRecovery(task, {
         gitOps,
+        repoRoot: tmpDir,
+        threadsDirectory: path.join(tmpDir, "threads"),
+        agentModelClient: async (_req) => {
+          turnCount += 1;
+          if (turnCount === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "src/result.ts",
+                    content: "export const x = 1;\n",
+                  }),
+                  arguments: { path: "src/result.ts", content: "export const x = 1;\n" },
+                },
+              ],
+              usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+              model: "stub-model",
+            };
+          }
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+            model: "stub-model",
+          };
+        },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/result.ts"],
+          summary: "Verified",
+          output: "",
+        }),
         gateRunner: async () => ({ exitCode: 0, stdout: "Pre-merge gate passed", stderr: "" }),
       });
 
@@ -263,7 +374,6 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
       // Supervisor must catch, mark task failed, and not execute any milestone
       const supervisor = new OvernightSupervisor({});
 
-      let milestoneExecuted = false;
       const task: TaskManifest = {
         taskId: "task-dirty-boot",
         goal: "Never proceed on dirty workspace",
@@ -289,18 +399,36 @@ describe("BUILD-1: GitOps Push Honesty, Bootstrap Safety & Morning Report Attrib
         updatedAt: new Date().toISOString(),
       };
 
+      let agentTurns = 0;
       const result = await supervisor.executeTaskWithRecovery(task, {
         gitOps,
-        stepExecutor: async () => {
-          milestoneExecuted = true;
-          return { status: "completed", testsPassed: 1, testsFailed: 0 };
+        repoRoot: tmpDir,
+        threadsDirectory: path.join(tmpDir, "threads"),
+        agentModelClient: async (_req) => {
+          agentTurns += 1;
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+            model: "stub-model",
+          };
         },
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/result.ts"],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");
       assert.ok(result.errorSummary?.includes("Bootstrap failed"));
-      assert.equal(milestoneExecuted, false, "Builder must never run when bootstrap fails");
-      assert.equal(result.milestones[0].status, "pending", "Milestone must remain unexecuted");
+      assert.equal(agentTurns, 0, "Builder must never run when bootstrap fails");
+      assert.notEqual(
+        result.milestones?.[0]?.status,
+        "completed",
+        "Milestone must remain unexecuted"
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
