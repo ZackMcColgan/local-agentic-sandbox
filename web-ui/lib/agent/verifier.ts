@@ -4,6 +4,13 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
 
+let verificationQueue: Promise<unknown> = Promise.resolve();
+export function withVerificationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = verificationQueue.then(fn, fn);
+  verificationQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 export const VERIFIER_OUTPUT_TAIL_CHARS = 3_000;
 
 export interface AgentVerificationResult {
@@ -245,48 +252,78 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
  * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
  */
 export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
-  const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
+  return runVerificationLocked(() => Promise.resolve(verifyAgentWorkOnce(input)));
+}
 
-  if (changedFiles.length === 0) {
-    if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
-      return {
-        ok: true,
+/** Queued, serialized execution of the verification body (shared across calls). */
+function runVerificationLocked(runFn: () => Promise<AgentVerificationResult>): AgentVerificationResult {
+  const queued = withVerificationLock(runFn);
+  let settled = false;
+  let result: AgentVerificationResult | undefined;
+  void queued.then(
+    (value) => {
+      settled = true;
+      result = value;
+    },
+    (err) => {
+      settled = true;
+      result = {
+        ok: false,
         changedFiles: [],
-        summary: "No file changes required.",
-        output: "",
-        noChangesNeeded: true,
+        summary: "Verification failed.",
+        output: err instanceof Error ? err.message : String(err),
       };
     }
+  );
+  if (!settled) {
+    throw new Error("verification lock did not settle synchronously");
+  }
+  return result as AgentVerificationResult;
+}
+
+async function verifyAgentWorkOnce(input: VerifyAgentWorkInput): Promise<AgentVerificationResult> {
+    const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
+
+    if (changedFiles.length === 0) {
+      if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
+        return {
+          ok: true,
+          changedFiles: [],
+          summary: "No file changes required.",
+          output: "",
+          noChangesNeeded: true,
+        };
+      }
+      return {
+        ok: false,
+        changedFiles: [],
+        summary: "Verification failed: no file changes detected.",
+        output:
+          "No file changes detected in the worktree. Apply the required edits or explain why no changes are needed.",
+      };
+    }
+
+    const gateRunner = input.testGateRunner ?? runTestGate;
+    const outcome = gateRunner({
+      repoRoot: input.repoRoot,
+      changedFiles,
+    });
+
+    if (outcome.status === "passed") {
+      return {
+        ok: true,
+        changedFiles,
+        summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+        output: "",
+        testGatePassed: true,
+      };
+    }
+
+    const failureOutput = formatGateFailureOutput(outcome);
     return {
       ok: false,
-      changedFiles: [],
-      summary: "Verification failed: no file changes detected.",
-      output:
-        "No file changes detected in the worktree. Apply the required edits or explain why no changes are needed.",
-    };
-  }
-
-  const gateRunner = input.testGateRunner ?? runTestGate;
-  const outcome = gateRunner({
-    repoRoot: input.repoRoot,
-    changedFiles,
-  });
-
-  if (outcome.status === "passed") {
-    return {
-      ok: true,
       changedFiles,
-      summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
-      output: "",
-      testGatePassed: true,
+      summary: outcome.error || "Test gate verification failed.",
+      output: failureOutput,
     };
-  }
-
-  const failureOutput = formatGateFailureOutput(outcome);
-  return {
-    ok: false,
-    changedFiles,
-    summary: outcome.error || "Test gate verification failed.",
-    output: failureOutput,
-  };
 }
