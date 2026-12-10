@@ -997,6 +997,9 @@ export class OvernightSupervisor {
     let directNoChangeReason: string | undefined;
     let directVerifierGatePassed = false;
     let directVerifierSummary = "";
+    // Base git ref for this run, used by the finish-verification gate to treat
+    // claimed artifacts whose change is a deletion as satisfied by absence.
+    let directBaseShaRef: string | undefined;
 
     try {
       if (isDirectMode) {
@@ -1012,6 +1015,7 @@ export class OvernightSupervisor {
         }
 
         const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
+        directBaseShaRef = directBaseSha;
 
         const route = dispatchTaskExecutor(task, {
           cwd: effectiveRepoRoot,
@@ -1996,6 +2000,7 @@ export class OvernightSupervisor {
           workspaceRoot: effectiveRepoRoot,
           expectedArtifacts,
           gatePassed: task.milestones.every((m) => m.status === "completed"),
+          deletionBaseRef: directBaseShaRef,
         });
         if (!finishVerification.ok) {
           const finishMsg = `Finish verification gate blocked completion: ${finishVerification.reasons.join("; ")}`;

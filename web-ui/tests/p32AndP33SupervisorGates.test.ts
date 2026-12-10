@@ -57,6 +57,71 @@ describe("P3.2 & P3.3: Finish-verification gate & milestone handoff chunking", (
     assert.equal(pass.reasons.length, 0);
   });
 
+  it("P3.2 (regression): a claimed artifact deleted relative to the run's base ref passes", () => {
+    // legacy.ts exists at the run's base commit, then is deleted during the run.
+    fs.writeFileSync(path.join(tmpDir, "legacy.ts"), "export const gone = true;\n");
+    execSync("git add . && git commit -m feat", { cwd: tmpDir, stdio: "ignore" });
+    const baseCommit = execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
+    fs.rmSync(path.join(tmpDir, "legacy.ts"));
+    execSync('git add -A && git commit -m "chore: remove legacy"', {
+      cwd: tmpDir,
+      stdio: "ignore",
+    });
+
+    const result = verifyJobCompletion({
+      workspaceRoot: tmpDir,
+      expectedArtifacts: ["legacy.ts"],
+      gatePassed: true,
+      baseCommit,
+      deletionBaseRef: baseCommit,
+    });
+    assert.equal(result.ok, true, `expected deletion to satisfy artifact, got: ${result.reasons}`);
+  });
+
+  it("P3.2 (regression): a genuinely missing claimed artifact still blocks completion", () => {
+    const baseCommit = execSync("git rev-parse HEAD", { cwd: tmpDir, encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(tmpDir, "out.ts"), "export const x = 1;\n");
+    execSync("git add . && git commit -m feat", { cwd: tmpDir, stdio: "ignore" });
+
+    // "ghost.ts" was never created and is not a recorded deletion.
+    const result = verifyJobCompletion({
+      workspaceRoot: tmpDir,
+      expectedArtifacts: ["out.ts", "ghost.ts"],
+      gatePassed: true,
+      baseCommit,
+      deletionBaseRef: baseCommit,
+    });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.reasons.some((r) => r.includes("Claimed artifact missing") && r.includes("ghost.ts")),
+      "missing artifact must still be reported"
+    );
+    // The present artifact is not falsely reported.
+    assert.ok(!result.reasons.some((r) => r.includes("out.ts")), "present artifact should pass");
+
+    // Without a deletion ref, the deleted legacy file also blocks (no false negatives).
+    fs.writeFileSync(path.join(tmpDir, "legacy.ts"), "x\n");
+    execSync("git add . && git commit -m feat2", { cwd: tmpDir, stdio: "ignore" });
+    fs.rmSync(path.join(tmpDir, "legacy.ts"));
+    execSync('git add -A && git commit -m "chore: remove legacy 2"', {
+      cwd: tmpDir,
+      stdio: "ignore",
+    });
+
+    const noRefResult = verifyJobCompletion({
+      workspaceRoot: tmpDir,
+      expectedArtifacts: ["legacy.ts"],
+      gatePassed: true,
+      baseCommit,
+    });
+    assert.equal(noRefResult.ok, false);
+    assert.ok(
+      noRefResult.reasons.some(
+        (r) => r.includes("Claimed artifact missing") && r.includes("legacy.ts")
+      )
+    );
+  });
+
   it("P3.3: milestone handoff chunking banks state and restores it for the next chunk", () => {
     const handoffPath = path.join(tmpDir, ".handoff.json");
     writeMilestoneHandoff(handoffPath, {
