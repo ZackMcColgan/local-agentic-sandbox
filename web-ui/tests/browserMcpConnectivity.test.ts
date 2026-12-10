@@ -142,7 +142,7 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
         console.log("park failed:", pe);
       }
       try {
-        const resumed = await supervisor.resumeTaskFromCheckpoint(tmpRepo, tmpThreads, taskInput.id, "test-model");
+        const resumed = await supervisor.resumeTaskFromCheckpoint(manifest.taskId);
         // eslint-disable-next-line no-console
         console.log("RESUME result:", JSON.stringify(resumed));
       } catch (re) {
@@ -152,6 +152,8 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
       // eslint-disable-next-line no-console
       console.log("manifest.status after throw:", manifest.status, "journal:", JSON.stringify(manifest.journal));
     }
+
+    assert.ok(result, "executeTaskWithRecovery must return a result");
 
     assert.equal(
       result.status,
