@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { execSync } from "child_process";
+import { execSync, execFileSync } from "child_process";
 import { atomicWriteFileSync } from "../fsAtomic";
 import { buildVerificationAdapters } from "./verification";
 export { buildVerificationAdapters };
@@ -759,6 +759,10 @@ export class OvernightSupervisor {
         Boolean(explicitRepoRoot || !isTestEnv) &&
         fs.existsSync(path.join(repoRoot, ".git")));
 
+    // Track whether this run provisioned an isolated worktree so it can be
+    // removed once the task commits or terminates (finally-style cleanup).
+    let ownsIsolatedWorktree = false;
+
     if (shouldRunGitOps && !task.gitOpsBranchCreated) {
       const branchToUse = task.branchName || `feat/task-${task.taskId.slice(0, 12)}`;
       console.log(`[task:${task.taskId}] phase=gitops branch=${branchToUse}`);
@@ -769,6 +773,7 @@ export class OvernightSupervisor {
             taskId: task.taskId,
             branchName: branchToUse,
           });
+          ownsIsolatedWorktree = true;
           effectiveRepoRoot = wt.worktreePath;
           (task as TaskManifest & { worktreePath?: string }).worktreePath = wt.worktreePath;
           gitOps = new WorkerGitOps({
@@ -1451,6 +1456,28 @@ export class OvernightSupervisor {
         clearBuilderActivity(taskThreadId);
       }
       this.deleteAbortController(task.taskId);
+      // Post-commit/post-termination cleanup: remove the isolated worktree so
+      // .worktrees do not accumulate across tasks. Runs only after diff/commit
+      // capture completed in the body; errors are intentionally ignored.
+      if (ownsIsolatedWorktree) {
+        const wtPath = (task as TaskManifest & { worktreePath?: string }).worktreePath;
+        if (wtPath && fs.existsSync(wtPath)) {
+          try {
+            execFileSync("git", ["-c", "safe.directory=*", "worktree", "remove", "--force", wtPath], {
+              cwd: repoRoot,
+              stdio: ["ignore", "pipe", "ignore"],
+            });
+            task.journal.push({
+              timestamp: new Date().toISOString(),
+              role: "gitops",
+              action: "worktree-removed",
+              message: `Removed isolated worktree \`${wtPath}\` after task termination.`,
+            });
+          } catch {
+            // ignore removal failures — the .worktrees entry may already be gone
+          }
+        }
+      }
     }
   }
 
