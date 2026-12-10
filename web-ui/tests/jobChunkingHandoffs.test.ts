@@ -179,18 +179,18 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       runlogPath: path.join(uninterruptedRepo, "runlog.md"),
       budget: { marathonOptOut: true },
       totalSteps: 4,
-      stepExecutor: async (stepIndex) => {
-        fs.writeFileSync(
-          path.join(uninterruptedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
-          "utf8"
-        );
-        return {
-          currentState: `step ${stepIndex}`,
-          nextStep: `step ${stepIndex + 1}`,
-          openQuestions: [],
-        };
-      },
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: ({ repoRoot }) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }),
     });
 
     const firstChunk = await runChunkedJobLoop({
@@ -200,18 +200,18 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       runlogPath,
       budget: { maxRounds: 2, maxDurationMs: 60_000 },
       totalSteps: 4,
-      stepExecutor: async (stepIndex) => {
-        fs.writeFileSync(
-          path.join(chunkedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
-          "utf8"
-        );
-        return {
-          currentState: `step ${stepIndex}`,
-          nextStep: `step ${stepIndex + 1}`,
-          openQuestions: [],
-        };
-      },
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: ({ repoRoot }) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }),
     });
     assert.equal(firstChunk.endState, "chunk-complete");
 
@@ -221,18 +221,18 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       runlogPath,
       budget: { maxRounds: 10, maxDurationMs: 60_000 },
       totalSteps: 4,
-      stepExecutor: async (stepIndex) => {
-        fs.writeFileSync(
-          path.join(chunkedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
-          "utf8"
-        );
-        return {
-          currentState: `step ${stepIndex}`,
-          nextStep: `step ${stepIndex + 1}`,
-          openQuestions: [],
-        };
-      },
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: ({ repoRoot }) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }),
     });
 
     assert.equal(continuation.endState, uninterrupted.endState);
