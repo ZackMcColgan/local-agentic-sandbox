@@ -106,7 +106,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
             model: "test-model",
           };
         },
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
@@ -198,7 +198,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
             model: "test-model",
           };
         },
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
@@ -259,7 +259,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
