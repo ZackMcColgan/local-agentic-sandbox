@@ -57,7 +57,18 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
         } as unknown as NonNullable<
           Parameters<typeof supervisor.executeTaskWithRecovery>[1]
         >["gitOps"],
-        stepExecutor: async () => ({ status: "completed", summary: "should not run" }),
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");
