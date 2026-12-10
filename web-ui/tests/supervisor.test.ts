@@ -346,10 +346,6 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpRepo,
         threadsDirectory: tmpThreads,
-        stepExecutor: async () => {
-          towerCalls += 1;
-          return { status: "completed", diff: "+tower should not run" };
-        },
         agentModelClient: async (req) => {
           modelCalls += 1;
           if (modelCalls === 1) {
