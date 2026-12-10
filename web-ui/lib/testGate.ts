@@ -6,7 +6,7 @@ import { fileURLToPath } from "url";
 const GATE_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ANCHORED_WEB_UI_ROOT = path.resolve(GATE_MODULE_DIR, "..");
 const ANCHORED_REPO_ROOT = path.resolve(ANCHORED_WEB_UI_ROOT, "..");
-const TSX_TEST_BATCH_SIZE = 120;
+const TSX_TEST_BATCH_SIZE = 50;
 
 function resolveTsxCliPath(webUiCwd: string, repoRoot: string): string | null {
   const candidates = [
