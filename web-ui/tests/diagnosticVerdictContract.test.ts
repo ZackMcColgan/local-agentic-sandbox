@@ -40,11 +40,11 @@ describe("Layer 4 — Structured diagnostic verdict contract regression tests", 
     delete env.NODE_TEST_CONTEXT;
 
     try {
-      const result = await execFileAsync("node", ["--test", testFile], {
+      const result = (await execFileAsync("node", ["--test", testFile], {
         cwd: dir,
         encoding: "utf8",
         env,
-      });
+      })) as { code?: number | null; stdout: string; stderr: string };
       return { exitCode: result.code ?? 0, output: (result.stdout ?? "") + (result.stderr ?? "") };
     } catch (err: unknown) {
       const execErr = err as { code?: number | null; stdout?: string; stderr?: string };
