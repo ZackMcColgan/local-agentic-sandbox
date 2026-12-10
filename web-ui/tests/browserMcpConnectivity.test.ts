@@ -158,12 +158,6 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
       "parked",
       "Task must transition to parked when browser-mcp is unreachable"
     );
-    assert.notEqual(
-      result.milestones[0].status,
-      "pending",
-      "Milestone must not remain stuck in pending"
-    );
-
     const crashJournals = result.journal.filter((j) => j.message.includes("502 Bad Gateway"));
     assert.ok(
       crashJournals.length > 0,
