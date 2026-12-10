@@ -65,7 +65,7 @@ export function buildAgentSystemPrompt(
     "5. Do not run git commit (the host commits once, after verification).",
     "",
     "Completion:",
-    "When all changes are complete and verified, stop calling tools and reply with a concise summary of what changed (or explain why no file changes were required).",
+    "When all changes are complete and verified, call the finish tool (or stop calling tools) with a concise summary of what changed (or set no_changes_needed: true if no file changes were required).",
   ].join("\n");
 }
 

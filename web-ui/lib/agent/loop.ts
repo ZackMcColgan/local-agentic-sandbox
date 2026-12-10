@@ -33,6 +33,7 @@ import {
 } from "./context";
 import {
   collectChangedFiles,
+  computeWorktreeSnapshotHash,
   getGitHeadSha,
   verifyAgentWork,
   type AgentVerificationResult,
@@ -44,6 +45,8 @@ export const DEFAULT_AGENT_MAX_COMPLETION_TOKENS = 32_000;
 export const DEFAULT_AGENT_TURN_BUDGET_TOKENS = CHAT_CONTEXT_BUDGET_TOKENS;
 export const DEFAULT_MAX_IDENTICAL_REPEATS = 3;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
+export const DEFAULT_AGENT_STALE_TURNS = 5;
+export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 12;
 
 export interface AgentRunUsage extends AgentUsage {
   roundPromptTokens: number[];
@@ -124,6 +127,8 @@ export interface AgentLoopOptions {
   turnBudgetTokens?: number;
   maxIdenticalRepeats?: number;
   maxVerifyFailures?: number;
+  staleTurns?: number;
+  idleBlockTurns?: number;
   compactionThresholdChars?: number;
   compactionKeepRecentTurns?: number;
   compactionRearmDeltaChars?: number;
@@ -417,6 +422,11 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     );
   const maxIdenticalRepeats = options.maxIdenticalRepeats ?? DEFAULT_MAX_IDENTICAL_REPEATS;
   const maxVerifyFailures = options.maxVerifyFailures ?? DEFAULT_MAX_VERIFY_FAILURES;
+  const staleTurnsThreshold =
+    options.staleTurns ?? parsePositiveIntEnv(env.AGENT_STALE_TURNS, DEFAULT_AGENT_STALE_TURNS);
+  const idleBlockTurns =
+    options.idleBlockTurns ??
+    parsePositiveIntEnv(env.AGENT_IDLE_BLOCK_TURNS, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
   const compactionThresholdChars = options.compactionThresholdChars ?? COMPACTION_THRESHOLD_CHARS;
   const compactionKeepRecentTurns =
     options.compactionKeepRecentTurns ?? COMPACTION_KEEP_RECENT_TURNS;
@@ -455,6 +465,74 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let identicalRepeatCount = 0;
   let lastMeasuredPromptTokens: number | undefined;
   let compactionRearmFloorChars = 0;
+  let lastSnapshotHash = computeWorktreeSnapshotHash(options.worktreeRoot, baseSha);
+  let staleTurns = 0;
+
+  const runVerification = async (
+    finalMessage: string,
+    noChangesNeeded?: boolean
+  ): Promise<{ done: AgentRunResult } | { verification: AgentVerificationResult }> => {
+    const verification = await verify({
+      repoRoot: options.worktreeRoot,
+      baseSha,
+      finalMessage,
+      ...(noChangesNeeded ? { noChangesNeeded: true } : {}),
+    });
+
+    options.onEvent?.({
+      type: "verify",
+      turn: turns,
+      ok: verification.ok,
+      message: verification.summary,
+    });
+
+    if (verification.ok) {
+      const summaryProse = finalMessage.trim();
+      options.onEvent?.({
+        type: "finished",
+        turn: turns,
+        ok: true,
+        message: summaryProse || verification.summary,
+      });
+      const verifierTestGatePassed =
+        verification.testGatePassed ??
+        (!verification.noChangesNeeded && verification.changedFiles.length > 0);
+      return {
+        done: {
+          status: "finished",
+          changedFiles: verification.changedFiles,
+          turns,
+          usage,
+          finalMessage,
+          verifierTestGatePassed,
+          verifierSummary: verification.summary,
+          ...(verification.noChangesNeeded ? { noChangesNeeded: true } : {}),
+        },
+      };
+    }
+
+    verifyFailures += 1;
+    if (verifyFailures >= maxVerifyFailures) {
+      const reason = verification.output || verification.summary;
+      options.onEvent?.({
+        type: "blocked",
+        turn: turns,
+        ok: false,
+        message: `Verification failed ${verifyFailures}/${maxVerifyFailures} times: ${verification.summary}`,
+      });
+      return {
+        done: {
+          status: "blocked",
+          reason,
+          changedFiles: verification.changedFiles,
+          turns,
+          usage,
+        },
+      };
+    }
+
+    return { verification };
+  };
 
   while (true) {
     if (options.signal?.aborted) {
@@ -579,27 +657,38 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         });
       }
 
-      const signature = toolCallSetSignature(turnResult.toolCalls);
-      if (signature === lastCallSignature) {
-        identicalRepeatCount += 1;
+      const finishCalls = turnResult.toolCalls.filter((call) => call.name === "finish");
+      const nonFinishCalls =
+        finishCalls.length > 0
+          ? turnResult.toolCalls.filter((call) => call.name !== "finish")
+          : turnResult.toolCalls;
+
+      if (finishCalls.length > 0) {
+        lastCallSignature = null;
+        identicalRepeatCount = 0;
       } else {
-        lastCallSignature = signature;
-        identicalRepeatCount = 1;
+        const signature = toolCallSetSignature(turnResult.toolCalls);
+        if (signature === lastCallSignature) {
+          identicalRepeatCount += 1;
+        } else {
+          lastCallSignature = signature;
+          identicalRepeatCount = 1;
+        }
+
+        if (identicalRepeatCount >= maxIdenticalRepeats) {
+          const reason = `Identical tool-call set repeated ${maxIdenticalRepeats} consecutive turns.`;
+          options.onEvent?.({ type: "blocked", turn: turns, message: reason, ok: false });
+          return {
+            status: "blocked",
+            reason,
+            changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+            turns,
+            usage,
+          };
+        }
       }
 
-      if (identicalRepeatCount >= maxIdenticalRepeats) {
-        const reason = `Identical tool-call set repeated ${maxIdenticalRepeats} consecutive turns.`;
-        options.onEvent?.({ type: "blocked", turn: turns, message: reason, ok: false });
-        return {
-          status: "blocked",
-          reason,
-          changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
-          turns,
-          usage,
-        };
-      }
-
-      for (const call of turnResult.toolCalls) {
+      for (const call of nonFinishCalls) {
         const targetPath = extractTargetPath(call);
         options.onEvent?.({
           type: "tool_start",
@@ -627,6 +716,88 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         });
       }
 
+      if (finishCalls.length > 0) {
+        const primaryFinish = finishCalls[0];
+        if (primaryFinish.parseError) {
+          const errOut = `ERROR: invalid tool call (${primaryFinish.parseError}). Retry with valid arguments.`;
+          for (const fc of finishCalls) {
+            messages.push({
+              role: "tool",
+              tool_call_id: fc.id,
+              name: fc.name,
+              content: errOut,
+            });
+          }
+          continue;
+        }
+
+        const finishArgs = primaryFinish.arguments ?? {};
+        const finishSummary =
+          typeof finishArgs.summary === "string" && finishArgs.summary.trim().length > 0
+            ? finishArgs.summary
+            : turnResult.content;
+        const finishNoChangesNeeded = finishArgs.no_changes_needed === true;
+
+        const outcome = await runVerification(finishSummary, finishNoChangesNeeded);
+        if ("done" in outcome) {
+          return outcome.done;
+        }
+
+        lastSnapshotHash = computeWorktreeSnapshotHash(options.worktreeRoot, baseSha);
+        staleTurns = 0;
+        const failureMsg = `VERIFICATION FAILED (attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the issues above and call finish again.`;
+        messages.push({
+          role: "tool",
+          tool_call_id: primaryFinish.id,
+          name: primaryFinish.name,
+          content: failureMsg,
+        });
+        for (const extraFinish of finishCalls.slice(1)) {
+          messages.push({
+            role: "tool",
+            tool_call_id: extraFinish.id,
+            name: extraFinish.name,
+            content: "Duplicate finish call ignored.",
+          });
+        }
+        continue;
+      }
+
+      const currentChangedFiles = collectChangedFiles(options.worktreeRoot, baseSha);
+      const nextSnapshotHash = computeWorktreeSnapshotHash(
+        options.worktreeRoot,
+        baseSha,
+        currentChangedFiles
+      );
+      if (nextSnapshotHash !== lastSnapshotHash) {
+        lastSnapshotHash = nextSnapshotHash;
+        staleTurns = 0;
+      } else {
+        staleTurns += 1;
+      }
+
+      if (currentChangedFiles.length > 0 && staleTurns >= staleTurnsThreshold) {
+        const outcome = await runVerification(turnResult.content);
+        if ("done" in outcome) {
+          return outcome.done;
+        }
+        staleTurns = 0;
+        messages.push({
+          role: "user",
+          content: `AUTO-VERIFICATION FAILED (no file edits for ${staleTurnsThreshold} turns; attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the failing check above or call finish.`,
+        });
+      } else if (currentChangedFiles.length === 0 && staleTurns >= idleBlockTurns) {
+        const reason = `No worktree changes produced after ${idleBlockTurns} consecutive turns.`;
+        options.onEvent?.({ type: "blocked", turn: turns, ok: false, message: reason });
+        return {
+          status: "blocked",
+          reason,
+          changedFiles: [],
+          turns,
+          usage,
+        };
+      }
+
       continue;
     }
 
@@ -643,62 +814,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       });
     }
 
-    const verification = await verify({
-      repoRoot: options.worktreeRoot,
-      baseSha,
-      finalMessage: turnResult.content,
-    });
-
-    options.onEvent?.({
-      type: "verify",
-      turn: turns,
-      ok: verification.ok,
-      message: verification.summary,
-    });
-
-    if (verification.ok) {
-      options.onEvent?.({
-        type: "finished",
-        turn: turns,
-        ok: true,
-        message: finalProse || verification.summary,
-      });
-      const verifierTestGatePassed =
-        verification.testGatePassed ??
-        (!verification.noChangesNeeded && verification.changedFiles.length > 0);
-      return {
-        status: "finished",
-        changedFiles: verification.changedFiles,
-        turns,
-        usage,
-        finalMessage: turnResult.content,
-        verifierTestGatePassed,
-        verifierSummary: verification.summary,
-        ...(verification.noChangesNeeded ? { noChangesNeeded: true } : {}),
-      };
+    const outcome = await runVerification(turnResult.content);
+    if ("done" in outcome) {
+      return outcome.done;
     }
-
-    verifyFailures += 1;
-    if (verifyFailures >= maxVerifyFailures) {
-      const reason = verification.output || verification.summary;
-      options.onEvent?.({
-        type: "blocked",
-        turn: turns,
-        ok: false,
-        message: `Verification failed ${verifyFailures}/${maxVerifyFailures} times: ${verification.summary}`,
-      });
-      return {
-        status: "blocked",
-        reason,
-        changedFiles: verification.changedFiles,
-        turns,
-        usage,
-      };
-    }
+    staleTurns = 0;
 
     messages.push({
       role: "user",
-      content: `VERIFICATION FAILED (attempt ${verifyFailures}/${maxVerifyFailures}):\n${verification.output}\nFix the issues above and finish again.`,
+      content: `VERIFICATION FAILED (attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the issues above and finish again.`,
     });
   }
 }

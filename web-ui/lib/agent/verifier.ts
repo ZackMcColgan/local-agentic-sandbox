@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
 
@@ -16,6 +19,8 @@ export interface VerifyAgentWorkInput {
   repoRoot: string;
   baseSha?: string;
   finalMessage?: string;
+  /** Optional explicit hint from the finish tool that no file changes were required. */
+  noChangesNeeded?: boolean;
   /** Optional override for unit tests that stub the gate; defaults to real runTestGate. */
   testGateRunner?: (options: TestGateOptions) => TestGateOutcome;
 }
@@ -167,6 +172,45 @@ export function collectChangedFiles(repoRoot: string, baseSha?: string): string[
   return filterCollectedChangedFiles(repoRoot, files);
 }
 
+/**
+ * Computes a SHA-256 digest over all changed/untracked worktree files and their
+ * on-disk bytes ("DELETED" when absent). Hashes file bytes rather than `git diff`
+ * so edits to untracked files count as progress.
+ */
+export function computeWorktreeSnapshotHash(
+  repoRoot: string,
+  baseSha?: string,
+  precomputedFiles?: readonly string[]
+): string {
+  const files = precomputedFiles
+    ? [...precomputedFiles].sort()
+    : collectChangedFiles(repoRoot, baseSha);
+  const hash = crypto.createHash("sha256");
+
+  for (const relPath of files) {
+    hash.update(relPath, "utf8");
+    hash.update("\0");
+    const absPath = path.join(repoRoot, relPath);
+    try {
+      const stat = fs.statSync(absPath);
+      if (stat.isFile()) {
+        const bytes = fs.readFileSync(absPath);
+        hash.update("FILE\0");
+        hash.update(String(bytes.length));
+        hash.update("\0");
+        hash.update(bytes);
+        hash.update("\0");
+      } else {
+        hash.update("NONFILE\0");
+      }
+    } catch {
+      hash.update("DELETED\0");
+    }
+  }
+
+  return hash.digest("hex");
+}
+
 const NO_CHANGES_NEEDED_PATTERNS: RegExp[] = [
   /\bNO_CHANGES_NEEDED\s*:/,
   /\bno\s+(?:file\s+|code\s+)?changes?\s+(?:are\s+|were\s+)?(?:needed|required)\b/i,
@@ -204,7 +248,7 @@ export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationR
   const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
   if (changedFiles.length === 0) {
-    if (statesNoChangesNeeded(input.finalMessage)) {
+    if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
       return {
         ok: true,
         changedFiles: [],

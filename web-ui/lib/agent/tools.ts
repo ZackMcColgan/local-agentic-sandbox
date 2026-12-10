@@ -114,6 +114,29 @@ export const AGENT_TOOL_SCHEMAS: AgentToolSchema[] = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "finish",
+      description:
+        "Signal that all task changes are complete and verified. Triggers external verification before ending the run.",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: {
+            type: "string",
+            description: "Concise summary of what changed (or why no changes were needed).",
+          },
+          no_changes_needed: {
+            type: "boolean",
+            description: "Set true only when no file changes were required for the task.",
+          },
+        },
+        required: ["summary"],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 /**

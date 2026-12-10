@@ -26,11 +26,18 @@ import {
   COMPACTION_THRESHOLD_CHARS,
   measureMessagesChars,
 } from "../lib/agent/context";
-import { createAgentStreamEmitter, runAgentLoop, type AgentLoopEvent } from "../lib/agent/loop";
+import {
+  createAgentStreamEmitter,
+  DEFAULT_AGENT_IDLE_BLOCK_TURNS,
+  DEFAULT_AGENT_MAX_TURNS,
+  runAgentLoop,
+  type AgentLoopEvent,
+} from "../lib/agent/loop";
 import { ThreadStore } from "../lib/threads/threadStore";
 import type { TaskManifest } from "../lib/subagents/types";
 import {
   collectChangedFiles,
+  computeWorktreeSnapshotHash,
   filterCollectedChangedFiles,
   parseGitStatusPorcelainPaths,
   verifyAgentWork,
@@ -837,6 +844,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       const manyTurnsRes = await runAgentLoop({
         worktreeRoot: tmpDir,
         taskGoal: "Run 30 turns with large cached prompt tokens",
+        env: { AGENT_IDLE_BLOCK_TURNS: "40" },
         modelClient: async () => {
           step += 1;
           if (step < 30) {
@@ -1729,6 +1737,545 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       );
     } finally {
       fs.rmSync(threadsDir, { recursive: true, force: true });
+    }
+  });
+
+  it("15. Convergence replay: failing TS test + 5 varied read-only commands triggers real runTestGate on turn 6, feeds failure to turn 7, edits, and finishes on turn 8", async () => {
+    const fixture = createRealTempWorktree("agent-convergence-replay");
+    try {
+      const commitsBefore = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      const events: AgentLoopEvent[] = [];
+      let step = 0;
+      let turn7UserMessage = "";
+
+      const failingTestContent = [
+        'import { describe, it } from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { parseLabel } from "../lib/toolParser";',
+        "",
+        'describe("convergence replay", () => {',
+        '  it("trims labels cleanly", () => {',
+        '    assert.equal(parseLabel(" ok "), "WRONG_EXPECTED");',
+        "  });",
+        "});",
+        "",
+      ].join("\n");
+
+      const modelClient: AgentModelClient = async (req) => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "conv_write",
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: "web-ui/tests/convergenceReplay.test.ts",
+                  content: failingTestContent,
+                }),
+                arguments: {
+                  path: "web-ui/tests/convergenceReplay.test.ts",
+                  content: failingTestContent,
+                },
+              },
+            ],
+            usage: { promptTokens: 300, completionTokens: 60, totalTokens: 360 },
+          };
+        }
+        if (step >= 2 && step <= 6) {
+          const n = step - 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `conv_echo_${n}`,
+                name: "run_command",
+                rawArguments: JSON.stringify({ command: `echo ${n}` }),
+                arguments: { command: `echo ${n}` },
+              },
+            ],
+            usage: { promptTokens: 400, completionTokens: 20, totalTokens: 420 },
+          };
+        }
+        if (step === 7) {
+          const lastMsg = req.messages[req.messages.length - 1];
+          assert.equal(lastMsg.role, "user", "turn 7 must receive auto-verification user feedback");
+          turn7UserMessage = typeof lastMsg.content === "string" ? lastMsg.content : "";
+
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "conv_fix",
+                name: "edit_file",
+                rawArguments: JSON.stringify({
+                  path: "web-ui/tests/convergenceReplay.test.ts",
+                  old_string: 'assert.equal(parseLabel(" ok "), "WRONG_EXPECTED");',
+                  new_string: 'assert.equal(parseLabel(" ok "), "ok");',
+                }),
+                arguments: {
+                  path: "web-ui/tests/convergenceReplay.test.ts",
+                  old_string: 'assert.equal(parseLabel(" ok "), "WRONG_EXPECTED");',
+                  new_string: 'assert.equal(parseLabel(" ok "), "ok");',
+                },
+              },
+            ],
+            usage: { promptTokens: 500, completionTokens: 40, totalTokens: 540 },
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "conv_finish",
+              name: "finish",
+              rawArguments: JSON.stringify({
+                summary: "Added and fixed web-ui/tests/convergenceReplay.test.ts.",
+              }),
+              arguments: {
+                summary: "Added and fixed web-ui/tests/convergenceReplay.test.ts.",
+              },
+            },
+          ],
+          usage: { promptTokens: 550, completionTokens: 25, totalTokens: 575 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Add convergenceReplay.test.ts and ensure all tests pass.",
+        modelClient,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      const commitsAfter = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      assert.equal(result.status, "finished", `Expected finished, got: ${result.reason}`);
+      assert.equal(result.turns, 8);
+      assert.equal(commitsAfter, commitsBefore, "agent loop must create ZERO git commits");
+      assert.ok(result.changedFiles.includes("web-ui/tests/convergenceReplay.test.ts"));
+      assert.equal(result.verifierTestGatePassed, true);
+
+      const verifyEvents = events.filter((e) => e.type === "verify");
+      assert.equal(
+        verifyEvents.length,
+        2,
+        "expected staleness verify on turn 6 + finish on turn 8"
+      );
+      assert.equal(verifyEvents[0].turn, 6);
+      assert.equal(verifyEvents[0].ok, false);
+      assert.equal(verifyEvents[1].turn, 8);
+      assert.equal(verifyEvents[1].ok, true);
+
+      assert.match(
+        turn7UserMessage,
+        /^AUTO-VERIFICATION FAILED \(no file edits for 5 turns; attempt 1\/3\):/
+      );
+      assert.match(
+        turn7UserMessage,
+        /WRONG_EXPECTED/,
+        "staleness failure message must include exact failing assertion from real runTestGate"
+      );
+      assert.match(turn7UserMessage, /Fix the failing check above or call finish\.$/);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("16. Stuck run blocks early: broken TS file + varied trivial commands across 3 forced-verification cycles parks blocked well before maxTurns with real tsc diagnostic and intact file", async () => {
+    const fixture = createRealTempWorktree("agent-stuck-blocks");
+    try {
+      const commitsBefore = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      const events: AgentLoopEvent[] = [];
+      let step = 0;
+
+      const brokenSource =
+        'export const brokenCount: number = "still-not-a-number";\nexport function parseLabel(input: string): string {\n  return input.trim();\n}\n';
+
+      const modelClient: AgentModelClient = async () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "stuck_write",
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: "web-ui/lib/toolParser.ts",
+                  content: brokenSource,
+                }),
+                arguments: {
+                  path: "web-ui/lib/toolParser.ts",
+                  content: brokenSource,
+                },
+              },
+            ],
+            usage: { promptTokens: 250, completionTokens: 45, totalTokens: 295 },
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: `stuck_cmd_${step}`,
+              name: "run_command",
+              rawArguments: JSON.stringify({ command: `echo probe_${step}` }),
+              arguments: { command: `echo probe_${step}` },
+            },
+          ],
+          usage: { promptTokens: 300, completionTokens: 20, totalTokens: 320 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Update web-ui/lib/toolParser.ts without fixing the type error.",
+        modelClient,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      const commitsAfter = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      assert.equal(result.status, "blocked");
+      assert.ok(
+        result.turns < DEFAULT_AGENT_MAX_TURNS,
+        `expected early block well before maxTurns (${DEFAULT_AGENT_MAX_TURNS}), got ${result.turns}`
+      );
+      assert.equal(result.turns, 16, "turn 1 write + 3 cycles x 5 stale turns = 16 turns");
+      assert.equal(commitsAfter, commitsBefore, "agent loop must create ZERO git commits");
+
+      const verifyEvents = events.filter((e) => e.type === "verify");
+      assert.equal(verifyEvents.length, 3, "verifyFailures === 3 must park blocked");
+      assert.deepEqual(
+        verifyEvents.map((e) => e.turn),
+        [6, 11, 16]
+      );
+      assert.ok(verifyEvents.every((e) => e.ok === false));
+
+      assert.match(
+        result.reason || "",
+        /TS2322|not assignable to type 'number'/,
+        "blocked reason must contain the real tsc diagnostic"
+      );
+      assert.ok(result.changedFiles.includes("web-ui/lib/toolParser.ts"));
+      assert.equal(
+        fs.readFileSync(path.join(fixture.worktreeRoot, "web-ui", "lib", "toolParser.ts"), "utf8"),
+        brokenSource,
+        "on-disk file must remain intact on block"
+      );
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("17. Trivial task via finish: turn 1 write_file(SMOKE.md), turn 2 finish -> status finished in 2 turns, real runTestGate passes, zero in-loop commits", async () => {
+    const fixture = createRealTempWorktree("agent-finish-smoke");
+    try {
+      const commitsBefore = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      const events: AgentLoopEvent[] = [];
+      let step = 0;
+
+      const modelClient: AgentModelClient = async () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "fin_smoke_write",
+                name: "write_file",
+                rawArguments: JSON.stringify({ path: "SMOKE.md", content: "ok\n" }),
+                arguments: { path: "SMOKE.md", content: "ok\n" },
+              },
+            ],
+            usage: { promptTokens: 250, completionTokens: 30, totalTokens: 280 },
+          };
+        }
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "fin_smoke_done",
+              name: "finish",
+              rawArguments: JSON.stringify({ summary: "Created SMOKE.md" }),
+              arguments: { summary: "Created SMOKE.md" },
+            },
+          ],
+          usage: { promptTokens: 300, completionTokens: 20, totalTokens: 320 },
+        };
+      };
+
+      const result = await runAgentLoop({
+        worktreeRoot: fixture.worktreeRoot,
+        taskGoal: "Create SMOKE.md containing ok.",
+        modelClient,
+        onEvent: (ev) => events.push(ev),
+      });
+
+      const commitsAfter = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
+      assert.equal(result.status, "finished", `Expected finished, got: ${result.reason}`);
+      assert.equal(result.turns, 2);
+      assert.equal(result.finalMessage, "Created SMOKE.md");
+      assert.ok(result.changedFiles.includes("SMOKE.md"));
+      assert.equal(fs.readFileSync(path.join(fixture.worktreeRoot, "SMOKE.md"), "utf8"), "ok\n");
+      assert.equal(commitsAfter, commitsBefore, "agent loop must create ZERO git commits");
+
+      const verifyEvent = events.find((e) => e.type === "verify");
+      assert.ok(verifyEvent, "verify event must be emitted");
+      assert.equal(verifyEvent.ok, true, "real runTestGate must pass");
+      assert.match(verifyEvent.message, /1 passed, 0 failed/);
+
+      const finishedEvent = events.find((e) => e.type === "finished");
+      assert.ok(finishedEvent, "finished event must be emitted");
+      assert.equal(finishedEvent.message, "Created SMOKE.md");
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("18. Convergence mechanics: finish schema/pairing/no_changes_needed, untracked byte snapshot hashing, idle block at 12 turns, and shared maxVerifyFailures", async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-conv-unit-"));
+    try {
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+
+      // (a) Schema surface: 5 original tools untouched + 6th finish tool; Completion prompt mentions finish
+      assert.deepEqual(
+        AGENT_TOOL_SCHEMAS.map((s) => s.function.name),
+        ["read_file", "edit_file", "write_file", "search_files", "run_command", "finish"]
+      );
+      const finishSchema = AGENT_TOOL_SCHEMAS[5].function.parameters;
+      assert.deepEqual(finishSchema.required, ["summary"]);
+      assert.equal(finishSchema.additionalProperties, false);
+      assert.match(buildAgentSystemPrompt(tmpRepo), /Completion:\n.*finish tool/i);
+
+      // (b) computeWorktreeSnapshotHash hashes untracked file bytes and deletions
+      const cleanHash = computeWorktreeSnapshotHash(tmpRepo);
+      const untrackedPath = path.join(tmpRepo, "untracked.txt");
+      fs.writeFileSync(untrackedPath, "v1\n", "utf8");
+      const v1Hash = computeWorktreeSnapshotHash(tmpRepo);
+      assert.notEqual(v1Hash, cleanHash, "adding untracked file must change snapshot hash");
+      fs.writeFileSync(untrackedPath, "v2-updated\n", "utf8");
+      const v2Hash = computeWorktreeSnapshotHash(tmpRepo);
+      assert.notEqual(v2Hash, v1Hash, "editing untracked file bytes must change snapshot hash");
+      fs.unlinkSync(untrackedPath);
+      assert.equal(computeWorktreeSnapshotHash(tmpRepo), cleanHash);
+
+      // Tracked deletion produces a distinct hash from clean worktree
+      fs.unlinkSync(path.join(tmpRepo, "README.md"));
+      const deletedHash = computeWorktreeSnapshotHash(tmpRepo);
+      assert.notEqual(deletedHash, cleanHash, "deleting tracked file must change snapshot hash");
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+
+      // (c) finish executes non-finish calls in the same turn first, pairs tool_call_id on failure, and supports no_changes_needed
+      const pairedVerifyOutputs: string[] = [];
+      let finishFailTurn = 0;
+      let verifyInvocations = 0;
+      const finishRetryRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Write note then finish",
+        modelClient: async (req) => {
+          finishFailTurn += 1;
+          if (finishFailTurn === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "same_turn_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({ path: "same.txt", content: "v1\n" }),
+                  arguments: { path: "same.txt", content: "v1\n" },
+                },
+                {
+                  id: "same_turn_finish",
+                  name: "finish",
+                  rawArguments: JSON.stringify({ summary: "Wrote same.txt" }),
+                  arguments: { summary: "Wrote same.txt" },
+                },
+              ],
+              usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 },
+            };
+          }
+          const finishToolMsg = req.messages.find(
+            (m): m is Extract<AgentMessage, { role: "tool" }> =>
+              m.role === "tool" && m.tool_call_id === "same_turn_finish"
+          );
+          assert.ok(finishToolMsg, "finish failure must append role:tool response for finish id");
+          pairedVerifyOutputs.push(finishToolMsg.content);
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "retry_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({ summary: "Verified same.txt" }),
+                arguments: { summary: "Verified same.txt" },
+              },
+            ],
+            usage: { promptTokens: 120, completionTokens: 15, totalTokens: 135 },
+          };
+        },
+        verifier: () => {
+          verifyInvocations += 1;
+          assert.equal(
+            fs.existsSync(path.join(tmpRepo, "same.txt")),
+            true,
+            "non-finish tool calls in the same turn must execute before verify"
+          );
+          if (verifyInvocations === 1) {
+            return {
+              ok: false,
+              changedFiles: ["same.txt"],
+              summary: "first check failed",
+              output: "CHECK_FAIL_1",
+            };
+          }
+          return {
+            ok: true,
+            changedFiles: ["same.txt"],
+            summary: "verified",
+            output: "",
+          };
+        },
+      });
+      assert.equal(finishRetryRes.status, "finished");
+      assert.equal(finishRetryRes.turns, 2);
+      assert.match(
+        pairedVerifyOutputs[0],
+        /VERIFICATION FAILED \(attempt 1\/3\):[\s\S]*CHECK_FAIL_1/
+      );
+      fs.unlinkSync(path.join(tmpRepo, "same.txt"));
+
+      // finish with no_changes_needed: true passes real verifyAgentWork on clean worktree
+      const noChangesRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Inspect repo; no changes required.",
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "fin_no_changes",
+              name: "finish",
+              rawArguments: JSON.stringify({
+                summary: "Already satisfied.",
+                no_changes_needed: true,
+              }),
+              arguments: { summary: "Already satisfied.", no_changes_needed: true },
+            },
+          ],
+          usage: { promptTokens: 80, completionTokens: 15, totalTokens: 95 },
+        }),
+      });
+      assert.equal(noChangesRes.status, "finished");
+      assert.equal(noChangesRes.noChangesNeeded, true);
+      assert.deepEqual(noChangesRes.changedFiles, []);
+
+      // (d) Trigger B: 12 consecutive idle turns with 0 changed files blocks early
+      let idleStep = 0;
+      const idleBlockRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Spin without producing any edits",
+        modelClient: async () => {
+          idleStep += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `idle_${idleStep}`,
+                name: "run_command",
+                rawArguments: JSON.stringify({ command: `echo idle_${idleStep}` }),
+                arguments: { command: `echo idle_${idleStep}` },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+          };
+        },
+      });
+      assert.equal(idleBlockRes.status, "blocked");
+      assert.equal(idleBlockRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
+      assert.equal(idleBlockRes.reason, "No worktree changes produced after 12 consecutive turns.");
+      assert.deepEqual(idleBlockRes.changedFiles, []);
+
+      // (e) Shared maxVerifyFailures (3) across staleness + finish + zero-tool-call
+      let mixedStep = 0;
+      let mixedVerifyCount = 0;
+      const mixedRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Fail across all three verification triggers",
+        staleTurns: 2,
+        modelClient: async () => {
+          mixedStep += 1;
+          if (mixedStep === 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "m_write",
+                  name: "write_file",
+                  rawArguments: JSON.stringify({ path: "mixed.txt", content: "bad\n" }),
+                  arguments: { path: "mixed.txt", content: "bad\n" },
+                },
+              ],
+              usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+            };
+          }
+          if (mixedStep === 2 || mixedStep === 3) {
+            // 2 stale turns -> staleness trigger fires failure #1 on turn 3
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `m_cmd_${mixedStep}`,
+                  name: "run_command",
+                  rawArguments: JSON.stringify({ command: `echo m_${mixedStep}` }),
+                  arguments: { command: `echo m_${mixedStep}` },
+                },
+              ],
+              usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+            };
+          }
+          if (mixedStep === 4) {
+            // finish trigger fires failure #2 on turn 4
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "m_finish",
+                  name: "finish",
+                  rawArguments: JSON.stringify({ summary: "Attempt finish" }),
+                  arguments: { summary: "Attempt finish" },
+                },
+              ],
+              usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+            };
+          }
+          // zero-tool-call fallback fires failure #3 on turn 5 -> blocks
+          return {
+            content: "Stopping now.",
+            toolCalls: [],
+            usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+          };
+        },
+        verifier: () => {
+          mixedVerifyCount += 1;
+          return {
+            ok: false,
+            changedFiles: ["mixed.txt"],
+            summary: `mixed fail ${mixedVerifyCount}`,
+            output: `MIXED_DIAGNOSTIC_${mixedVerifyCount}`,
+          };
+        },
+      });
+      assert.equal(mixedRes.status, "blocked");
+      assert.equal(mixedRes.turns, 5);
+      assert.equal(mixedVerifyCount, 3);
+      assert.match(mixedRes.reason || "", /MIXED_DIAGNOSTIC_3/);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });
