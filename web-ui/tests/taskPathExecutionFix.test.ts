@@ -418,13 +418,19 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
 
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: repoDir,
-        stepExecutor: async (milestone) => {
-          const fname = milestone.plannedFiles![0];
-          fs.writeFileSync(path.join(repoDir, fname), `content for ${milestone.id}\n`, "utf8");
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot }) => {
+          void repoRoot;
           return {
-            status: "completed",
-            targetFile: fname,
-            modifiedFiles: [fname],
+            ok: true,
+            changedFiles: [],
+            summary: "Verified",
+            output: "",
           };
         },
       });
