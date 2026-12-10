@@ -99,7 +99,7 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
@@ -150,7 +150,7 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",

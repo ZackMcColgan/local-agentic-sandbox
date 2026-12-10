@@ -126,7 +126,7 @@ describe("Flash 3.8 Backend Shakeout — Fix 4: B-P1-1 Task Cancellation & Abort
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",

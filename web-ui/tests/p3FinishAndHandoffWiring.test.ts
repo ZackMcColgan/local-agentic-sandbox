@@ -135,7 +135,7 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
@@ -204,7 +204,7 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",
