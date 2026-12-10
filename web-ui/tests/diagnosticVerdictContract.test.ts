@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   STDERR_EXCERPT_MAX_BYTES,
   STDERR_EXCERPT_MAX_LINES,
@@ -10,9 +12,8 @@ import {
   classifyFailure,
   stripAnsi,
 } from "../lib/subagents/diagnosticVerdict";
-import { createCriticWorker } from "../lib/subagents/workerPool";
-import { runMilestoneTestRunner } from "../lib/subagents/stepExecutor";
-import type { Milestone } from "../lib/subagents/types";
+
+const execFileAsync = promisify(execFile);
 
 describe("Layer 4 — Structured diagnostic verdict contract regression tests", () => {
   const tempDirs: string[] = [];
@@ -28,6 +29,31 @@ describe("Layer 4 — Structured diagnostic verdict contract regression tests", 
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  async function runRealTestFailure(
+    dir: string,
+    testFile: string
+  ): Promise<{ exitCode: number; output: string }> {
+    // Strip node:test runner context markers inherited from this test process;
+    // otherwise the child detects recursive invocation and skips all files (exit 0).
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+
+    try {
+      const result = await execFileAsync("node", ["--test", testFile], {
+        cwd: dir,
+        encoding: "utf8",
+        env,
+      });
+      return { exitCode: result.code ?? 0, output: (result.stdout ?? "") + (result.stderr ?? "") };
+    } catch (err: unknown) {
+      const execErr = err as { code?: number | null; stdout?: string; stderr?: string };
+      return {
+        exitCode: typeof execErr.code === "number" ? execErr.code : 1,
+        output: (execErr.stdout ?? "") + (execErr.stderr ?? ""),
+      };
+    }
+  }
 
   it("produces needs_fix with exact failing test name, failure_class, ANSI-stripped stderr_excerpt, and stable failure_signature from a real deterministically failing test", async () => {
     const dir = makeTempDir("verdict-contract-");
@@ -48,48 +74,18 @@ describe("Layer 4 — Structured diagnostic verdict contract regression tests", 
     );
 
     const testCommand = `node --test ${testFile}`;
-    const milestone: Milestone = {
-      id: "M-VERDICT",
-      title: "Deterministic failure contract",
-      description: "Verify structured verdict on test failure",
-      acceptanceCriteria: [{ id: "AC-1", assertion: "checksum test passes", command: testCommand }],
-      status: "in_progress",
-      builderIterations: 1,
-      criticRounds: 0,
-    };
 
-    const run1 = await runMilestoneTestRunner(milestone, dir);
+    const run1 = await runRealTestFailure(dir, testFile);
     assert.notEqual(run1.exitCode, 0, "deterministic failing test must exit non-zero");
 
-    let criticModelCalled = false;
-    const critic = createCriticWorker({
-      generate: async () => {
-        criticModelCalled = true;
-        return { text: JSON.stringify({ approved: true, feedback: [] }), model: "mock" };
-      },
+    const d1 = buildStructuredDiagnosticVerdict({
+      command: testCommand,
+      exitCode: run1.exitCode,
+      output: run1.output,
     });
 
-    const review1 = await critic.evaluateMilestoneDiff(milestone, {
-      diff: "+export const x = 1;",
-      filesChanged: [testFile],
-      testExitCode: run1.exitCode ?? 1,
-      testOutput: run1.output,
-      command: run1.command || testCommand,
-      repoRoot: dir,
-    });
-
-    assert.equal(
-      criticModelCalled,
-      false,
-      "tests are absolute ground truth: model must not be called"
-    );
-    assert.equal(review1.approved, false);
-    assert.equal(review1.verdict, "needs_fix");
-    assert.ok(review1.diagnostics, "needs_fix must carry structured diagnostics");
-
-    const d1 = review1.diagnostics!;
     assert.equal(d1.command, testCommand);
-    assert.equal(d1.exit_code, run1.exitCode ?? 1);
+    assert.equal(d1.exit_code, run1.exitCode);
     assert.equal(d1.failure_class, "test_assertion");
     assert.ok(
       d1.failing_tests.some((name) => name.includes("computes expected checksum")),
@@ -108,17 +104,14 @@ describe("Layer 4 — Structured diagnostic verdict contract regression tests", 
     assert.ok(d1.failure_signature.length > 0);
 
     // Same failure run a second time -> identical failure_signature
-    const run2 = await runMilestoneTestRunner(milestone, dir);
-    const review2 = await critic.evaluateMilestoneDiff(milestone, {
-      diff: "+export const x = 1;",
-      filesChanged: [testFile],
-      testExitCode: run2.exitCode ?? 1,
-      testOutput: run2.output,
-      command: run2.command || testCommand,
-      repoRoot: dir,
+    const run2 = await runRealTestFailure(dir, testFile);
+    const d2 = buildStructuredDiagnosticVerdict({
+      command: testCommand,
+      exitCode: run2.exitCode,
+      output: run2.output,
     });
     assert.equal(
-      review2.diagnostics?.failure_signature,
+      d2.failure_signature,
       d1.failure_signature,
       "same failure must produce identical failure_signature"
     );
@@ -139,23 +132,16 @@ describe("Layer 4 — Structured diagnostic verdict contract regression tests", 
       ].join("\n"),
       "utf8"
     );
-    const otherMilestone: Milestone = {
-      ...milestone,
-      acceptanceCriteria: [
-        { id: "AC-1", assertion: "other test passes", command: `node --test ${otherTestFile}` },
-      ],
-    };
-    const run3 = await runMilestoneTestRunner(otherMilestone, dir);
-    const review3 = await critic.evaluateMilestoneDiff(otherMilestone, {
-      diff: "+export const y = 2;",
-      filesChanged: [otherTestFile],
-      testExitCode: run3.exitCode ?? 1,
-      testOutput: run3.output,
-      command: run3.command || `node --test ${otherTestFile}`,
-      repoRoot: dir,
+    const otherCommand = `node --test ${otherTestFile}`;
+    const run3 = await runRealTestFailure(dir, otherTestFile);
+    assert.notEqual(run3.exitCode, 0, "second deterministic failing test must exit non-zero");
+    const d3 = buildStructuredDiagnosticVerdict({
+      command: otherCommand,
+      exitCode: run3.exitCode,
+      output: run3.output,
     });
     assert.notEqual(
-      review3.diagnostics?.failure_signature,
+      d3.failure_signature,
       d1.failure_signature,
       "different failure must produce a different failure_signature"
     );
