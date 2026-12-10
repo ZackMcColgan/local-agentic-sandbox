@@ -167,16 +167,18 @@ describe("Shared-Volume Permission Hardening Suite (0770/0660)", () => {
     );
   });
 
-  it("Test 5: web-ui container memory limit is 2Gi (OOMKill RCA: raised from 1Gi)", () => {
+  it("Test 5: web-ui container memory limit is 4Gi (OOMKill RCA: raised from 2Gi)", () => {
     const webUiPath = path.resolve(__dirname, "../../deploy/k8s/web-ui.yaml");
     const webUiYaml = fs.readFileSync(webUiPath, "utf8");
 
-    // RCA: pod web-ui was OOMKilled under load with limits.memory: 1Gi (Nov 21 2026)
-    // after previously being raised from 384Mi (Nov 12 2026). The web-ui container limit must be 2Gi.
+    // RCA: pod web-ui was OOMKilled (exit 137) on Dec 10 2026 when the direct executor ran
+    // test suites inside the server pod at limits.memory: 2Gi; the Docker VM cap was raised
+    // 4GB -> 8GB the same day so the pod limit could go to 4Gi. History: 384Mi (Nov 12 2026)
+    // -> 1Gi -> 2Gi (Nov 21 2026) -> 4Gi (Dec 10 2026). The web-ui container limit must be 4Gi.
     assert.match(
       webUiYaml,
-      /limits:\s*\n\s*cpu:\s*"?1000m"?\s*\n\s*memory:\s*"2Gi"/,
-      "deploy/k8s/web-ui.yaml must set the web-ui container memory limit to 2Gi"
+      /limits:\s*\n\s*cpu:\s*"?1000m"?\s*\n\s*memory:\s*"4Gi"/,
+      "deploy/k8s/web-ui.yaml must set the web-ui container memory limit to 4Gi"
     );
 
     // The old 384Mi ceiling must be gone entirely.
