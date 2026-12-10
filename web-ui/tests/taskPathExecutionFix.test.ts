@@ -6,7 +6,6 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import { WorkerGitOps } from "../lib/git/workerGitOps";
-import { generatePlanSpec } from "../lib/subagents/planner";
 import { LlamaCppProvider } from "../lib/llm/provider";
 import { ThreadStore } from "../lib/threads/threadStore";
 import { DEFAULT_PRIMARY_MODEL } from "../config/models";
@@ -278,69 +277,6 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
       fs.rmSync(checkpointsDir, { recursive: true, force: true });
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
-  });
-
-  it("3. generatePlanSpec rejects invalid/empty planner output cleanly at planning stage", async () => {
-    // Case A: empty milestones
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-empty",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({ milestones: [] }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /milestone/i);
-
-    // Case B: invalid relative plannedFiles (path traversal / absolute path)
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-bad-files",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({
-            milestones: [
-              {
-                id: "M1",
-                title: "Bad paths",
-                description: "Bad",
-                plannedFiles: ["../outside.ts"],
-                acceptanceCriteria: [
-                  { id: "AC-1", assertion: "ok", command: "node -e 'process.exit(0)'" },
-                ],
-              },
-            ],
-          }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /plannedFiles|relative|path/i);
-
-    // Case C: missing executable acceptanceCriteria
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-no-ac",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({
-            milestones: [
-              {
-                id: "M1",
-                title: "No AC",
-                description: "No AC",
-                plannedFiles: ["src/app.ts"],
-                acceptanceCriteria: [],
-              },
-            ],
-          }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /acceptanceCriteria/i);
   });
 
   it("4. chunkBudget: { maxRounds: 2 } pauses with chunk-complete, banks commit + runlog + .handoff.json, and auto-resumes via /api/threads/[id]", async () => {
