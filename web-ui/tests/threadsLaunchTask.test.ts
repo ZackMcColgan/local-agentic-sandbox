@@ -114,12 +114,13 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
         usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
         model: "test-model",
       }),
-      agentVerifier: () => ({
-        ok: true,
-        changedFiles: [],
-        summary: "Verified",
-        output: "",
-      }) as never,
+      agentVerifier: () =>
+        ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }) as never,
     } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     assert.equal(
@@ -170,12 +171,13 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
         usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
         model: "test-model",
       }),
-      agentVerifier: () => ({
-        ok: true,
-        changedFiles: [],
-        summary: "Verified",
-        output: "",
-      }) as never,
+      agentVerifier: () =>
+        ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }) as never,
     } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     const allPending = result.milestones.every((m) => m.status === "pending");

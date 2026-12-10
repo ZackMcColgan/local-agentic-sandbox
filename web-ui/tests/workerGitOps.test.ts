@@ -546,7 +546,12 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
               model: "test-model",
             };
           },
-          agentVerifier: ({ repoRoot }) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+          agentVerifier: ({ repoRoot }) => ({
+            ok: true,
+            changedFiles: [],
+            summary: "Verified",
+            output: "",
+          }),
         }
       );
       assert.equal(stepRan, false, "stepExecutor must never run when worktree base is stale");

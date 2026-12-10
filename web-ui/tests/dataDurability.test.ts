@@ -174,5 +174,4 @@ describe("Data Durability — Atomic Writes, Quarantine, SQLite WAL, and Summary
     const parsed = JSON.parse(fs.readFileSync(indexPath, "utf8")) as Record<string, unknown>;
     assert.equal(Object.keys(parsed).length, 15, "All 15 threads must be present in summary index");
   });
-
 });

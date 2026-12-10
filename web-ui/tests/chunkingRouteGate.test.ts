@@ -219,5 +219,4 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
     setHostSettings({ jobChunkingEnabled: true });
     assert.equal(getHostSettings().jobChunkingEnabled, true);
   });
-
 });

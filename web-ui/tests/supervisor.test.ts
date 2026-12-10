@@ -106,7 +106,12 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
             model: "test-model",
           };
         },
-        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+        agentVerifier: ({ repoRoot }: any) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
       assert.equal(result.status, "completed", "Task must complete after slow executor completes");
       assert.equal(result.milestones[0].status, "completed");
@@ -185,11 +190,20 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           return {
             content: "Done.",
             toolCalls: [],
-            usage: { promptTokens: u.promptTokens, completionTokens: u.completionTokens, totalTokens: u.promptTokens + u.completionTokens },
+            usage: {
+              promptTokens: u.promptTokens,
+              completionTokens: u.completionTokens,
+              totalTokens: u.promptTokens + u.completionTokens,
+            },
             model: "test-model",
           };
         },
-        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+        agentVerifier: ({ repoRoot }: any) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(resWithUsage.status, "completed");
@@ -245,7 +259,12 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+        agentVerifier: ({ repoRoot }: any) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
       // Adjusted for completion-truth guard: zero diff + zero tokens + zero justification must fail.
       assert.equal(resNoUsage.status, "failed");

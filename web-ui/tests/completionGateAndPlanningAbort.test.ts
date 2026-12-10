@@ -226,9 +226,7 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
         return task;
       }
       const storeBeforeStamp = new ThreadStore(tmpThreads);
-      const threadNow = currentThreadId
-        ? await storeBeforeStamp.getThread(currentThreadId)
-        : null;
+      const threadNow = currentThreadId ? await storeBeforeStamp.getThread(currentThreadId) : null;
       if (threadNow && threadNow.status !== "running" && threadNow.status !== "active") {
         return task;
       }
@@ -286,10 +284,7 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
       await new Promise((r) => setTimeout(r, 100));
 
       const finalThread = await store.getThread(threadId);
-      assert.ok(
-        settledStopped,
-        "Stop during an in-flight task must abort the run promptly"
-      );
+      assert.ok(settledStopped, "Stop during an in-flight task must abort the run promptly");
       assert.notEqual(
         finalThread?.status,
         "completed",

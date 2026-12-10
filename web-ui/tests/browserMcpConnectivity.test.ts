@@ -83,7 +83,12 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
           model: "test-model",
         };
       },
-      agentVerifier: () => ({ ok: true, changedFiles: ["src/result.ts"], summary: "Verified", output: "" }),
+      agentVerifier: () => ({
+        ok: true,
+        changedFiles: ["src/result.ts"],
+        summary: "Verified",
+        output: "",
+      }),
     });
 
     assert.equal(result.status, "completed");
@@ -130,7 +135,12 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
         agentModelClient: async () => {
           throw new Error("browser-mcp error: 502 Bad Gateway connecting to egress-mesh scraper");
         },
-        agentVerifier: () => ({ ok: true, changedFiles: ["src/result.ts"], summary: "Verified", output: "" }),
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: ["src/result.ts"],
+          summary: "Verified",
+          output: "",
+        }),
       });
     } catch (e) {
       // eslint-disable-next-line no-console
@@ -150,7 +160,12 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
         console.log("RESUME failed:", re instanceof Error ? re.message : String(re));
       }
       // eslint-disable-next-line no-console
-      console.log("manifest.status after throw:", manifest.status, "journal:", JSON.stringify(manifest.journal));
+      console.log(
+        "manifest.status after throw:",
+        manifest.status,
+        "journal:",
+        JSON.stringify(manifest.journal)
+      );
     }
 
     assert.ok(result, "executeTaskWithRecovery must return a result");

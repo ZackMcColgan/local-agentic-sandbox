@@ -35,7 +35,6 @@ describe("Flash 3.8 Backend Shakeout — Fix 1: B-P0-1 Dockerfile Surgical Patch
       "Dockerfile Stage 1 must copy browser-mcp/package*.json"
     );
   });
-
 });
 
 describe("Flash 3.8 Backend Shakeout — Fix 3: B-P0-3 stripCodeFence", () => {
@@ -361,5 +360,3 @@ describe("Flash 3.8 Backend Shakeout — Fix 7: Writable Fallback in getSkillsBa
     }
   });
 });
-
-

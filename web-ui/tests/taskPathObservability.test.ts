@@ -99,7 +99,12 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+        agentVerifier: ({ repoRoot }: any) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");
@@ -145,7 +150,12 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }: any) => ({ ok: true, changedFiles: [], summary: "Verified", output: "" }),
+        agentVerifier: ({ repoRoot }: any) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");

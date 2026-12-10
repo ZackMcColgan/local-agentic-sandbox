@@ -921,187 +921,187 @@ export class OvernightSupervisor {
         },
         threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
         env: options?.env,
-          onUsage: (usage) => {
-            const p =
-              typeof usage.promptTokens === "number" &&
-              Number.isFinite(usage.promptTokens) &&
-              usage.promptTokens > 0
-                ? usage.promptTokens
-                : 0;
-            const o =
-              typeof usage.outputTokens === "number" &&
-              Number.isFinite(usage.outputTokens) &&
-              usage.outputTokens > 0
-                ? usage.outputTokens
-                : 0;
-            if (p <= 0 && o <= 0) return;
-            jobRounds += 1;
-            if (p > 0) jobRoundPromptTokens.push(p);
-            jobPromptTokens += p;
-            jobOutputTokens += o;
-            persistLiveUsage();
-          },
-          onPersist: () => {
-            try {
-              this.saveCheckpoint(task);
-            } catch {
-              // Best-effort checkpoint during direct agent loop progress
-            }
-          },
-        });
-
-        const directResult = await route.runDirect();
-
-        if (isPaused()) {
-          task.status = "paused";
-          this.saveCheckpoint(task);
-          return task;
-        }
-        if (isAbortedOrCancelled()) {
-          task.status = "cancelled";
-          this.saveCheckpoint(task);
-          return task;
-        }
-
-        if (directResult.status !== "finished") {
-          const failReason =
-            directResult.reason ||
-            `Direct agent loop ended with status "${directResult.status}" after ${directResult.turns} turns.`;
-          task.status = directResult.status === "blocked" ? "blocked" : "failed";
-          task.errorSummary = failReason;
-          task.parkedReason = failReason;
-          task.completedAt = new Date().toISOString();
-          for (const m of task.milestones) {
-            if (m.status !== "completed") {
-              m.status = "failed";
-              m.lastError = failReason;
-            }
-          }
-          task.journal.push({
-            timestamp: task.completedAt,
-            role: "supervisor",
-            action: `direct:${directResult.status}`,
-            message: failReason,
-          });
-          this.saveCheckpoint(task);
-          console.log(
-            `[task:${task.taskId}] phase=terminal status=${task.status} reason=${failReason}`
-          );
-          return task;
-        }
-
-        directNoChangeReason = directResult.noChangesNeeded
-          ? directResult.finalMessage?.trim() || "No file changes required."
-          : undefined;
-        directChangedFiles.push(...directResult.changedFiles);
-        directVerifierGatePassed = Boolean(directResult.verifierTestGatePassed);
-        directVerifierSummary = directResult.verifierSummary || "";
-
-        const directTruth = evaluateCompletionTruth({
-          changedFiles: directChangedFiles,
-          promptTokens: Math.max(jobPromptTokens, directResult.usage.promptTokens),
-          outputTokens: Math.max(jobOutputTokens, directResult.usage.completionTokens),
-          noChangeReason: directNoChangeReason,
-        });
-        if (!directTruth.ok) {
-          const guardReason = directTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
-          task.status = "failed";
-          task.errorSummary = guardReason;
-          task.parkedReason = guardReason;
-          task.completedAt = new Date().toISOString();
-          for (const m of task.milestones) {
-            if (m.status !== "completed") {
-              m.status = "failed";
-              m.lastError = guardReason;
-            }
-          }
-          task.journal.push({
-            timestamp: task.completedAt,
-            role: "supervisor",
-            action: "Completion-truth guard",
-            message: guardReason,
-          });
-          this.saveCheckpoint(task);
-          console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`);
-          return task;
-        }
-
-        // Single end-of-task commit performed by supervisor after direct loop finishes.
-        if (shouldRunGitOps && gitOps && directChangedFiles.length > 0) {
-          const commitMsg = `feat: complete task ${task.taskId} - ${(task.goal || "agent task").slice(0, 50)}`;
-          let commitErrorDetail: string | undefined;
-          let commitEventMarkdown: string | undefined;
-
+        onUsage: (usage) => {
+          const p =
+            typeof usage.promptTokens === "number" &&
+            Number.isFinite(usage.promptTokens) &&
+            usage.promptTokens > 0
+              ? usage.promptTokens
+              : 0;
+          const o =
+            typeof usage.outputTokens === "number" &&
+            Number.isFinite(usage.outputTokens) &&
+            usage.outputTokens > 0
+              ? usage.outputTokens
+              : 0;
+          if (p <= 0 && o <= 0) return;
+          jobRounds += 1;
+          if (p > 0) jobRoundPromptTokens.push(p);
+          jobPromptTokens += p;
+          jobOutputTokens += o;
+          persistLiveUsage();
+        },
+        onPersist: () => {
           try {
-            const commitRes = await gitOps.stageAndCommit(directChangedFiles, commitMsg);
-            const resolvedSha =
-              typeof commitRes?.commitSha === "string" ? commitRes.commitSha.trim() : "";
-            if (resolvedSha && resolvedSha !== "HEAD") {
-              directCommitSha = resolvedSha;
-              commitEventMarkdown = commitRes.eventMarkdown;
-            } else {
-              commitErrorDetail =
-                commitRes?.eventMarkdown?.trim() || "stageAndCommit returned no commit SHA";
-            }
-          } catch (commitErr: unknown) {
-            commitErrorDetail = commitErr instanceof Error ? commitErr.message : String(commitErr);
-          }
-
-          if (!directCommitSha) {
-            const currentHeadSha = getGitHeadSha(effectiveRepoRoot);
-            if (currentHeadSha && directBaseSha && currentHeadSha !== directBaseSha) {
-              directCommitSha = currentHeadSha;
-              commitEventMarkdown = `Captured commit \`${currentHeadSha.slice(0, 7)}\` (HEAD advanced past base \`${directBaseSha.slice(0, 7)}\`)`;
-            }
-          }
-
-          if (!directCommitSha) {
-            const parkReason = `End-of-task git commit failed for ${directChangedFiles.length} changed file(s): ${commitErrorDetail || "no commit SHA produced"}`;
-            task.status = "parked";
-            task.errorSummary = parkReason;
-            task.parkedReason = parkReason;
-            task.completedAt = new Date().toISOString();
-            for (const m of task.milestones) {
-              if (m.status !== "completed") {
-                m.status = "failed";
-                m.lastError = parkReason;
-              }
-            }
-            task.journal.push({
-              timestamp: task.completedAt,
-              role: "gitops",
-              action: "commit-failed",
-              message: parkReason,
-              data: { files: directChangedFiles, error: commitErrorDetail },
-            });
             this.saveCheckpoint(task);
-            console.log(`[task:${task.taskId}] phase=terminal status=parked reason=${parkReason}`);
-            return task;
+          } catch {
+            // Best-effort checkpoint during direct agent loop progress
           }
+        },
+      });
 
-          task.journal.push({
-            timestamp: new Date().toISOString(),
-            role: "gitops",
-            action: "commit",
-            message: commitEventMarkdown || `Committed \`${directCommitSha.slice(0, 7)}\``,
-            data: { commitSha: directCommitSha, files: directChangedFiles },
-          });
-        }
+      const directResult = await route.runDirect();
 
-        const completedIso = new Date().toISOString();
+      if (isPaused()) {
+        task.status = "paused";
+        this.saveCheckpoint(task);
+        return task;
+      }
+      if (isAbortedOrCancelled()) {
+        task.status = "cancelled";
+        this.saveCheckpoint(task);
+        return task;
+      }
+
+      if (directResult.status !== "finished") {
+        const failReason =
+          directResult.reason ||
+          `Direct agent loop ended with status "${directResult.status}" after ${directResult.turns} turns.`;
+        task.status = directResult.status === "blocked" ? "blocked" : "failed";
+        task.errorSummary = failReason;
+        task.parkedReason = failReason;
+        task.completedAt = new Date().toISOString();
         for (const m of task.milestones) {
-          m.status = "completed";
-          m.completedAt = completedIso;
-          if (directChangedFiles.length > 0) {
-            m.modifiedFiles = [...directChangedFiles];
-          }
-          if (directCommitSha) {
-            m.commitSha = directCommitSha;
-          }
-          if (directNoChangeReason) {
-            m.noChangeReason = directNoChangeReason;
+          if (m.status !== "completed") {
+            m.status = "failed";
+            m.lastError = failReason;
           }
         }
+        task.journal.push({
+          timestamp: task.completedAt,
+          role: "supervisor",
+          action: `direct:${directResult.status}`,
+          message: failReason,
+        });
+        this.saveCheckpoint(task);
+        console.log(
+          `[task:${task.taskId}] phase=terminal status=${task.status} reason=${failReason}`
+        );
+        return task;
+      }
+
+      directNoChangeReason = directResult.noChangesNeeded
+        ? directResult.finalMessage?.trim() || "No file changes required."
+        : undefined;
+      directChangedFiles.push(...directResult.changedFiles);
+      directVerifierGatePassed = Boolean(directResult.verifierTestGatePassed);
+      directVerifierSummary = directResult.verifierSummary || "";
+
+      const directTruth = evaluateCompletionTruth({
+        changedFiles: directChangedFiles,
+        promptTokens: Math.max(jobPromptTokens, directResult.usage.promptTokens),
+        outputTokens: Math.max(jobOutputTokens, directResult.usage.completionTokens),
+        noChangeReason: directNoChangeReason,
+      });
+      if (!directTruth.ok) {
+        const guardReason = directTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
+        task.status = "failed";
+        task.errorSummary = guardReason;
+        task.parkedReason = guardReason;
+        task.completedAt = new Date().toISOString();
+        for (const m of task.milestones) {
+          if (m.status !== "completed") {
+            m.status = "failed";
+            m.lastError = guardReason;
+          }
+        }
+        task.journal.push({
+          timestamp: task.completedAt,
+          role: "supervisor",
+          action: "Completion-truth guard",
+          message: guardReason,
+        });
+        this.saveCheckpoint(task);
+        console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`);
+        return task;
+      }
+
+      // Single end-of-task commit performed by supervisor after direct loop finishes.
+      if (shouldRunGitOps && gitOps && directChangedFiles.length > 0) {
+        const commitMsg = `feat: complete task ${task.taskId} - ${(task.goal || "agent task").slice(0, 50)}`;
+        let commitErrorDetail: string | undefined;
+        let commitEventMarkdown: string | undefined;
+
+        try {
+          const commitRes = await gitOps.stageAndCommit(directChangedFiles, commitMsg);
+          const resolvedSha =
+            typeof commitRes?.commitSha === "string" ? commitRes.commitSha.trim() : "";
+          if (resolvedSha && resolvedSha !== "HEAD") {
+            directCommitSha = resolvedSha;
+            commitEventMarkdown = commitRes.eventMarkdown;
+          } else {
+            commitErrorDetail =
+              commitRes?.eventMarkdown?.trim() || "stageAndCommit returned no commit SHA";
+          }
+        } catch (commitErr: unknown) {
+          commitErrorDetail = commitErr instanceof Error ? commitErr.message : String(commitErr);
+        }
+
+        if (!directCommitSha) {
+          const currentHeadSha = getGitHeadSha(effectiveRepoRoot);
+          if (currentHeadSha && directBaseSha && currentHeadSha !== directBaseSha) {
+            directCommitSha = currentHeadSha;
+            commitEventMarkdown = `Captured commit \`${currentHeadSha.slice(0, 7)}\` (HEAD advanced past base \`${directBaseSha.slice(0, 7)}\`)`;
+          }
+        }
+
+        if (!directCommitSha) {
+          const parkReason = `End-of-task git commit failed for ${directChangedFiles.length} changed file(s): ${commitErrorDetail || "no commit SHA produced"}`;
+          task.status = "parked";
+          task.errorSummary = parkReason;
+          task.parkedReason = parkReason;
+          task.completedAt = new Date().toISOString();
+          for (const m of task.milestones) {
+            if (m.status !== "completed") {
+              m.status = "failed";
+              m.lastError = parkReason;
+            }
+          }
+          task.journal.push({
+            timestamp: task.completedAt,
+            role: "gitops",
+            action: "commit-failed",
+            message: parkReason,
+            data: { files: directChangedFiles, error: commitErrorDetail },
+          });
+          this.saveCheckpoint(task);
+          console.log(`[task:${task.taskId}] phase=terminal status=parked reason=${parkReason}`);
+          return task;
+        }
+
+        task.journal.push({
+          timestamp: new Date().toISOString(),
+          role: "gitops",
+          action: "commit",
+          message: commitEventMarkdown || `Committed \`${directCommitSha.slice(0, 7)}\``,
+          data: { commitSha: directCommitSha, files: directChangedFiles },
+        });
+      }
+
+      const completedIso = new Date().toISOString();
+      for (const m of task.milestones) {
+        m.status = "completed";
+        m.completedAt = completedIso;
+        if (directChangedFiles.length > 0) {
+          m.modifiedFiles = [...directChangedFiles];
+        }
+        if (directCommitSha) {
+          m.commitSha = directCommitSha;
+        }
+        if (directNoChangeReason) {
+          m.noChangeReason = directNoChangeReason;
+        }
+      }
       task.currentMilestoneIndex = task.milestones.length;
       this.saveCheckpoint(task, directCommitSha);
 
@@ -1463,10 +1463,14 @@ export class OvernightSupervisor {
         const wtPath = (task as TaskManifest & { worktreePath?: string }).worktreePath;
         if (wtPath && fs.existsSync(wtPath)) {
           try {
-            execFileSync("git", ["-c", "safe.directory=*", "worktree", "remove", "--force", wtPath], {
-              cwd: repoRoot,
-              stdio: ["ignore", "pipe", "ignore"],
-            });
+            execFileSync(
+              "git",
+              ["-c", "safe.directory=*", "worktree", "remove", "--force", wtPath],
+              {
+                cwd: repoRoot,
+                stdio: ["ignore", "pipe", "ignore"],
+              }
+            );
             task.journal.push({
               timestamp: new Date().toISOString(),
               role: "gitops",
