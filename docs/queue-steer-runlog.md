@@ -371,3 +371,30 @@ docs/queue-steer-runlog.md` -> clean.
   - web-ui/components/ChatStream.tsx - handleManualCompact refactored into shared runManualCompaction() verdict path (POST /api/threads/<id>/compact); handleSend intercepts exact /compact BEFORE decideSendAction dispatch: mid-turn refusal uses the ContextSheet unavailable reason, empty thread shows 'Nothing to compact yet' and never calls onEnsureThread, success shows tokens before -> after in an in-place composer notice (data-testid=compact-command-notice), failure restores composer text intact for retry. No user message appended, no turn started.
   - web-ui/lib/testGate.ts - additive MAPPING_RULES entry mapping lib/chat/compactCommand + components/ChatStream to tests/compactSlashCommand.test.ts.
 - Gate note: first change-aware gate run (npm run test:gate --since=origin/develop) completed: 616 pass / 1 fail. The single failure was wireDeadActions.test.ts source-inspection of handleManualCompact; refactored shared runManualCompaction() path moved the fetch, so the suite now inspects runManualCompaction (endpoint + no legacy payload invariants preserved). Targeted re-run: wireDeadActions + compactSlashCommand = 17 pass / 0 fail. Subsequent gate runs hit host-runner disconnect mid-turn (daemon fetch window shorter than gate runtime); targeted suites verified green directly. Playwright e2e gate step fails on port 11435 (prod web-ui occupies it) - environmental, pre-existing, unrelated to this change.
+
+## job-auto-1 (auto-resume attempt 1/2, final verification) - COMPLETE, nothing left in scope
+
+- Banked state on resume: scope (`parseRetryAfter`, AC-2-1/2-2/2-3) MERGED via PR #217
+  (merge commit `5130bb3`); follow-up EOL renormalize PR #252 MERGED (merge commit
+  `09d7626`). Both confirmed ancestors of `origin/develop` via `git merge-base
+--is-ancestor`; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts`
+  present on `origin/develop` via `git cat-file -e`. No restart, no re-implementation.
+- develop tip `2f41bdbc` (PR #295 merged); no retryAfter/eol branches remain.
+- Targeted gate in host checkout `node scripts/test-gate.js --files=web-ui/tests/retryAfter.test.ts`
+  -> PASSED, 14 pass / 0 fail in 5.4s (<90s budget). Sandbox gate not runnable there
+  (no node_modules in /workspace) - known env gap, host checkout used per prior pattern.
+- Status: COMPLETE. Scope and follow-up both merged; no further work in scope.
+
+## job-auto-1 (auto-resume attempt 1/2, final re-verification) - COMPLETE, nothing left in scope
+
+- Banked state on resume: scope (`parseRetryAfter`, AC-2-1/2-2/2-3) MERGED via PR #217
+  (merge commit `5130bb3`); follow-up EOL renormalize MERGED via PR #252 (merge commit
+  `09d7626`). Both confirmed ancestors of `origin/develop` via `git merge-base
+  --is-ancestor`; `web-ui/lib/retryAfter.mjs` and `web-ui/tests/retryAfter.test.ts`
+  present on `origin/develop` via `git cat-file -e`. No restart, no re-implementation.
+- Targeted gate in the host checkout: `node scripts/test-gate.js
+  --files=web-ui/tests/retryAfter.test.ts` -> PASSED, 14 pass / 0 fail in 4.8s
+  (<90s budget).
+- develop tip advanced to `2f41bdbc` (PR #295 strata engine status merged); does not
+  affect this scope.
+- Status: COMPLETE. Scope and follow-up both merged into develop; nothing left in scope.
