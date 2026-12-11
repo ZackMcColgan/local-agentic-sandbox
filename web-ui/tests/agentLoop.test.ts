@@ -1250,7 +1250,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       top_p: 0.95,
       top_k: 20,
       min_p: 0.0,
-      presence_penalty: 1.5,
+      presence_penalty: 0,
       repetition_penalty: 1.0,
     });
     assert.equal(DEFAULT_AGENT_MAX_OUTPUT_TOKENS, 16384);
@@ -1316,7 +1316,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     assert.equal(capturedBody.top_p, 0.95);
     assert.equal(capturedBody.top_k, 20);
     assert.equal(capturedBody.min_p, 0.0);
-    assert.equal(capturedBody.presence_penalty, 1.5);
+    assert.equal(capturedBody.presence_penalty, 0);
     assert.equal(capturedBody.repetition_penalty, 1.0);
     assert.equal(turn.content, "Inspecting files.");
     assert.equal(turn.toolCalls.length, 2);
