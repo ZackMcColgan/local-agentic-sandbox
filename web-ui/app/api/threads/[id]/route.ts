@@ -8,7 +8,6 @@ import {
   getActiveTurn,
   clearTurnActive,
   abortActiveTurn,
-  touchActiveTurn,
   resolveThreadsDir,
   type Thread,
   type ThreadMessage,
@@ -16,7 +15,6 @@ import {
 import { extractTraceError } from "@/lib/activityTimeline";
 import {
   OvernightSupervisor,
-  createProductionStepExecutor,
   cancelTask,
   isTaskAutoResumeBlocked,
 } from "@/lib/subagents/supervisor";
@@ -25,9 +23,7 @@ import {
   clearBuilderActivity,
   getBuilderActivity,
   normalizeMilestoneProgressStates,
-  recordBuilderActivity,
 } from "@/lib/subagents/builderActivity";
-import { WorkerPool } from "@/lib/subagents/workerPool";
 import { TaskManifest } from "@/lib/subagents/types";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { getSharedRunLedger } from "@/lib/ledger/runLedger";
@@ -42,7 +38,6 @@ import {
   latestRoundPromptTokens,
   latestRoundPromptTokensFromArray,
 } from "@/lib/tokenEconomics";
-import { getSharedSlotScheduler } from "@/lib/slotScheduler";
 import { isValidSafeId } from "@/lib/securityHardening";
 import { parseJsonBody } from "@/lib/apiJson";
 
@@ -54,94 +49,17 @@ const getSupervisor = () => new OvernightSupervisor();
 function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, threadModel?: string) {
   const supervisor = getSupervisor();
   const taskId = manifest.taskId;
-  const scope = manifest.scope || "PROJECT";
   const effectiveModel = threadModel || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL;
   (manifest as TaskManifest & { threadId?: string }).threadId = activeThreadId;
-  let lastThinkingUpdate = 0;
-  let lastRecordedLength = 0;
 
   const controller = new AbortController();
   supervisor.setAbortController(taskId, controller);
-
-  const executor = createProductionStepExecutor({
-    workerPool: new WorkerPool({
-      maxConcurrency: 1,
-      scheduler: getSharedSlotScheduler(),
-      scope,
-      modelRoster: {
-        planner: effectiveModel,
-        builder: effectiveModel,
-        critic: effectiveModel,
-        explorer: effectiveModel,
-        recorder: effectiveModel,
-      },
-    }),
-    model: effectiveModel,
-    scope,
-    signal: controller.signal,
-    onThinkingChunk: (_chunk: string, totalThinking: string) => {
-      if (
-        !activeExecutionSet.has(taskId) ||
-        supervisor.isPaused(taskId) ||
-        manifest.status !== "active"
-      ) {
-        return;
-      }
-      touchActiveTurn(activeThreadId);
-      const activeMilestone = manifest.milestones?.[manifest.currentMilestoneIndex];
-      const cleanedLive = totalThinking.trim().replace(/\r?\n/g, " ");
-      const liveSnippet = cleanedLive.length > 160 ? cleanedLive.slice(-160) : cleanedLive;
-      manifest.builderActivity = recordBuilderActivity({
-        taskId,
-        threadId: activeThreadId,
-        milestoneId: activeMilestone?.id,
-        phase: "thinking",
-        activity: liveSnippet ? `Analyzing: ${liveSnippet.trim()}` : "Analyzing milestone",
-        bankedCommitCount: activeMilestone?.bankedCommits?.length ?? 0,
-        lastBankedAt: activeMilestone?.lastBankedAt,
-      });
-      const now = Date.now();
-      if (now - lastThinkingUpdate > 3000 || totalThinking.length - lastRecordedLength > 120) {
-        lastThinkingUpdate = now;
-        lastRecordedLength = totalThinking.length;
-        const cleaned = totalThinking.trim().replace(/\r?\n/g, " ");
-        const snippet = cleaned.length > 200 ? cleaned.slice(-200) : cleaned;
-        const message = `Analyzing: ${snippet.trim()}`;
-
-        const journal = manifest.journal || [];
-        const lastEntry = journal[journal.length - 1];
-        if (
-          lastEntry &&
-          lastEntry.role === "builder" &&
-          lastEntry.message.startsWith("Analyzing:")
-        ) {
-          lastEntry.message = message;
-          lastEntry.timestamp = new Date().toISOString();
-        } else {
-          journal.push({
-            timestamp: new Date().toISOString(),
-            role: "builder",
-            message,
-          });
-        }
-        manifest.journal = journal;
-        manifest.updatedAt = new Date().toISOString();
-
-        try {
-          const file = supervisor.getCheckpointFilePath(taskId);
-          fs.writeFileSync(file, JSON.stringify(manifest, null, 2), "utf8");
-        } catch (saveErr) {
-          console.warn(`[threads/[id]] Failed to write in-flight thinking checkpoint:`, saveErr);
-        }
-      }
-    },
-  });
 
   (async () => {
     try {
       console.log(`[threads/[id]] executing task ${taskId} with recovery`);
       const result = await supervisor.executeTaskWithRecovery(manifest, {
-        stepExecutor: executor,
+        model: effectiveModel,
         signal: controller.signal,
       });
       console.log(`[threads/[id]] task ${taskId} finished with status: ${result.status}`);

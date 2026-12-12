@@ -132,21 +132,33 @@ describe("Sprint 12 Phase 4 — Pause & Resume Controls (pause_resume.test.ts)",
       journal: [],
     } as unknown as Parameters<typeof supervisor.executeTaskWithRecovery>[0];
 
-    const mockExecutor = async (milestone: { id: string }) => {
-      executedMilestones.push(milestone.id);
-      if (milestone.id === "M1") {
+    const agentModelClient = async () => {
+      executedMilestones.push("step-1");
+      if (executedMilestones.length === 1) {
         activeExecutionSet.delete(taskId);
         task.status = "paused";
       }
-      return { status: "completed" as const, gitSha: `sha-${milestone.id}` };
+      return {
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      };
     };
 
-    await supervisor.executeTaskWithRecovery(task, { stepExecutor: mockExecutor });
+    const agentVerifier = async (_args: { repoRoot: string }) => ({
+      ok: true,
+      changedFiles: [],
+      summary: "Verified",
+      output: "",
+    });
+
+    await supervisor.executeTaskWithRecovery(task, { agentModelClient, agentVerifier });
 
     assert.deepEqual(
       executedMilestones,
-      ["M1"],
-      "Milestone 2 and 3 must never execute after pause"
+      ["step-1"],
+      "No further model steps must execute after pause"
     );
     assert.equal(task.status, "paused");
   });
@@ -182,20 +194,32 @@ describe("Sprint 12 Phase 4 — Pause & Resume Controls (pause_resume.test.ts)",
         journal: [],
       } as unknown as Parameters<typeof supA.executeTaskWithRecovery>[0];
 
-      const mockExecutor = async (milestone: { id: string }) => {
-        executedMilestones.push(milestone.id);
-        if (milestone.id === "M1") {
+      const agentModelClient = async () => {
+        executedMilestones.push("step-1");
+        if (executedMilestones.length === 1) {
           supB.pauseTask(task, "User paused mid-milestone via supB");
         }
-        return { status: "completed" as const, gitSha: `sha-${milestone.id}` };
+        return {
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        };
       };
 
-      const result = await supA.executeTaskWithRecovery(task, { stepExecutor: mockExecutor });
+      const agentVerifier = async (_args: { repoRoot: string }) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      });
+
+      const result = await supA.executeTaskWithRecovery(task, { agentModelClient, agentVerifier });
 
       assert.deepEqual(
         executedMilestones,
-        ["M1"],
-        "Milestone 2 and 3 must never execute after supB pause"
+        ["step-1"],
+        "No further model steps must execute after supB pause"
       );
       assert.equal(result.status, "paused", "supA must return status=paused");
 

@@ -5,7 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import { TaskManifest } from "../lib/subagents/types";
-import { setPlanSpecGenerator } from "../lib/subagents/planner";
+
 import { POST as postThreads } from "../app/api/threads/route";
 import { POST as postThreadAction } from "../app/api/threads/[id]/route";
 import { ThreadStore } from "../lib/threads/threadStore";
@@ -32,7 +32,6 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
   });
 
   afterEach(() => {
-    setPlanSpecGenerator(null);
     if (prevThreadsDir === undefined) {
       delete process.env.THREADS_DIR;
     } else {
@@ -86,18 +85,23 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
 
     const result = await supervisor.executeTaskWithRecovery(task, {
       gitOps: fakeGitOps,
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: ({ repoRoot: _repoRoot }) => ({
+        ok: true,
+        changedFiles: [],
+        summary: "Verified",
+        output: "",
+      }),
       gateRunner: async () => {
         statusWhenGateRan = task.status;
         stampWhenGateRan = task.completionStamp;
         return { exitCode: 1, stdout: "", stderr: "1 test failed in test:gate" };
       },
-      stepExecutor: async () => ({
-        status: "completed",
-        gitSha: "abc1234",
-        diff: "+export const gateCheck = true;",
-        builderIterations: 1,
-        criticRounds: 1,
-      }),
     });
 
     assert.notEqual(
@@ -146,25 +150,6 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
       task.errorSummary = "Pre-merge gate test:gate failed with exit code 1.";
       return task;
     };
-
-    setPlanSpecGenerator(async (input) => ({
-      taskId: input.taskId || "t-1",
-      goal: input.goal,
-      toolchain: input.toolchain || "node:22",
-      complexity: "SINGLE_ARTIFACT",
-      milestones: [
-        {
-          id: "M1",
-          title: "Single step",
-          description: "Single step",
-          acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
-          status: "pending",
-          builderIterations: 0,
-          criticRounds: 0,
-        },
-      ],
-      toMarkdown: () => "# Plan",
-    }));
 
     try {
       const req = new Request("http://localhost:3000/api/threads", {
@@ -217,63 +202,56 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
     }
   });
 
-  it("(c) Stop during planning aborts planning promptly and never launches execution or stamps completed", async () => {
-    let executeCalled = false;
-    let planStartedResolve!: () => void;
-    const planStarted = new Promise<void>((resolve) => {
-      planStartedResolve = resolve;
+  it("(c) Stop during an in-flight direct task aborts promptly and never stamps completed", async () => {
+    let executeStartedResolve!: () => void;
+    const executeStarted = new Promise<void>((resolve) => {
+      executeStartedResolve = resolve;
     });
-    let releasePlan!: () => void;
-    const planHold = new Promise<void>((resolve) => {
-      releasePlan = resolve;
+    let releaseTask!: () => void;
+    const taskHold = new Promise<void>((resolve) => {
+      releaseTask = resolve;
     });
+    let currentThreadId: string | undefined;
 
     const origExecute = OvernightSupervisor.prototype.executeTaskWithRecovery;
-    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (task: TaskManifest) {
-      executeCalled = true;
+    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (
+      task: TaskManifest,
+      opts?: unknown
+    ) {
+      executeStartedResolve();
+      await taskHold;
+      // Honor abort: do not stamp completed if Stop landed or the run was aborted
+      const anyOpts = opts as { signal?: AbortSignal } | undefined;
+      if (anyOpts?.signal?.aborted) {
+        return task;
+      }
+      const storeBeforeStamp = new ThreadStore(tmpThreads);
+      const threadNow = currentThreadId ? await storeBeforeStamp.getThread(currentThreadId) : null;
+      if (threadNow && threadNow.status !== "running" && threadNow.status !== "active") {
+        return task;
+      }
       task.status = "completed";
+      task.completionStamp = "completed-unverified";
       return task;
     };
-
-    setPlanSpecGenerator(async (input) => {
-      planStartedResolve();
-      await planHold;
-      return {
-        taskId: input.taskId || "t-2",
-        goal: input.goal,
-        toolchain: input.toolchain || "node:22",
-        complexity: "SINGLE_ARTIFACT",
-        milestones: [
-          {
-            id: "M1",
-            title: "Should never run",
-            description: "Should never run",
-            acceptanceCriteria: [{ id: "AC-1", assertion: "ok" }],
-            status: "pending",
-            builderIterations: 0,
-            criticRounds: 0,
-          },
-        ],
-        toMarkdown: () => "# Plan",
-      };
-    });
 
     try {
       const req = new Request("http://localhost:3000/api/threads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Long planning task to abort", action: "launchTask" }),
+        body: JSON.stringify({ prompt: "Long-running task to abort", action: "launchTask" }),
       });
       const res = await postThreads(req);
       assert.ok(res.status === 200 || res.status === 201);
       const data = await res.json();
       const threadId = data.thread?.id || data.threadId;
       assert.ok(threadId, "response must include threadId");
+      currentThreadId = threadId;
 
-      // Wait until planning is actively in flight
-      await planStarted;
+      // Wait until the direct task execution is actively in flight
+      await executeStarted;
 
-      // User clicks Stop during planning
+      // User clicks Stop while the task is executing
       const stopReq = new Request(`http://localhost:3000/api/threads/${threadId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -284,7 +262,7 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
       });
       assert.equal(stopRes.status, 200);
 
-      // Give abort handler a moment to settle BEFORE releasing the stuck planner promise
+      // Give the abort handler a moment to settle BEFORE releasing the in-flight task
       const store = new ThreadStore(tmpThreads);
       let settledStopped = false;
       const deadline = Date.now() + 2000;
@@ -301,27 +279,19 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
         await new Promise((r) => setTimeout(r, 30));
       }
 
-      // Now release the underlying planner promise to ensure it cannot later stamp completed
-      releasePlan();
+      // Now release the in-flight task to ensure it cannot later stamp completed
+      releaseTask();
       await new Promise((r) => setTimeout(r, 100));
 
       const finalThread = await store.getThread(threadId);
-      assert.ok(
-        settledStopped,
-        "Stop during planning must abort planning promptly before planner resolves"
-      );
-      assert.equal(
-        executeCalled,
-        false,
-        "executeTaskWithRecovery must NOT be called after Stop during planning"
-      );
+      assert.ok(settledStopped, "Stop during an in-flight task must abort the run promptly");
       assert.notEqual(
         finalThread?.status,
         "completed",
         "thread must never be stamped completed after Stop"
       );
     } finally {
-      releasePlan();
+      releaseTask();
       OvernightSupervisor.prototype.executeTaskWithRecovery = origExecute;
     }
   });

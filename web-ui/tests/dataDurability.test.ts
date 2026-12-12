@@ -9,7 +9,6 @@ import { RunLedger } from "../lib/ledger/runLedger";
 import { FlywheelSkillsStore } from "../lib/flywheel/skillsStore";
 import { ThreadStore } from "../lib/threads/threadStore";
 import { atomicWriteFileSync } from "../lib/fsAtomic";
-import { FileCheckpointSaver } from "../lib/subagents/checkpointSaver";
 
 describe("Data Durability — Atomic Writes, Quarantine, SQLite WAL, and Summary Index Serialization (Batch 3)", () => {
   const tempDirs: string[] = [];
@@ -174,28 +173,5 @@ describe("Data Durability — Atomic Writes, Quarantine, SQLite WAL, and Summary
     assert.ok(fs.existsSync(indexPath), "Summary index file must exist after flush");
     const parsed = JSON.parse(fs.readFileSync(indexPath, "utf8")) as Record<string, unknown>;
     assert.equal(Object.keys(parsed).length, 15, "All 15 threads must be present in summary index");
-  });
-
-  it("DUR-1: FileCheckpointSaver quarantines one corrupt checkpoint without aborting valid siblings", () => {
-    const dir = makeTempDir("dur-ckpt-");
-    const validPath = path.join(dir, "thread-ok-lg-checkpoint.json");
-    const corruptPath = path.join(dir, "thread-bad-lg-checkpoint.json");
-    fs.writeFileSync(
-      validPath,
-      JSON.stringify({ storage: { ns: { id: "ok" } }, writes: {} }),
-      "utf8"
-    );
-    fs.writeFileSync(corruptPath, "{ truncated checkpoint", "utf8");
-
-    const saver = new FileCheckpointSaver(dir);
-    assert.ok(
-      (saver as unknown as { storage: Record<string, unknown> }).storage["thread-ok"],
-      "Valid sibling checkpoint must still load when another checkpoint is corrupt"
-    );
-    const files = fs.readdirSync(dir);
-    assert.ok(
-      files.some((f) => f.startsWith("thread-bad-lg-checkpoint.json.corrupt.")),
-      `Expected corrupt checkpoint to be quarantined, found: ${files.join(", ")}`
-    );
   });
 });

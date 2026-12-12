@@ -1150,6 +1150,11 @@ export class ThreadStore {
     if (!cache) {
       cache = new Map();
       g.__lasSummaryCache.set(this.threadsDir, cache);
+      while (g.__lasSummaryCache.size > 200) {
+        const oldest = g.__lasSummaryCache.keys().next();
+        if (oldest.done) break;
+        g.__lasSummaryCache.delete(oldest.value);
+      }
     }
     return cache;
   }

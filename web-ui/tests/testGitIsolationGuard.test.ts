@@ -4,9 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createProductionStepExecutor } from "../lib/subagents/supervisor";
 import { WorkerGitOps } from "../lib/git/workerGitOps";
-import type { Milestone } from "../lib/subagents/types";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WEB_UI_ROOT = path.resolve(THIS_DIR, "..");
@@ -67,56 +65,6 @@ describe("Test Git Isolation Guard", () => {
       false,
       "Supervisor milestone test subset leaked hello.txt into repo root"
     );
-  });
-
-  it("createProductionStepExecutor rejects missing repoRoot/WORKSPACE_DIR in test context instead of committing to cwd", async () => {
-    const headBefore = getRepoHead(REPO_ROOT);
-    const prevWorkspaceDir = process.env.WORKSPACE_DIR;
-    delete process.env.WORKSPACE_DIR;
-
-    try {
-      const mockPool = {
-        getModelForRole: () => "test-model",
-        keepAliveFor: () => "24h",
-        executeJob: async (job: { role: string }) => {
-          if (job.role === "builder") {
-            return {
-              diff: "+hello",
-              gitSha: headBefore,
-              iterations: 1,
-              synthetic: false,
-              targetFile: "should-not-commit.txt",
-            };
-          }
-          return { approved: true, feedback: [] };
-        },
-      } as unknown as NonNullable<Parameters<typeof createProductionStepExecutor>[0]>["workerPool"];
-
-      const executor = createProductionStepExecutor({
-        workerPool: mockPool,
-        testRunner: async () => ({ exitCode: 0, passed: 1, failed: 0, output: "ok" }),
-      });
-
-      const milestone: Milestone = {
-        id: "M-ISOLATION",
-        title: "Must not commit to cwd",
-        description: "Guard check",
-        status: "pending",
-        builderIterations: 0,
-        criticRounds: 0,
-        acceptanceCriteria: [],
-      };
-
-      await assert.rejects(async () => {
-        await executor(milestone, 1);
-      }, /Refusing to run git stage\/commit in test context without an explicit isolated repoRoot or WORKSPACE_DIR/i);
-
-      assert.equal(getRepoHead(REPO_ROOT), headBefore, "Working repo HEAD must remain unchanged");
-    } finally {
-      if (prevWorkspaceDir !== undefined) {
-        process.env.WORKSPACE_DIR = prevWorkspaceDir;
-      }
-    }
   });
 
   it("WorkerGitOps.stageAndCommit rejects missing repoDir in test context instead of mutating cwd", async () => {

@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import { PrioritySlotScheduler, SlotPriority, getSharedSlotScheduler } from "../lib/slotScheduler";
 import { JobQueue } from "../lib/jobQueue";
 import { serializeTurn } from "../lib/chatTurnGate";
-import { WorkerPool } from "../lib/subagents/workerPool";
-
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 describe("PrioritySlotScheduler — single-slot arbiter", () => {
@@ -221,23 +219,21 @@ describe("PrioritySlotScheduler — single-slot arbiter", () => {
     assert.ok(round2Idx > ciEndIdx, "Builder round 2 must run after re-acquiring slot post-wait");
   });
 
-  it("coordinates serializeTurn (P0_OWNER) and WorkerPool.executeJob (P1_BUILDER) on the shared scheduler", async () => {
+  it("coordinates serializeTurn (P0_OWNER) and a slot-scheduled P1_BUILDER job on the shared scheduler", async () => {
     const queue = new JobQueue();
-    const pool = new WorkerPool();
     let inFlight = 0;
     let maxObserved = 0;
 
-    const builderJob = pool.executeJob({
-      id: "wp-builder-1",
-      role: "builder",
-      taskFn: async () => {
+    const builderJob = getSharedSlotScheduler().runWithSlot(
+      { priority: SlotPriority.P1_BUILDER, label: "builder-1" },
+      async () => {
         inFlight++;
         if (inFlight > maxObserved) maxObserved = inFlight;
         await delay(30);
         inFlight--;
         return "builder-done";
-      },
-    });
+      }
+    );
 
     const chatTurn = serializeTurn(
       queue,

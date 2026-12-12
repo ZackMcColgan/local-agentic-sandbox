@@ -1,8 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
+
+let verificationQueue: Promise<unknown> = Promise.resolve();
+export function withVerificationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = verificationQueue.then(fn, fn);
+  verificationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 export const VERIFIER_OUTPUT_TAIL_CHARS = 3_000;
 
@@ -244,6 +257,27 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
  * - Zero changes fails unless the model's final message states no changes are needed.
  * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
  */
+/**
+ * Runs the test gate in a child process so its memory footprint (and any
+ * crashes) is isolated from this process. Falls back to the in-process
+ * runTestGate on any failure to spawn or parse the child's result.
+ */
+export async function runGateInChild(options: TestGateOptions): Promise<TestGateOutcome> {
+  try {
+    const childScript = path.join(__dirname, "runGateChild.ts");
+    const { stdout } = await execFileAsync("npx", ["tsx", childScript, JSON.stringify(options)], {
+      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=1536" },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const lines = stdout.trim().split("\n");
+    const lastLine = lines[lines.length - 1];
+    if (!lastLine) throw new Error("no output from gate child");
+    return JSON.parse(lastLine) as TestGateOutcome;
+  } catch {
+    return runTestGate(options);
+  }
+}
+
 export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
   const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
@@ -266,27 +300,67 @@ export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationR
     };
   }
 
-  const gateRunner = input.testGateRunner ?? runTestGate;
-  const outcome = gateRunner({
-    repoRoot: input.repoRoot,
-    changedFiles,
+  // Seed tsbuildinfo before the test gate runs so an incremental build
+  // cache exists in the worktree even on fresh checkouts.
+  const seed = "/opt/gate-toolchain/tsconfig.tsbuildinfo";
+  const dest = path.join(input.repoRoot, "web-ui", "tsconfig.tsbuildinfo");
+  try {
+    if (!fs.existsSync(dest) && fs.existsSync(seed)) fs.copyFileSync(seed, dest);
+  } catch {}
+
+  // The child-process runner returns a promise; sync test stubs resolve too.
+  const gateRunner: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome> =
+    input.testGateRunner ?? runGateInChild;
+  const gatePromise = Promise.resolve(
+    gateRunner({
+      repoRoot: input.repoRoot,
+      changedFiles,
+    })
+  ).then((outcome) => {
+    if (outcome.status === "passed") {
+      return {
+        ok: true,
+        changedFiles,
+        summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+        output: "",
+        testGatePassed: true,
+      };
+    }
+
+    const failureOutput = formatGateFailureOutput(outcome);
+    return {
+      ok: false,
+      changedFiles,
+      summary: outcome.error || "Test gate verification failed.",
+      output: failureOutput,
+    };
   });
 
-  if (outcome.status === "passed") {
-    return {
-      ok: true,
-      changedFiles,
-      summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
-      output: "",
-      testGatePassed: true,
-    };
-  }
+  return buildSyncResult(gatePromise);
+}
 
-  const failureOutput = formatGateFailureOutput(outcome);
-  return {
-    ok: false,
-    changedFiles,
-    summary: outcome.error || "Test gate verification failed.",
-    output: failureOutput,
-  };
+/**
+ * Blocks the current event loop until `promise` settles and returns its
+ * value. Required so verifyAgentWork can await the child-process gate
+ * runner while keeping a synchronous return type for existing callers.
+ */
+function buildSyncResult<T>(promise: Promise<T>): T {
+  let settled = false;
+  let resolved: T | undefined;
+  let rejected: unknown;
+  promise.then(
+    (value) => {
+      settled = true;
+      resolved = value;
+    },
+    (error) => {
+      settled = true;
+      rejected = error;
+    }
+  );
+  while (!settled) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  if (rejected !== undefined) throw rejected;
+  return resolved as T;
 }
