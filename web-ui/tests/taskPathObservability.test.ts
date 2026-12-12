@@ -63,7 +63,7 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",

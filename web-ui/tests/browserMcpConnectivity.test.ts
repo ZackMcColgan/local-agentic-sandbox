@@ -143,23 +143,18 @@ describe("Browser-MCP Connectivity — Internet Egress & Failure Handling", () =
         }),
       });
     } catch (e) {
-      // eslint-disable-next-line no-console
       console.log("THREW:", e instanceof Error ? e.message : String(e));
       try {
         supervisor.parkTask(manifest, "browser-mcp test park");
       } catch (pe) {
-        // eslint-disable-next-line no-console
         console.log("park failed:", pe);
       }
       try {
         const resumed = await supervisor.resumeTaskFromCheckpoint(manifest.taskId);
-        // eslint-disable-next-line no-console
         console.log("RESUME result:", JSON.stringify(resumed));
       } catch (re) {
-        // eslint-disable-next-line no-console
         console.log("RESUME failed:", re instanceof Error ? re.message : String(re));
       }
-      // eslint-disable-next-line no-console
       console.log(
         "manifest.status after throw:",
         manifest.status,

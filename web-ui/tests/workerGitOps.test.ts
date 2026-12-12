@@ -546,7 +546,7 @@ describe("Sprint 12 Phase 8 — Worker Git Operations (workerGitOps.test.ts)", (
               model: "test-model",
             };
           },
-          agentVerifier: ({ repoRoot }) => ({
+          agentVerifier: ({ repoRoot: _repoRoot }) => ({
             ok: true,
             changedFiles: [],
             summary: "Verified",

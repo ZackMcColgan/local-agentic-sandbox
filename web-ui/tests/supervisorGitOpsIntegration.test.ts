@@ -210,7 +210,7 @@ describe("Sprint A4 — WorkerGitOps & SelfDeployPipeline Integration Suite", ()
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           model: "test-model",
         }),
-        agentVerifier: ({ repoRoot }) => ({
+        agentVerifier: ({ repoRoot: _repoRoot }) => ({
           ok: true,
           changedFiles: [],
           summary: "Verified",

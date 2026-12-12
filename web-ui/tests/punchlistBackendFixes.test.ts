@@ -85,12 +85,6 @@ describe("Flash 3.8 Backend Shakeout — Fix 4: B-P1-1 Task Cancellation & Abort
     const controller = new AbortController();
 
     let stepsExecuted = 0;
-    const mockStepExecutor = async () => {
-      stepsExecuted++;
-      // Abort after first milestone
-      controller.abort();
-      return { status: "completed", targetFile: "file.ts", diff: "diff" };
-    };
 
     const task = {
       taskId: "task-abort-loop-test",
@@ -120,12 +114,17 @@ describe("Flash 3.8 Backend Shakeout — Fix 4: B-P1-1 Task Cancellation & Abort
 
     try {
       const res = await supervisor.executeTaskWithRecovery(task, {
-        agentModelClient: async () => ({
-          content: "Done.",
-          toolCalls: [],
-          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
-          model: "test-model",
-        }),
+        agentModelClient: async () => {
+          stepsExecuted++;
+          // Abort after first milestone
+          controller.abort();
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+            model: "test-model",
+          };
+        },
         agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
           ok: true,
           changedFiles: [],

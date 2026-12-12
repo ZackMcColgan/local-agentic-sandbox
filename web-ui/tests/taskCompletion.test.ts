@@ -55,7 +55,7 @@ describe("Task Completion — End-to-End Autonomous Lifecycle", () => {
       model: "test-model",
     });
 
-    const agentVerifier = ({ repoRoot }: { repoRoot: string }) => ({
+    const agentVerifier = ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
       ok: true as const,
       changedFiles: [] as string[],
       summary: "Verified",

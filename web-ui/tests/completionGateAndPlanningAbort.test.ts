@@ -91,7 +91,7 @@ describe("AUD-04: test:gate before completion stamp, terminal evidence, and plan
         usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
         model: "test-model",
       }),
-      agentVerifier: ({ repoRoot }) => ({
+      agentVerifier: ({ repoRoot: _repoRoot }) => ({
         ok: true,
         changedFiles: [],
         summary: "Verified",

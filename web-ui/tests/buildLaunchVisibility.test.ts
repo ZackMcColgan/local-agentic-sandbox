@@ -5,7 +5,6 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { POST as threadsPost } from "../app/api/threads/route.js";
 import { GET as tasksGet } from "../app/api/tasks/route.js";
-import { ThreadStore } from "../lib/threads/threadStore.js";
 import { OvernightSupervisor } from "../lib/subagents/supervisor.js";
 
 import { TaskManifest } from "../lib/subagents/types.js";
@@ -15,7 +14,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 describe("BUILD-2: Build Launch Visibility, Listing, and Streamed Thinking", () => {
-  const threadStore = new ThreadStore();
   const supervisor = new OvernightSupervisor();
   const testCheckpointDir = path.resolve(__dirname, ".tmp-build2-checkpoints-" + Date.now());
   const originalExecute = OvernightSupervisor.prototype.executeTaskWithRecovery;

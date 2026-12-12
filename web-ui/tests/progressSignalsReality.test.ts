@@ -7,7 +7,6 @@ import { execSync } from "node:child_process";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import {
   clearBuilderActivity,
-  getBuilderActivity,
   normalizeMilestoneProgressStates,
   recordBuilderActivity,
 } from "../lib/subagents/builderActivity";
@@ -102,7 +101,7 @@ describe("Fix 3 — Progress signals that reflect reality", () => {
       usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
       model: "test-model",
     });
-    const agentVerifier = ({ repoRoot }: { repoRoot: string }) => ({
+    const agentVerifier = ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
       ok: true,
       changedFiles: [] as string[],
       summary: "Verified",

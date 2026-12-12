@@ -8,7 +8,7 @@ import {
   dispatchTaskExecutor,
   ZERO_EVIDENCE_COMPLETION_REASON,
 } from "../lib/subagents/supervisor.js";
-import { TaskManifest, Milestone } from "../lib/subagents/types.js";
+import { TaskManifest } from "../lib/subagents/types.js";
 
 describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
   const testCheckpointDir = path.resolve(process.cwd(), "temp-test-checkpoints");
@@ -357,7 +357,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         updatedAt: new Date().toISOString(),
       };
 
-      let towerCalls = 0;
+      const towerCalls = 0;
       let modelCalls = 0;
       let seenUserGoal = "";
       let verifierRan = false;
