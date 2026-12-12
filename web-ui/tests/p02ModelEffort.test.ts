@@ -10,7 +10,11 @@ import { createLlmGenerate } from "../lib/subagents/llmClient.js";
 // Dec 4, 2026: the installed resident model is now Qwen4-35B-A3B on the local
 // llama.cpp engine; its profile carries the same medium default.
 const RESIDENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
-const QWEN4_MODELS = new Set(["qwen4-35b-a3b-ud-iq3_xxs", "qwen4-35b-a3b-q4_k_m"]);
+const QWEN4_MODELS = new Set([
+  "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+  "qwen4-35b-a3b-ud-iq3_xxs",
+  "qwen4-35b-a3b-q4_k_m",
+]);
 
 describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
   it("defaults resolveEffectiveReasoningEffort to medium for legacy Flash-Next and xhigh for DEFAULT_PRIMARY_MODEL (Qwen4)", () => {

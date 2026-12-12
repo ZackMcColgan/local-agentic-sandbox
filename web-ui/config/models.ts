@@ -63,6 +63,18 @@ export const DEFAULT_SUBAGENT_MODEL = "qwen4-35b-a3b-ud-iq3_xxs";
 
 export const PRESET_MODEL_PROFILES: ModelProfile[] = [
   {
+    id: "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+    name: "Swift Qwen4 35B-A3B (GSQ IQ3_XXS)",
+    subtitle: "Installed on the local engine",
+    role: "orchestrator",
+    recommendedVRAM: "~16.0 GB",
+    contextWindowTokens: 131072,
+    supportsReasoningEffort: true,
+    defaultReasoningEffort: "xhigh",
+    description:
+      "Reasoning-efficient Qwen4 35B-A3B derivative served on the local engine with 131072 native context.",
+  },
+  {
     id: "qwen4-35b-a3b-ud-iq3_xxs",
     name: "Qwen4 35B-A3B (IQ3_XXS)",
     subtitle: "Installed on the local engine",

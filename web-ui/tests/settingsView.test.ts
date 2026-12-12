@@ -16,8 +16,8 @@ const ProjectsViewComponent = ProjectsView as unknown as React.ComponentType<
   Record<string, unknown>
 >;
 
-describe("E3: Installed default model identity & LOW effort default (UI-035)", () => {
-  it("SettingsView displays installed Qwen4 default model and 'Fast' (low effort) by default", () => {
+describe("E3: Installed default model identity & XHIGH effort default (UI-035)", () => {
+  it("SettingsView displays installed Qwen4 default model and 'Deep' (xhigh effort) by default", () => {
     const html = renderToStaticMarkup(
       React.createElement(SettingsViewComponent, {
         theme: "dark",
@@ -31,9 +31,9 @@ describe("E3: Installed default model identity & LOW effort default (UI-035)", (
       "Expected SettingsView to display installed default Qwen4 model"
     );
     assert.equal(
-      html.includes("Fast"),
+      html.includes("Deep"),
       true,
-      "Expected SettingsView to display 'Fast' (low effort)"
+      "Expected SettingsView to display 'Deep' (xhigh effort)"
     );
     assert.equal(html.includes("swift-15-27b-mtp"), false, "Expected no stale 'swift-15-27b-mtp'");
   });
