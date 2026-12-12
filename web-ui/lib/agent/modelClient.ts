@@ -17,7 +17,7 @@ export const DEFAULT_AGENT_SAMPLING_OPTIONS: Readonly<AgentSamplingOptions> = {
   top_p: 0.95,
   top_k: 20,
   min_p: 0.0,
-  presence_penalty: 1.5,
+  presence_penalty: 0,
   repetition_penalty: 1.0,
 };
 
