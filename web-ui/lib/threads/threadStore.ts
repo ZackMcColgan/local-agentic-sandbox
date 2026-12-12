@@ -1778,7 +1778,7 @@ export class ThreadStore {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       model: params.model || DEFAULT_PRIMARY_MODEL,
-      reasoningEffort: params.reasoningEffort || "medium",
+      reasoningEffort: params.reasoningEffort || "xhigh",
       hostAccess,
       taskId: params.taskId,
       ...(params.boardItemId !== undefined ? { boardItemId: params.boardItemId } : {}),

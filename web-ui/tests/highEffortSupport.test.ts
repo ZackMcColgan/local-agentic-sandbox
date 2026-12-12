@@ -14,9 +14,9 @@ const SERVED_QWEN4 = "qwen4-35b-a3b-ud-iq3_xxs";
 
 describe("First-class 'high' reasoning effort and Qwen4 default", () => {
   it("resolves profile default when no explicit effort is provided (high for Qwen4, medium for older Flash-Next)", () => {
-    assert.equal(getModelProfile(SERVED_QWEN4)?.defaultReasoningEffort, "high");
-    assert.equal(resolveEffectiveReasoningEffort(SERVED_QWEN4, undefined), "high");
-    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-q4_k_m", undefined), "high");
+    assert.equal(getModelProfile(SERVED_QWEN4)?.defaultReasoningEffort, "xhigh");
+    assert.equal(resolveEffectiveReasoningEffort(SERVED_QWEN4, undefined), "xhigh");
+    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-q4_k_m", undefined), "xhigh");
     assert.equal(
       resolveEffectiveReasoningEffort("qwen3.8-flash-next-gyro-gyro-s", undefined),
       "medium"

@@ -27,7 +27,7 @@ export function resolveEffectiveReasoningEffort(
     return undefined;
   }
   const profile = getModelProfile(modelToUse);
-  return requestedEffort || profile?.defaultReasoningEffort || "low";
+  return requestedEffort || profile?.defaultReasoningEffort || "xhigh";
 }
 
 export function joinNarrationChunks(existing: string, incoming: string): string {

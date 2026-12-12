@@ -24,8 +24,8 @@ describe("Qwen4 model profile (engine truth)", () => {
   });
 
   it("defaults reasoning effort to high for Qwen4 threads", () => {
-    assert.equal(getModelProfile(QWEN4_ID)?.defaultReasoningEffort, "high");
-    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, undefined), "high");
+    assert.equal(getModelProfile(QWEN4_ID)?.defaultReasoningEffort, "xhigh");
+    assert.equal(resolveEffectiveReasoningEffort(QWEN4_ID, undefined), "xhigh");
   });
 
   it("an explicitly requested effort still wins over the Qwen4 default", () => {
