@@ -146,7 +146,7 @@ export async function POST(req: Request) {
         } else {
           thread = threadStore.createThread({
             model: effectiveModel,
-            reasoningEffort: body.reasoningEffort || "low",
+            reasoningEffort: body.reasoningEffort || "xhigh",
             initialPrompt: goal,
             attachments: body.attachments,
             taskId,
@@ -158,7 +158,7 @@ export async function POST(req: Request) {
       } else {
         thread = threadStore.createThread({
           model: effectiveModel,
-          reasoningEffort: body.reasoningEffort || "low",
+          reasoningEffort: body.reasoningEffort || "xhigh",
           initialPrompt: goal,
           attachments: body.attachments,
           taskId,

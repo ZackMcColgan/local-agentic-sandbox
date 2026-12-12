@@ -10,17 +10,21 @@ import { createLlmGenerate } from "../lib/subagents/llmClient.js";
 // Dec 4, 2026: the installed resident model is now Qwen4-35B-A3B on the local
 // llama.cpp engine; its profile carries the same medium default.
 const RESIDENT_MODEL = "qwen3.8-flash-next-gyro-gyro-s";
-const QWEN4_MODELS = new Set(["qwen4-35b-a3b-ud-iq3_xxs", "qwen4-35b-a3b-q4_k_m"]);
+const QWEN4_MODELS = new Set([
+  "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+  "qwen4-35b-a3b-ud-iq3_xxs",
+  "qwen4-35b-a3b-q4_k_m",
+]);
 
 describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
-  it("defaults resolveEffectiveReasoningEffort to medium for legacy Flash-Next and high for DEFAULT_PRIMARY_MODEL (Qwen4)", () => {
+  it("defaults resolveEffectiveReasoningEffort to medium for legacy Flash-Next and xhigh for DEFAULT_PRIMARY_MODEL (Qwen4)", () => {
     assert.equal(resolveEffectiveReasoningEffort(RESIDENT_MODEL, undefined), "medium");
-    assert.equal(resolveEffectiveReasoningEffort(DEFAULT_PRIMARY_MODEL, undefined), "high");
+    assert.equal(resolveEffectiveReasoningEffort(DEFAULT_PRIMARY_MODEL, undefined), "xhigh");
   });
 
-  it("defaults resolveEffectiveReasoningEffort to high for the Qwen4 models", () => {
-    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-ud-iq3_xxs", undefined), "high");
-    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-q4_k_m", undefined), "high");
+  it("defaults resolveEffectiveReasoningEffort to xhigh for the Qwen4 models", () => {
+    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-ud-iq3_xxs", undefined), "xhigh");
+    assert.equal(resolveEffectiveReasoningEffort("qwen4-35b-a3b-q4_k_m", undefined), "xhigh");
   });
 
   it("an explicitly requested effort still wins over the profile default", () => {
@@ -36,10 +40,14 @@ describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
     assert.equal(resolveEffectiveReasoningEffort("qwen3.8:27b-q3_k_m", undefined), "low");
   });
 
-  it("sets defaultReasoningEffort to high on Qwen4, medium on legacy Flash-Next, and low on the rest", () => {
+  it("sets defaultReasoningEffort to xhigh on Qwen4, medium on legacy Flash-Next, and low on the rest", () => {
     for (const m of PRESET_MODEL_PROFILES) {
       if (!m.supportsReasoningEffort) continue;
-      const expected = QWEN4_MODELS.has(m.id) ? "high" : m.id === RESIDENT_MODEL ? "medium" : "low";
+      const expected = QWEN4_MODELS.has(m.id)
+        ? "xhigh"
+        : m.id === RESIDENT_MODEL
+          ? "medium"
+          : "low";
       assert.equal(
         m.defaultReasoningEffort,
         expected,

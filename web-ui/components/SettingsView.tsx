@@ -53,7 +53,7 @@ export function SettingsView({
   onClose,
   selectedModel = DEFAULT_PRIMARY_MODEL,
   defaultModel,
-  reasoningEffort = "low",
+  reasoningEffort = "xhigh",
   onOpenModelSheet,
   theme: propsTheme,
   onThemeChange: propsOnThemeChange,

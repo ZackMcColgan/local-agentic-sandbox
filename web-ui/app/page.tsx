@@ -61,7 +61,7 @@ export default function Home() {
       const saved = window.localStorage.getItem("las.reasoningEffort");
       if (isValidReasoningEffort(saved)) return saved;
     }
-    return "high";
+    return "xhigh";
   });
   const [installedModels, setInstalledModels] = useState<string[]>([]);
   const [securityPosture, setSecurityPosture] = useState<
