@@ -39,7 +39,11 @@ describe("P0.2 — reasoning effort defaults & DEFAULT_PRIMARY_MODEL", () => {
   it("sets defaultReasoningEffort to xhigh on Qwen4, medium on legacy Flash-Next, and low on the rest", () => {
     for (const m of PRESET_MODEL_PROFILES) {
       if (!m.supportsReasoningEffort) continue;
-      const expected = QWEN4_MODELS.has(m.id) ? "xhigh" : m.id === RESIDENT_MODEL ? "medium" : "low";
+      const expected = QWEN4_MODELS.has(m.id)
+        ? "xhigh"
+        : m.id === RESIDENT_MODEL
+          ? "medium"
+          : "low";
       assert.equal(
         m.defaultReasoningEffort,
         expected,
