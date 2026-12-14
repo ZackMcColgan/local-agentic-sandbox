@@ -322,6 +322,51 @@ async function verifyAgentWorkLocked(
     if (!fs.existsSync(dest) && fs.existsSync(seed)) fs.copyFileSync(seed, dest);
   } catch {}
 
+  // A workspace that is not this repo (no web-ui package) but defines its
+  // own test:gate script is verified by that script. Applying this repo's
+  // zero-coverage mapping and web-ui typecheck to an arbitrary workspace
+  // would fail every such task regardless of the work done.
+  if (
+    !input.testGateRunner &&
+    !fs.existsSync(path.join(input.repoRoot, "web-ui", "package.json"))
+  ) {
+    let hasWorkspaceGate = false;
+    try {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(input.repoRoot, "package.json"), "utf8")
+      ) as { scripts?: Record<string, string> };
+      hasWorkspaceGate = typeof pkg.scripts?.["test:gate"] === "string";
+    } catch {
+      hasWorkspaceGate = false;
+    }
+    if (hasWorkspaceGate) {
+      try {
+        const { stdout, stderr } = await execFileAsync("npm", ["run", "test:gate"], {
+          cwd: input.repoRoot,
+          shell: true,
+          timeout: 90_000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: { ...process.env },
+        });
+        return {
+          ok: true,
+          changedFiles,
+          summary: `Verified ${changedFiles.length} changed file(s) via workspace test:gate.`,
+          output: `${stdout}\n${stderr}`.trim(),
+          testGatePassed: true,
+        };
+      } catch (err: unknown) {
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        return {
+          ok: false,
+          changedFiles,
+          summary: "Workspace test:gate verification failed.",
+          output: `${e.stdout || ""}\n${e.stderr || ""}\n${e.message || String(err)}`.trim(),
+        };
+      }
+    }
+  }
+
   const gateRunner = input.testGateRunner ?? runGateInChild;
   const outcome = await gateRunner({
     repoRoot: input.repoRoot,

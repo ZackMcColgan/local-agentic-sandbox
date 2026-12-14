@@ -67,6 +67,12 @@ import {
 } from "../agent/loop";
 import type { AgentModelClient } from "../agent/modelClient";
 import {
+  handleLiveTurnChunkBudget,
+  resolveThreadChunkBudget,
+  type ChunkBudgetConfig,
+} from "../jobChunking";
+import { getHostSettings } from "../hostSettings";
+import {
   getGitHeadSha,
   type AgentVerificationResult,
   type VerifyAgentWorkInput,
@@ -285,6 +291,8 @@ export interface StepExecutorOptions {
   agentOptions?: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">>;
   /** Optional env override for tests. */
   env?: NodeJS.ProcessEnv;
+  /** Optional chunk budget override; defaults to the manifest/thread budget. */
+  chunkBudget?: ChunkBudgetConfig;
 }
 
 interface GlobalSupervisorState {
@@ -885,6 +893,11 @@ export class OvernightSupervisor {
       }
     };
 
+    const chunkBudget = getHostSettings().jobChunkingEnabled
+      ? (options?.chunkBudget ??
+        resolveThreadChunkBudget(task as Parameters<typeof resolveThreadChunkBudget>[0]))
+      : undefined;
+    const runStartTime = Date.now();
     const directChangedFiles: string[] = [];
     let directCommitSha: string | undefined;
     let directNoChangeReason: string | undefined;
@@ -917,6 +930,16 @@ export class OvernightSupervisor {
         verifier: options?.agentVerifier,
         agentOptions: {
           ...(options?.agentOptions || {}),
+          ...(chunkBudget?.maxRounds &&
+          chunkBudget.maxRounds > 0 &&
+          chunkBudget.marathonOptOut !== true
+            ? {
+                maxTurns: Math.min(
+                  options?.agentOptions?.maxTurns ?? chunkBudget.maxRounds,
+                  chunkBudget.maxRounds
+                ),
+              }
+            : {}),
           ...(directBaseSha ? { baseSha: directBaseSha } : {}),
         },
         threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
@@ -950,6 +973,7 @@ export class OvernightSupervisor {
         },
       });
 
+      console.log(`[task:${task.taskId}] phase=step mode=direct goal=${task.goal}`);
       const directResult = await route.runDirect();
 
       if (isPaused()) {
@@ -961,6 +985,63 @@ export class OvernightSupervisor {
         task.status = "cancelled";
         this.saveCheckpoint(task);
         return task;
+      }
+
+      for (const m of task.milestones) {
+        m.builderIterations = Math.max(m.builderIterations ?? 0, directResult.turns);
+      }
+
+      if (
+        directResult.status === "budget_exhausted" &&
+        chunkBudget &&
+        chunkBudget.marathonOptOut !== true &&
+        ((chunkBudget.maxRounds !== undefined && directResult.turns >= chunkBudget.maxRounds) ||
+          (chunkBudget.maxDurationMs !== undefined &&
+            Date.now() - runStartTime >= chunkBudget.maxDurationMs))
+      ) {
+        const chunkResult = await handleLiveTurnChunkBudget({
+          roundsUsed: directResult.turns,
+          elapsedMs: Date.now() - runStartTime,
+          budget: chunkBudget,
+          jobId: task.taskId,
+          workspaceRoot: effectiveRepoRoot,
+          handoffPath: path.join(this.checkpointDirectory, `${task.taskId}.handoff.json`),
+          runlogPath: path.join(this.checkpointDirectory, `${task.taskId}-runlog.md`),
+          currentState: `Direct agent loop paused at chunk boundary after ${directResult.turns} turns`,
+          nextStep: `Resume direct execution for goal: ${task.goal}`,
+          openQuestions: [],
+        });
+        if (chunkResult.exceeded) {
+          task.status = "paused";
+          task.parkedReason = chunkResult.marker;
+          task.journal.push({
+            timestamp: new Date().toISOString(),
+            role: "supervisor",
+            action: "chunk-complete",
+            message: `Paused at chunk boundary (${chunkResult.reason}) after ${directResult.turns} rounds. Banked handoff at ${path.join(this.checkpointDirectory, `${task.taskId}.handoff.json`)}.`,
+          });
+          this.saveCheckpoint(task);
+          console.log(
+            `[task:${task.taskId}] phase=chunk-complete reason=${chunkResult.reason} rounds=${directResult.turns}`
+          );
+          const activeThreadId = (task as TaskManifest & { threadId?: string }).threadId;
+          if (activeThreadId) {
+            const port = process.env.PORT || "3000";
+            try {
+              await fetch(`http://127.0.0.1:${port}/api/threads/${activeThreadId}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "resume" }),
+              });
+            } catch (resumeErr: unknown) {
+              console.warn(
+                `[supervisor] Chunk auto-resume dispatch failed:`,
+                resumeErr instanceof Error ? resumeErr.message : resumeErr
+              );
+            }
+          }
+          return task;
+        }
       }
 
       if (directResult.status !== "finished") {
@@ -1088,10 +1169,11 @@ export class OvernightSupervisor {
         });
       }
 
-      const completedIso = new Date().toISOString();
+      // Record direct-run evidence on milestones, but do not mark them
+      // completed until finish verification passes below. Marking them first
+      // made the finish gate's gatePassed input a tautology and left failed
+      // tasks with completed milestones.
       for (const m of task.milestones) {
-        m.status = "completed";
-        m.completedAt = completedIso;
         if (directChangedFiles.length > 0) {
           m.modifiedFiles = [...directChangedFiles];
         }
@@ -1125,10 +1207,14 @@ export class OvernightSupervisor {
             ...directChangedFiles,
           ])
         );
+        // Direct mode may legitimately carry milestones: [] (the whole goal
+        // runs in one agent loop). Completion is explicit here, not vacuous:
+        // it requires the direct loop to have finished and passed its
+        // verifier (checked above) plus this finish verification.
         const finishVerification = verifyJobCompletion({
           workspaceRoot: effectiveRepoRoot,
           expectedArtifacts,
-          gatePassed: task.milestones.every((m) => m.status === "completed"),
+          gatePassed: true,
           deletionBaseRef: directBaseShaRef,
         });
         if (!finishVerification.ok) {
@@ -1143,8 +1229,19 @@ export class OvernightSupervisor {
             action: "Finish verification gate blocked completion",
             message: finishMsg,
           });
+          for (const m of task.milestones) {
+            if (m.status !== "completed") {
+              m.status = "failed";
+              m.lastError = finishMsg;
+            }
+          }
           console.log(`[task:${task.taskId}] phase=terminal status=failed reason=${finishMsg}`);
         } else {
+          const completedIso = new Date().toISOString();
+          for (const m of task.milestones) {
+            m.status = "completed";
+            m.completedAt = completedIso;
+          }
           let gateExitCode = 0;
           let gateOut = "";
 
@@ -1448,6 +1545,54 @@ export class OvernightSupervisor {
 
         this.saveCheckpoint(task);
       }
+      return task;
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (isPaused()) {
+        task.status = "paused";
+        this.saveCheckpoint(task);
+        return task;
+      }
+      if (isAbortedOrCancelled()) {
+        task.status = "cancelled";
+        this.saveCheckpoint(task);
+        return task;
+      }
+      // Executor/model failures park the task with the reason recorded,
+      // instead of propagating and leaving it stuck active/pending.
+      const currentMilestone = task.milestones[task.currentMilestoneIndex] || task.milestones[0];
+      const milestoneId = currentMilestone?.id || "direct";
+      const parkReason = `Milestone ${milestoneId} executor failure: ${errMsg}`;
+      task.status = "parked";
+      task.errorSummary = errMsg;
+      task.parkedReason = parkReason;
+      task.completedAt = new Date().toISOString();
+      for (const m of task.milestones) {
+        if (m.status !== "completed") {
+          m.status = "failed";
+          m.lastError = errMsg;
+        }
+      }
+      if (!Array.isArray(task.ambiguityFlags)) {
+        task.ambiguityFlags = [];
+      }
+      task.ambiguityFlags.push({
+        id: `amb-${Date.now()}`,
+        milestoneId,
+        question: `Executor failed${currentMilestone ? ` on milestone ${currentMilestone.title}` : ""}: ${errMsg}`,
+        judgmentCall: "Parked task to preserve git integrity and avoid infinite loop.",
+        reasoning: "Autonomy policy: Never spin forever on failing steps without human review.",
+        revertAction: { type: "re_plan", target: milestoneId },
+        reviewed: false,
+      });
+      task.journal.push({
+        timestamp: task.completedAt,
+        role: "supervisor",
+        action: "executor-failure-parked",
+        message: parkReason,
+      });
+      this.saveCheckpoint(task);
+      console.log(`[task:${task.taskId}] phase=terminal status=parked reason=${parkReason}`);
       return task;
     } finally {
       const taskThreadId = (task as TaskManifest & { threadId?: string }).threadId;

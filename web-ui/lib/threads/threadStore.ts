@@ -1864,7 +1864,12 @@ export class ThreadStore {
         }
       }
     } else if (message.role === "assistant") {
-      if (message.status === "streaming") {
+      if (thread.taskId && activeExecutionSet.has(thread.taskId)) {
+        // The direct agent loop finishing is not task completion: the
+        // supervisor still has to commit, gate, and settle the task.
+        // Keep the thread active until that terminal handling runs.
+        thread.status = "active";
+      } else if (message.status === "streaming") {
         thread.status = "active";
       } else if (message.status === "incomplete" || message.status === "error") {
         thread.status = "stopped";
