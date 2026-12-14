@@ -4,21 +4,14 @@ import { NextResponse } from "next/server";
 import {
   ThreadStore,
   activeExecutionSet,
-  touchActiveTurn,
   Thread,
   resolveThreadsDir,
 } from "@/lib/threads/threadStore";
-import { generatePlanSpec } from "@/lib/subagents/planner";
-import { OvernightSupervisor, createProductionStepExecutor } from "@/lib/subagents/supervisor";
-import { recordBuilderActivity } from "@/lib/subagents/builderActivity";
-import { WorkerPool } from "@/lib/subagents/workerPool";
+import { OvernightSupervisor } from "@/lib/subagents/supervisor";
 import { TaskManifest, ToolchainType, TaskScope } from "@/lib/subagents/types";
 import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
 import type { ChunkBudgetConfig } from "@/lib/jobChunking";
-import { getSharedSlotScheduler, SlotPriority } from "@/lib/slotScheduler";
 import { parseJsonBody } from "@/lib/apiJson";
-import { buildJobTokenRollup } from "@/lib/tokenEconomics";
-import { readExecutorMode } from "@/lib/threads/directExecutorRoute";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -70,9 +63,7 @@ export async function POST(req: Request) {
             ? { maxRounds: body.maxRounds }
             : undefined;
 
-      const isDirectMode = readExecutorMode() === "direct";
-
-      // Persist-first launch: create manifest with status "planning" (or "active" in direct mode) before background work runs
+      // Persist-first launch: create active manifest before background direct execution runs
       const manifest: TaskManifest = {
         taskId,
         goal,
@@ -82,7 +73,7 @@ export async function POST(req: Request) {
         autoDeployOnGreen,
         toolchain,
         scope,
-        status: isDirectMode ? "active" : "planning",
+        status: "active",
         milestones: [],
         currentMilestoneIndex: 0,
         checkpoints: [],
@@ -90,10 +81,8 @@ export async function POST(req: Request) {
         journal: [
           {
             timestamp: new Date().toISOString(),
-            role: isDirectMode ? "supervisor" : "planner",
-            message: isDirectMode
-              ? `Direct executor mode active; skipping tower planner for goal: ${goal}`
-              : `Planning engineering task for goal: ${goal}`,
+            role: "supervisor",
+            message: `Starting direct agent execution for goal: ${goal}`,
           },
         ],
         startedAt: new Date().toISOString(),
@@ -186,249 +175,16 @@ export async function POST(req: Request) {
         manifestExt.chunkBudget = chunkBudget;
       }
 
-      // Kick off actual execution — fire-and-forget so the API returns immediately.
-      let lastThinkingUpdate = 0;
-      let lastRecordedLength = 0;
+      // Kick off direct execution — fire-and-forget so the API returns immediately.
+      const runController = new AbortController();
+      supervisor.setAbortController(taskId, runController);
 
-      const planController = new AbortController();
-      supervisor.setAbortController(taskId, planController);
-
-      const executor = createProductionStepExecutor({
-        workerPool: new WorkerPool({
-          maxConcurrency: 1,
-          scheduler: getSharedSlotScheduler(),
-          scope,
-          modelRoster: {
-            planner: effectiveModel,
-            builder: effectiveModel,
-            critic: effectiveModel,
-            explorer: effectiveModel,
-            recorder: effectiveModel,
-          },
-        }),
-        model: effectiveModel,
-        scope,
-        signal: planController.signal,
-        onThinkingChunk: (_chunk: string, totalThinking: string) => {
-          if (
-            !activeExecutionSet.has(taskId) ||
-            supervisor.isPaused(taskId) ||
-            (manifest.status !== "active" && manifest.status !== "planning")
-          ) {
-            return;
-          }
-          manifest.builderThinking = totalThinking;
-          const activeMilestone = manifest.milestones?.[manifest.currentMilestoneIndex];
-          if (activeMilestone) {
-            activeMilestone.builderThinking = totalThinking;
-          }
-          // Keep live turn & builder-activity heartbeat fresh on genuine thinking chunks (slow is not dead).
-          touchActiveTurn(activeThreadId);
-          const cleanedSnippet = totalThinking.trim().replace(/\r?\n/g, " ");
-          const liveSnippet =
-            cleanedSnippet.length > 160 ? cleanedSnippet.slice(-160) : cleanedSnippet;
-          manifest.builderActivity = recordBuilderActivity({
-            taskId,
-            threadId: activeThreadId,
-            milestoneId: activeMilestone?.id,
-            phase: "thinking",
-            activity: liveSnippet ? `Analyzing: ${liveSnippet.trim()}` : "Analyzing milestone",
-            bankedCommitCount: activeMilestone?.bankedCommits?.length ?? 0,
-            lastBankedAt: activeMilestone?.lastBankedAt,
-          });
-          const now = Date.now();
-          // Update at most once every 3 seconds or when totalThinking has grown substantially (>120 chars)
-          if (now - lastThinkingUpdate > 3000 || totalThinking.length - lastRecordedLength > 120) {
-            lastThinkingUpdate = now;
-            lastRecordedLength = totalThinking.length;
-
-            // Extract the latest meaningful sentence or clause from thinking
-            const cleaned = totalThinking.trim().replace(/\r?\n/g, " ");
-            const snippet = cleaned.length > 200 ? cleaned.slice(-200) : cleaned;
-            const message = `Analyzing: ${snippet.trim()}`;
-
-            // Check if last entry is an in-flight thinking entry we can update, or append a new entry
-            const journal = manifest.journal || [];
-            const lastEntry = journal[journal.length - 1];
-            if (
-              lastEntry &&
-              lastEntry.role === "builder" &&
-              lastEntry.message.startsWith("Analyzing:")
-            ) {
-              lastEntry.message = message;
-              lastEntry.timestamp = new Date().toISOString();
-            } else {
-              journal.push({
-                timestamp: new Date().toISOString(),
-                role: "builder",
-                message,
-              });
-            }
-            manifest.journal = journal;
-            manifest.updatedAt = new Date().toISOString();
-
-            try {
-              const file = supervisor.getCheckpointFilePath(taskId);
-              fs.writeFileSync(file, JSON.stringify(manifest, null, 2), "utf8");
-            } catch (saveErr) {
-              console.warn(`[threads] Failed to write in-flight thinking checkpoint:`, saveErr);
-            }
-          }
-        },
-      });
       (async () => {
-        if (isDirectMode) {
-          console.log(
-            `[threads] direct executor mode active for task ${taskId}; skipping tower planner`
-          );
-        } else {
-          console.log(`[threads] decomposing goal for task ${taskId}`);
-          try {
-            const abortPromise = new Promise<never>((_, reject) => {
-              if (planController.signal.aborted) {
-                const abortErr = new Error("Planning aborted by user");
-                abortErr.name = "AbortError";
-                reject(abortErr);
-                return;
-              }
-              planController.signal.addEventListener(
-                "abort",
-                () => {
-                  const abortErr = new Error("Planning aborted by user");
-                  abortErr.name = "AbortError";
-                  reject(abortErr);
-                },
-                { once: true }
-              );
-            });
-            const planSpec = await Promise.race([
-              getSharedSlotScheduler().runWithSlot(
-                { priority: SlotPriority.P2_ORCHESTRATOR, label: `planner:${taskId}` },
-                () =>
-                  generatePlanSpec({
-                    taskId,
-                    goal,
-                    toolchain,
-                    scope,
-                    model: effectiveModel,
-                    onUsage: (usage) => {
-                      const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
-                      const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
-                      if (p <= 0 && o <= 0) return;
-                      const rounds = (manifest.tokenEconomics?.rounds ?? 0) + 1;
-                      const promptTokens = (manifest.tokenEconomics?.promptTokens ?? 0) + p;
-                      const outputTokens = (manifest.tokenEconomics?.outputTokens ?? 0) + o;
-                      manifest.roundPromptTokens = [
-                        ...(manifest.roundPromptTokens || []),
-                        ...(p > 0 ? [p] : []),
-                      ];
-                      manifest.tokenEconomics = buildJobTokenRollup({
-                        rounds,
-                        promptTokens,
-                        outputTokens,
-                        compactions: manifest.tokenEconomics?.compactions ?? 0,
-                      });
-                      try {
-                        threadStore.upsertTaskProgress(activeThreadId, taskId, {
-                          roundPromptTokens: manifest.roundPromptTokens,
-                          outputTokens: manifest.tokenEconomics.outputTokens,
-                          tokenEconomics: manifest.tokenEconomics,
-                        });
-                      } catch {
-                        // Best-effort planner usage persistence
-                      }
-                    },
-                  })
-              ),
-              abortPromise,
-            ]);
-            if (planController.signal.aborted) {
-              const abortErr = new Error("Planning aborted by user");
-              abortErr.name = "AbortError";
-              throw abortErr;
-            }
-            manifest.complexity = planSpec.complexity;
-            manifest.milestones = planSpec.milestones;
-            manifest.status = "active";
-            manifest.journal.push({
-              timestamp: new Date().toISOString(),
-              role: "planner",
-              message: `Decomposed goal into ${planSpec.milestones.length} milestones (Scope: ${scope}). SPEC.md generated.`,
-            });
-            supervisor.saveCheckpoint(manifest);
-
-            const currentThread = await threadStore.getThread(activeThreadId);
-            if (currentThread) {
-              const lastAsst = currentThread.messages
-                .slice()
-                .reverse()
-                .find((m) => m.role === "assistant" && m.taskId === taskId);
-              if (lastAsst) {
-                lastAsst.content = `Started autonomous engineering run (${planSpec.milestones.length} milestones).`;
-              }
-              threadStore.saveThread(currentThread);
-            }
-          } catch (planErr: unknown) {
-            const planErrName = planErr instanceof Error ? planErr.name : undefined;
-            const wasAborted = planController.signal.aborted || planErrName === "AbortError";
-            if (wasAborted) {
-              console.log(`[threads] Planning aborted for task ${taskId}`);
-              manifest.status = "cancelled";
-              manifest.parkedReason = "Planning aborted by user";
-              manifest.journal.push({
-                timestamp: new Date().toISOString(),
-                role: "planner",
-                message: "Planning aborted by user",
-              });
-              supervisor.saveCheckpoint(manifest);
-              const currentThread = await threadStore.getThread(activeThreadId);
-              if (currentThread) {
-                currentThread.status = "stopped";
-                currentThread.messages.push({
-                  id: `msg-${Date.now()}-abort`,
-                  role: "assistant",
-                  content: "Task cancelled: Planning aborted by user",
-                  taskId,
-                  timestamp: new Date().toISOString(),
-                });
-                threadStore.saveThread(currentThread);
-              }
-              supervisor.deleteAbortController(taskId);
-              activeExecutionSet.delete(taskId);
-              return;
-            }
-            console.error(`[threads] Planning failed for task ${taskId}:`, planErr);
-            manifest.status = "failed";
-            manifest.parkedReason = planErr instanceof Error ? planErr.message : String(planErr);
-            manifest.journal.push({
-              timestamp: new Date().toISOString(),
-              role: "planner",
-              message: `Planning failed: ${manifest.parkedReason}`,
-            });
-            supervisor.saveCheckpoint(manifest);
-            const currentThread = await threadStore.getThread(activeThreadId);
-            if (currentThread) {
-              currentThread.status = "failed";
-              currentThread.messages.push({
-                id: `msg-${Date.now()}-err`,
-                role: "assistant",
-                content: `Task failed: ${manifest.parkedReason}`,
-                taskId,
-                timestamp: new Date().toISOString(),
-              });
-              threadStore.saveThread(currentThread);
-            }
-            supervisor.deleteAbortController(taskId);
-            activeExecutionSet.delete(taskId);
-            return;
-          }
-        }
-
         console.log(`[threads] launching task ${taskId}, calling executeTaskWithRecovery`);
         try {
           const result = await supervisor.executeTaskWithRecovery(manifest, {
-            stepExecutor: executor,
-            signal: planController.signal,
+            model: effectiveModel,
+            signal: runController.signal,
           });
           console.log(`[threads] task ${taskId} finished with status: ${result.status}`);
 

@@ -167,32 +167,33 @@ describe("Shared-Volume Permission Hardening Suite (0770/0660)", () => {
     );
   });
 
-  it("Test 5: web-ui container memory limit is 4Gi (OOMKill RCA: raised from 2Gi)", () => {
+  it("Test 5: web-ui container resources limits cpu 3 / memory 4Gi; requests cpu 500m / memory 1Gi", () => {
     const webUiPath = path.resolve(__dirname, "../../deploy/k8s/web-ui.yaml");
     const webUiYaml = fs.readFileSync(webUiPath, "utf8");
 
-    // RCA: pod web-ui was OOMKilled (exit 137) on Dec 10 2026 when the direct executor ran
-    // test suites inside the server pod at limits.memory: 2Gi; the Docker VM cap was raised
-    // 4GB -> 8GB the same day so the pod limit could go to 4Gi. History: 384Mi (Nov 12 2026)
-    // -> 1Gi -> 2Gi (Nov 21 2026) -> 4Gi (Dec 10 2026). The web-ui container limit must be 4Gi.
+    // The web-ui container limit must be cpu 3 / memory 4Gi.
     assert.match(
       webUiYaml,
-      /limits:\s*\n\s*cpu:\s*"?1000m"?\s*\n\s*memory:\s*"4Gi"/,
-      "deploy/k8s/web-ui.yaml must set the web-ui container memory limit to 4Gi"
+      /limits:\s*\n\s*cpu:\s*"?3"?\s*\n\s*memory:\s*"4Gi"/,
+      "deploy/k8s/web-ui.yaml must set the web-ui container limits to cpu 3 / memory 4Gi"
     );
 
-    // The old 384Mi ceiling must be gone entirely.
+    // The old 128Mi request and 2Gi limit must be gone entirely.
     assert.ok(
       !webUiYaml.includes("384Mi"),
       "deploy/k8s/web-ui.yaml must no longer contain the 384Mi memory limit"
     );
+    assert.ok(
+      !/memory:\s*"2Gi"/.test(webUiYaml),
+      "deploy/k8s/web-ui.yaml must no longer contain the 2Gi memory limit"
+    );
 
-    // CPU limits and requests must remain unchanged.
-    assert.match(webUiYaml, /cpu:\s*"?1000m"?/, "web-ui CPU limit must stay 1000m");
+    // CPU limits and requests must match the new values.
+    assert.match(webUiYaml, /cpu:\s*"?3"?/, "web-ui CPU limit must be 3");
     assert.match(
       webUiYaml,
-      /requests:\s*\n\s*cpu:\s*"?100m"?\s*\n\s*memory:\s*"128Mi"/,
-      "web-ui requests must stay cpu 100m / memory 128Mi"
+      /requests:\s*\n\s*cpu:\s*"?500m"?\s*\n\s*memory:\s*"1Gi"/,
+      "web-ui requests must be cpu 500m / memory 1Gi"
     );
   });
 

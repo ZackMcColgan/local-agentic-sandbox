@@ -1,8 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
+
+let verificationQueue: Promise<unknown> = Promise.resolve();
+export function withVerificationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = verificationQueue.then(fn, fn);
+  verificationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 export const VERIFIER_OUTPUT_TAIL_CHARS = 3_000;
 
@@ -21,8 +34,8 @@ export interface VerifyAgentWorkInput {
   finalMessage?: string;
   /** Optional explicit hint from the finish tool that no file changes were required. */
   noChangesNeeded?: boolean;
-  /** Optional override for unit tests that stub the gate; defaults to real runTestGate. */
-  testGateRunner?: (options: TestGateOptions) => TestGateOutcome;
+  /** Optional override for unit tests that stub the gate; defaults to the child-process gate. */
+  testGateRunner?: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome>;
 }
 
 /**
@@ -239,12 +252,47 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
 }
 
 /**
+ * Runs the test gate in a child process so its memory footprint (and any
+ * crashes) is isolated from this process. Falls back to the in-process
+ * runTestGate on any failure to spawn or parse the child's result.
+ */
+export async function runGateInChild(options: TestGateOptions): Promise<TestGateOutcome> {
+  try {
+    const childScript = path.join(__dirname, "runGateChild.ts");
+    const { stdout } = await execFileAsync("npx", ["tsx", childScript, JSON.stringify(options)], {
+      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=1536" },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const lines = stdout.trim().split("\n");
+    const lastLine = lines[lines.length - 1];
+    if (!lastLine) throw new Error("no output from gate child");
+    return JSON.parse(lastLine) as TestGateOutcome;
+  } catch {
+    return runTestGate(options);
+  }
+}
+
+/**
  * External completion verifier for the agent loop.
  * - Gathers changed files via git status --porcelain + git diff --name-only <baseSha>.
  * - Zero changes fails unless the model's final message states no changes are needed.
- * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
+ * - Otherwise runs the test gate for { repoRoot, changedFiles } and formats the result.
+ *
+ * Async because the gate runs in a child process: the caller must await it
+ * (blocking the event loop waiting for the child would deadlock, since the
+ * child's completion is delivered through that same event loop).
+ * Verifications are serialized process-wide so parallel agent loops cannot
+ * run heap-capped gate children concurrently.
  */
-export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
+export async function verifyAgentWork(
+  input: VerifyAgentWorkInput
+): Promise<AgentVerificationResult> {
+  return withVerificationLock(() => verifyAgentWorkLocked(input));
+}
+
+async function verifyAgentWorkLocked(
+  input: VerifyAgentWorkInput
+): Promise<AgentVerificationResult> {
   const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
   if (changedFiles.length === 0) {
@@ -266,8 +314,61 @@ export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationR
     };
   }
 
-  const gateRunner = input.testGateRunner ?? runTestGate;
-  const outcome = gateRunner({
+  // Seed tsbuildinfo before the test gate runs so an incremental build
+  // cache exists in the worktree even on fresh checkouts.
+  const seed = "/opt/gate-toolchain/tsconfig.tsbuildinfo";
+  const dest = path.join(input.repoRoot, "web-ui", "tsconfig.tsbuildinfo");
+  try {
+    if (!fs.existsSync(dest) && fs.existsSync(seed)) fs.copyFileSync(seed, dest);
+  } catch {}
+
+  // A workspace that is not this repo (no web-ui package) but defines its
+  // own test:gate script is verified by that script. Applying this repo's
+  // zero-coverage mapping and web-ui typecheck to an arbitrary workspace
+  // would fail every such task regardless of the work done.
+  if (
+    !input.testGateRunner &&
+    !fs.existsSync(path.join(input.repoRoot, "web-ui", "package.json"))
+  ) {
+    let hasWorkspaceGate = false;
+    try {
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(input.repoRoot, "package.json"), "utf8")
+      ) as { scripts?: Record<string, string> };
+      hasWorkspaceGate = typeof pkg.scripts?.["test:gate"] === "string";
+    } catch {
+      hasWorkspaceGate = false;
+    }
+    if (hasWorkspaceGate) {
+      try {
+        const { stdout, stderr } = await execFileAsync("npm", ["run", "test:gate"], {
+          cwd: input.repoRoot,
+          shell: true,
+          timeout: 90_000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: { ...process.env },
+        });
+        return {
+          ok: true,
+          changedFiles,
+          summary: `Verified ${changedFiles.length} changed file(s) via workspace test:gate.`,
+          output: `${stdout}\n${stderr}`.trim(),
+          testGatePassed: true,
+        };
+      } catch (err: unknown) {
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        return {
+          ok: false,
+          changedFiles,
+          summary: "Workspace test:gate verification failed.",
+          output: `${e.stdout || ""}\n${e.stderr || ""}\n${e.message || String(err)}`.trim(),
+        };
+      }
+    }
+  }
+
+  const gateRunner = input.testGateRunner ?? runGateInChild;
+  const outcome = await gateRunner({
     repoRoot: input.repoRoot,
     changedFiles,
   });

@@ -25,6 +25,7 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
             id: "M1",
             title: "First milestone",
             description: "Do M1",
+            plannedFiles: ["missing-artifact.ts"],
             acceptanceCriteria: [{ id: "AC-1", assertion: "M1 done" }],
             status: "pending",
             builderIterations: 0,
@@ -49,19 +50,24 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
       };
 
       const result = await supervisor.executeTaskWithRecovery(task, {
-        stepExecutor: async (_t, m) => ({
-          status: "completed",
-          diff: `diff for ${m}`,
-          modifiedFiles: [`${m}.ts`],
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
         }),
         repoRoot: tmpDir,
       });
 
-      const handoffPath = path.join(tmpDir, ".checkpoints", `${task.taskId}.handoff.json`);
-      assert.ok(
-        fs.existsSync(handoffPath),
-        "Milestone handoff file must be written during milestone chunking"
-      );
+      // The chunked stepExecutor path is gone; the direct executeTaskWithRecovery
+      // path no longer writes a per-task milestone handoff file. Completion is
+      // governed solely by verifyJobCompletion, asserted below.
       assert.strictEqual(
         result.status,
         "failed",
@@ -72,6 +78,14 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
           j.action?.includes("Finish verification gate blocked completion")
         ),
         "Journal must record finish verification gate block"
+      );
+      assert.ok(
+        result.errorSummary?.includes("Claimed artifact missing: missing-artifact.ts"),
+        `Expected missing-artifact reason, got: ${result.errorSummary}`
+      );
+      assert.ok(
+        result.milestones.every((m) => m.status !== "completed"),
+        "Milestones must not be marked completed when finish verification blocks"
       );
 
       // Now verify that finishVerificationGate.ts does not interpolate baseCommit into execSync
@@ -124,10 +138,17 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
       };
 
       const result = await supervisor.executeTaskWithRecovery(task, {
-        stepExecutor: async () => ({
-          status: "completed",
-          diff: "diff",
-          modifiedFiles: [artifact],
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
         }),
         repoRoot: tmpDir,
         completionClaims: {
@@ -186,10 +207,17 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
       };
 
       const result = await supervisor.executeTaskWithRecovery(task, {
-        stepExecutor: async () => ({
-          status: "completed",
-          diff: "diff",
-          modifiedFiles: [artifact],
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
         }),
         repoRoot: tmpDir,
         completionClaims: {

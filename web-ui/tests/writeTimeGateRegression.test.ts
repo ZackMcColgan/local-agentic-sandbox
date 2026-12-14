@@ -7,13 +7,10 @@ import { execFileSync, execSync } from "node:child_process";
 import {
   WriteGateError,
   gatewayCreateFile,
-  gatewayPatchFile,
   gatewayRewriteFile,
   validateFilePayload,
 } from "../lib/subagents/fileMutationGateway";
-import { BuilderWorker } from "../lib/subagents/workerPool";
 import { executeHostTool } from "../lib/hostMode";
-import type { Milestone } from "../lib/subagents/types";
 
 describe("Layer 4 — Corrupted-write & shared write-time gate regression tests", () => {
   const tempDirs: string[] = [];
@@ -155,76 +152,6 @@ describe("Layer 4 — Corrupted-write & shared write-time gate regression tests"
       { whitelistedJsonFiles: ["patch-fixture.json"] }
     );
     assert.equal(whitelisted.valid, true);
-  });
-
-  it("rejects a missed-anchor patch in gatewayPatchFile and BuilderWorker with 0 bytes written and NO raw fallback", async () => {
-    const repoDir = makeTempGitRepo("write-gate-missed-anchor-");
-    const targetRel = "src/host/jobs.ts";
-    const fullPath = path.join(repoDir, targetRel);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    const original = "export const version = 1;\n";
-    fs.writeFileSync(fullPath, original, "utf8");
-    execSync("git add src/host/jobs.ts", { cwd: repoDir, stdio: "ignore" });
-    execSync('git commit -m "seed jobs.ts"', { cwd: repoDir, stdio: "ignore" });
-    const commitsBefore = countGitCommits(repoDir);
-
-    // 1. Direct gatewayPatchFile call
-    assert.throws(
-      () =>
-        gatewayPatchFile(repoDir, targetRel, [
-          { search: "nonexistent anchor text", replace: "export const version = 2;\n" },
-        ]),
-      (err: unknown) => {
-        assert.ok(err instanceof WriteGateError);
-        assert.equal(err.layer, "ANCHOR");
-        assert.equal(err.code, "ANCHOR_NOT_FOUND");
-        return true;
-      }
-    );
-    assert.equal(
-      fs.readFileSync(fullPath, "utf8"),
-      original,
-      "original file must remain untouched"
-    );
-
-    // 2. BuilderWorker surgical loop with persistently missing anchor — must NEVER fall back to writing envelope!
-    const envelopeWithMissedAnchor = JSON.stringify({
-      patches: [
-        {
-          search: "child_process';",
-          replace: "child_process';\nexport const version = 2;\n",
-        },
-      ],
-    });
-    const builder = new BuilderWorker({
-      workspaceRoot: repoDir,
-      generate: async (req) => ({
-        text: envelopeWithMissedAnchor,
-        model: req.model,
-      }),
-    });
-    const milestone: Milestone = {
-      id: "M1",
-      title: "Update host jobs",
-      description: "Patch src/host/jobs.ts",
-      plannedFiles: [targetRel],
-      acceptanceCriteria: [{ id: "AC-1", assertion: "jobs.ts updated" }],
-      status: "in_progress",
-      builderIterations: 0,
-      criticRounds: 0,
-    };
-
-    await assert.rejects(
-      () => builder.executeMilestoneWork(milestone, { repoRoot: repoDir, targetFile: targetRel }),
-      /Surgical patch loop exhausted.*0 bytes written/
-    );
-
-    assert.equal(
-      fs.readFileSync(fullPath, "utf8"),
-      original,
-      "BuilderWorker must NOT overwrite existing file with raw patch envelope on missed anchor"
-    );
-    assert.equal(countGitCommits(repoDir), commitsBefore, "0 commits banked after missed anchor");
   });
 
   it("enforces the write-time gate on chat host_write_file before touching host daemon", async () => {

@@ -38,6 +38,12 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
 
 RUN npm run build
 
+# Generate the incremental TypeScript build cache once so the runtime gate
+# (/opt/gate-toolchain/tsconfig.tsbuildinfo) is warm on fresh checkouts.
+# tsc exits 0 even when errors are reported; --noEmit suppresses emission,
+# so we only care that it runs to completion and produces the tsbuildinfo.
+RUN npx tsc --noEmit; test -f /build/web-ui/tsconfig.tsbuildinfo
+
 # ==========================================
 # Stage 2b: Pruned Tier 1 Gate Toolchain
 # ==========================================
@@ -196,6 +202,10 @@ RUN addgroup --system --gid 1001 nodejs && \
 
 # Copy pruned Tier 1 gate toolchain (read-only for uid 1001 nextjs)
 COPY --from=gate-toolchain /opt/gate-toolchain/node_modules /opt/gate-toolchain/node_modules
+
+# Seed the incremental TypeScript build cache produced by the builder stage's
+# `tsc` run, so the in-pod gate starts warm on fresh checkouts.
+COPY --from=builder /build/web-ui/tsconfig.tsbuildinfo /opt/gate-toolchain/tsconfig.tsbuildinfo
 
 # Copy standalone build output
 COPY --from=builder /build/web-ui/public ./public

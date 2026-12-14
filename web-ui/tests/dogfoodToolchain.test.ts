@@ -5,8 +5,7 @@ import os from "os";
 import path from "path";
 import { execFileSync, execSync } from "child_process";
 import { isDrawioXml } from "../lib/svgUtils";
-import { createCriticWorker, getResolvedGitSha } from "../lib/subagents/workerPool";
-import { Milestone } from "../lib/subagents/types";
+import { getRealGitSha } from "../lib/subagents/supervisor";
 import { checkDrawio, getFixtureDrawioSvg, logServiceMode } from "./helpers/serviceMocks.js";
 
 describe("Sprint 4 — The Dogfood Run: drawio to SVG Toolchain Acceptance", () => {
@@ -126,7 +125,7 @@ describe("Sprint 4 — The Dogfood Run: drawio to SVG Toolchain Acceptance", () 
         stdio: "ignore",
       });
 
-      const realSha = getResolvedGitSha(tmpRepo);
+      const realSha = getRealGitSha(tmpRepo);
       assert.ok(
         /^[0-9a-f]{40}$/i.test(realSha),
         `Must be a genuine 40-character git SHA, got ${realSha}`
@@ -144,87 +143,10 @@ describe("Sprint 4 — The Dogfood Run: drawio to SVG Toolchain Acceptance", () 
       assert.equal(
         realSha.toLowerCase(),
         gitHead.toLowerCase(),
-        "getResolvedGitSha must match actual git rev-parse HEAD"
+        "getRealGitSha must match actual git rev-parse HEAD"
       );
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
-  });
-
-  it("Verification 4: Critic evaluated diffs without fail-open (abstained when model unreachable, approves conforming)", async () => {
-    const milestone: Milestone = {
-      id: "M-dogfood",
-      title: "Architecture Diagram Conversion Toolchain",
-      description:
-        "Convert docs/architecture.drawio to docs/architecture.svg with white background and clean vector output",
-      acceptanceCriteria: [
-        { id: "AC-1", assertion: "docs/architecture.svg generated and valid vector graphic" },
-        { id: "AC-2", assertion: "background is pure white #ffffff" },
-      ],
-      status: "in_progress",
-      builderIterations: 1,
-      criticRounds: 0,
-    };
-
-    const savedFast = process.env.FAST_GRAPH_TEST;
-    delete process.env.FAST_GRAPH_TEST;
-    try {
-      // 1. Critic with unreachable endpoint must ABSTAIN, never fail-open
-      const deadCritic = createCriticWorker({ ollamaUrl: "http://127.0.0.1:54321" });
-      const deadReview = await deadCritic.evaluateMilestoneDiff(milestone, {
-        diff: '+ <svg background="#ffffff"></svg>',
-        filesChanged: ["docs/architecture.svg"],
-      });
-
-      assert.equal(
-        deadReview.approved,
-        false,
-        "Critic must NEVER approve when model endpoint is unreachable"
-      );
-      assert.equal(deadReview.abstained, true, "Critic review must record abstained: true");
-      assert.ok(
-        deadReview.feedback.some((f) => f.includes("abstaining")),
-        "Feedback must explain abstention"
-      );
-    } finally {
-      if (savedFast !== undefined) process.env.FAST_GRAPH_TEST = savedFast;
-      else delete process.env.FAST_GRAPH_TEST;
-    }
-
-    // 2. Injected generator approves clean conforming diff
-    const approvingCritic = createCriticWorker({
-      generate: async () => ({
-        text: JSON.stringify({ approved: true, feedback: [], analysis: "All criteria satisfied" }),
-        model: "injected-critic",
-        loadDurationMs: 0,
-        totalDurationMs: 10,
-      }),
-    });
-    const conformingDiff = `--- a/docs/architecture.svg\n+++ b/docs/architecture.svg\n@@ -0,0 +1,5 @@\n+<svg viewBox="0 0 1600 1100" xmlns="http://www.w3.org/2000/svg">\n+<rect fill="#ffffff" width="100%" height="100%"/>\n+</svg>`;
-    const validReview = await approvingCritic.evaluateMilestoneDiff(milestone, {
-      diff: conformingDiff,
-      filesChanged: ["docs/architecture.svg"],
-    });
-    assert.equal(validReview.approved, true, "Critic must approve clean conforming diff");
-
-    // 3. Critic with rejected review must report approved: false
-    const rejectingCritic = createCriticWorker({
-      generate: async () => ({
-        text: JSON.stringify({
-          approved: false,
-          feedback: ["Background color missing"],
-          analysis: "Criteria violated",
-        }),
-        model: "injected-critic",
-        loadDurationMs: 0,
-        totalDurationMs: 10,
-      }),
-    });
-    const rejectedReview = await rejectingCritic.evaluateMilestoneDiff(milestone, {
-      diff: conformingDiff,
-      filesChanged: ["docs/architecture.svg"],
-    });
-    assert.equal(rejectedReview.approved, false, "Critic must report approved: false on rejection");
-    assert.ok(rejectedReview.feedback.length > 0, "Critic must surface rejection feedback");
   });
 });

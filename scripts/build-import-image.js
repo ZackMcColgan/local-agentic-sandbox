@@ -88,6 +88,18 @@ function buildAndImportService(serviceName, opts = {}) {
     }
   }
 
+  // Best-effort cleanup of old images after a successful import (errors are ignored).
+  try {
+    execFn(`docker exec ${K8S_NODE} crictl rmi --prune`);
+  } catch {
+    console.warn("Warning: crictl image prune failed (ignored)");
+  }
+  try {
+    execFn(`docker image prune -f`);
+  } catch {
+    console.warn("Warning: docker image prune failed (ignored)");
+  }
+
   console.log(`BUILT_IMAGE=${spec.imageName}`);
   return {
     serviceName: spec.serviceName,

@@ -57,7 +57,18 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
         } as unknown as NonNullable<
           Parameters<typeof supervisor.executeTaskWithRecovery>[1]
         >["gitOps"],
-        stepExecutor: async () => ({ status: "completed", summary: "should not run" }),
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");
@@ -74,26 +85,38 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
     }
   });
 
-  it("2. Empty milestones: [] fails loudly at executeTaskWithRecovery entry", async () => {
+  it("2. Empty milestones: [] is the direct-mode contract and completes only via the agent loop", async () => {
     const tmpDir = makeTempDir("obs-empty-ms-");
     const supervisor = new OvernightSupervisor();
     const task = makeTask({ milestones: [], enableGitOps: false });
+    let modelCalls = 0;
 
     try {
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpDir,
-        stepExecutor: async () => ({ status: "completed", summary: "should not run" }),
+        agentModelClient: async () => {
+          modelCalls += 1;
+          return {
+            content: "Done.",
+            toolCalls: [],
+            usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+            model: "test-model",
+          };
+        },
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
-      assert.equal(result.status, "failed");
-      assert.ok(
-        result.errorSummary && /milestone/i.test(result.errorSummary),
-        `Expected errorSummary to mention empty milestones, got: ${result.errorSummary}`
-      );
-      assert.ok(
-        result.parkedReason && /milestone/i.test(result.parkedReason),
-        `Expected parkedReason to mention empty milestones, got: ${result.parkedReason}`
-      );
+      // Not vacuous completion: the direct loop must actually run once for
+      // the whole goal before the task can complete with milestones: [].
+      assert.equal(modelCalls, 1);
+      assert.equal(result.status, "completed");
+      assert.deepEqual(result.milestones, []);
+      assert.ok(!result.errorSummary, `Expected no errorSummary, got: ${result.errorSummary}`);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -122,7 +145,18 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
     try {
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpDir,
-        stepExecutor: async () => ({ status: "completed", summary: "done" }),
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }),
       });
 
       assert.equal(result.status, "failed");
@@ -169,17 +203,26 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
     };
 
     try {
-      await supervisor.executeTaskWithRecovery(task, {
+      const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: tmpDir,
         gitOps: {
           createAndSwitchBranch: async () => {},
+          runGateTest: async () => ({ exitCode: 0, stdout: "PASS", stderr: "" }),
+          isPushConfigured: async () => ({ configured: false, reason: "test" }),
         } as unknown as NonNullable<
           Parameters<typeof supervisor.executeTaskWithRecovery>[1]
         >["gitOps"],
-        stepExecutor: async () => ({
-          status: "completed",
-          summary: "done",
-          modifiedFiles: ["artifact.txt"],
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: () => ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
         }),
         completionClaims: {
           commits: [],
@@ -192,6 +235,7 @@ describe("ITEM-1: Task-Path Observability & Lossless Failure Propagation", () =>
         },
       } as unknown as Parameters<typeof supervisor.executeTaskWithRecovery>[1]);
 
+      assert.equal(result.status, "completed");
       const prefix = `[task:${task.taskId}] phase=`;
       const phaseLogs = logs.filter((l) => l.includes(prefix));
       for (const phase of ["start", "gitops", "step", "finish", "terminal"]) {

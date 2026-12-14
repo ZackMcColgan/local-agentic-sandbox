@@ -6,7 +6,7 @@ import { fileURLToPath } from "url";
 const GATE_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ANCHORED_WEB_UI_ROOT = path.resolve(GATE_MODULE_DIR, "..");
 const ANCHORED_REPO_ROOT = path.resolve(ANCHORED_WEB_UI_ROOT, "..");
-const TSX_TEST_BATCH_SIZE = 120;
+const TSX_TEST_BATCH_SIZE = 50;
 
 function resolveTsxCliPath(webUiCwd: string, repoRoot: string): string | null {
   const candidates = [
@@ -119,21 +119,15 @@ interface MappingRule {
 }
 
 const MAPPING_RULES: MappingRule[] = [
-  // Clean-sheet direct agent executor and flag router
+  // Clean-sheet direct agent executor
   {
-    match: (p) =>
-      p.includes("lib/threads/directExecutorRoute") ||
-      p.includes("lib/agent/") ||
-      p.includes("agentLoop.test.ts"),
+    match: (p) => p.includes("lib/agent/") || p.includes("agentLoop.test.ts"),
     tests: ["tests/agentLoop.test.ts"],
   },
-  // Loop fix: write-time gate, structured diagnostic verdicts, repair routing, circuit breaker
+  // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {
     match: (p) =>
       p.includes("lib/subagents/fileMutationGateway") ||
-      p.includes("lib/subagents/patchCore") ||
-      p.includes("lib/subagents/codeValidation") ||
-      p.includes("lib/subagents/workerPool") ||
       p.includes("lib/hostMode") ||
       p.includes("lib/chat/roundLoop") ||
       p.includes("writeTimeGateRegression.test.ts"),
@@ -142,8 +136,6 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/subagents/diagnosticVerdict") ||
-      p.includes("lib/subagents/workerPool") ||
-      p.includes("lib/subagents/stepExecutor") ||
       p.includes("diagnosticVerdictContract.test.ts"),
     tests: ["tests/diagnosticVerdictContract.test.ts"],
   },
@@ -151,40 +143,18 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("lib/subagents/circuitBreaker") ||
       p.includes("lib/subagents/supervisor") ||
-      p.includes("lib/subagents/stepExecutor") ||
       p.includes("lib/threads/inAppSupervisor") ||
       p.includes("lib/threads/threadStore") ||
       p.includes("circuitBreakerRegression.test.ts"),
     tests: ["tests/circuitBreakerRegression.test.ts"],
   },
-  {
-    match: (p) =>
-      p.includes("lib/subagents/diagnosticVerdict") ||
-      p.includes("lib/subagents/fileMutationGateway") ||
-      p.includes("lib/subagents/workerPool") ||
-      p.includes("lib/subagents/stepExecutor") ||
-      p.includes("repairRoutingRegression.test.ts"),
-    tests: ["tests/repairRoutingRegression.test.ts"],
-  },
-  // UI truth-in-display: provider usage, live task token economics, contextMeter contract, bank diff stats
+  // UI truth-in-display: provider usage, contextMeter contract, bank diff stats
   {
     match: (p) =>
       p.includes("lib/llm/provider") ||
       p.includes("lib/subagents/llmClient") ||
       p.includes("llmProviderUsage.test.ts"),
     tests: ["tests/llmProviderUsage.test.ts"],
-  },
-  {
-    match: (p) =>
-      p.includes("lib/subagents/workerPool") ||
-      p.includes("lib/subagents/stepExecutor") ||
-      p.includes("lib/subagents/supervisor") ||
-      p.includes("lib/subagents/planner") ||
-      p.includes("lib/threads/threadStore") ||
-      p.includes("app/api/threads/route") ||
-      p.includes("app/api/tasks/route") ||
-      p.includes("taskTokenEconomicsLive.test.ts"),
-    tests: ["tests/taskTokenEconomicsLive.test.ts"],
   },
   {
     match: (p) =>
@@ -200,7 +170,6 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/subagents/builderActivity") ||
-      p.includes("lib/subagents/stepExecutor") ||
       p.includes("lib/subagents/supervisor") ||
       p.includes("lib/taskTimelineProjection") ||
       p.includes("lib/activityTimeline") ||
@@ -290,7 +259,6 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/subagents/supervisor") ||
-      p.includes("lib/subagents/stepExecutor") ||
       p.includes("lib/git/workerGitOps") ||
       p.includes("app/api/tasks/route") ||
       p.includes("activeTaskRehydration.test.ts") ||
@@ -369,19 +337,6 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("components/StintCard") ||
       p.includes("stintDerivation.test.ts"),
     tests: ["tests/stintDerivation.test.ts"],
-  },
-  {
-    match: (p) => p.includes("lib/subagents/repoMap") || p.includes("repoMap.test.ts"),
-    tests: ["tests/repoMap.test.ts"],
-  },
-  {
-    match: (p) =>
-      p.includes("lib/subagents/codeValidation") || p.includes("codeValidation.test.ts"),
-    tests: ["tests/codeValidation.test.ts"],
-  },
-  {
-    match: (p) => p.includes("lib/subagents/testBaseline") || p.includes("testBaseline.test.ts"),
-    tests: ["tests/testBaseline.test.ts", "tests/blockingGateRevert.test.ts"],
   },
   {
     match: (p) =>
@@ -746,10 +701,6 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/evalPackGraders.test.ts"],
   },
   {
-    match: (p) => p.includes("workerPool.ts") || p.includes("builderSurgicalLoop.test.ts"),
-    tests: ["tests/builderSurgicalLoop.test.ts"],
-  },
-  {
     match: (p) => p.includes("BuildsView.tsx") || p.includes("buildsViewBoard.test.ts"),
     tests: ["tests/buildsViewBoard.test.ts"],
   },
@@ -769,10 +720,6 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) => p.includes("supervisor.ts") || p.includes("p3FinishAndHandoffWiring.test.ts"),
     tests: ["tests/p3FinishAndHandoffWiring.test.ts"],
-  },
-  {
-    match: (p) => p.includes("scheduler.ts") || p.includes("schedulerPlanner.test.ts"),
-    tests: ["tests/schedulerPlanner.test.ts"],
   },
   {
     match: (p) => p.includes("security") || p.includes("securityHardeningWiring.test.ts"),
@@ -800,7 +747,6 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("app/api/chat/route") ||
       p.includes("app/api/threads/route") ||
       p.includes("app/api/threads/[id]/route") ||
-      p.includes("lib/subagents/workerPool") ||
       p.includes("slotScheduler.test.ts") ||
       p.includes("slotUtilizationMetrics.test.ts"),
     tests: ["tests/slotScheduler.test.ts", "tests/slotUtilizationMetrics.test.ts"],
@@ -977,7 +923,7 @@ const MAPPING_RULES: MappingRule[] = [
   // Test helpers (e.g. tests/helpers/serviceMocks.ts)
   {
     match: (p) => p.includes("tests/helpers/"),
-    tests: ["tests/workerPool.test.ts", "tests/deliverableContracts.test.ts"],
+    tests: ["tests/dogfoodToolchain.test.ts"],
   },
   // Grounding helpers (search query derivation, honest-abort gate)
   {
@@ -1562,7 +1508,6 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("lib/ledger/runLedger") ||
       p.includes("lib/flywheel/skillsStore") ||
       p.includes("lib/hostSettings") ||
-      p.includes("lib/subagents/checkpointSaver") ||
       p.includes("lib/subagents/skillGate") ||
       p.includes("dataDurability.test.ts"),
     tests: ["tests/dataDurability.test.ts"],
@@ -1590,51 +1535,21 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/punchlistBackendFixes.test.ts",
     ],
   },
-  // Patch Core surgical utility
-  {
-    match: (p) => p.includes("lib/subagents/patchCore"),
-    tests: ["tests/punchlistBackendFixes.test.ts"],
-  },
   // Subagents & Supervisor
-  {
-    match: (p) =>
-      p.includes("lib/subagents/checkpointSaver") || p.includes("checkpointSaver.test.ts"),
-    tests: ["tests/checkpointSaver.test.ts", "tests/langgraphSupervisorNodes.test.ts"],
-  },
-  {
-    match: (p) => p.includes("lib/subagents/stepExecutor") || p.includes("stepExecutor.test.ts"),
-    tests: [
-      "tests/stepExecutor.test.ts",
-      "tests/productionTestRunnerWiring.test.ts",
-      "tests/canonicalLifecycle.test.ts",
-      "tests/punchlistBackendFixes.test.ts",
-    ],
-  },
   {
     match: (p) => p.includes("lib/subagents/verification") || p.includes("verification.test.ts"),
     tests: ["tests/verification.test.ts", "tests/p3FinishAndHandoffWiring.test.ts"],
   },
   {
-    match: (p) => p.includes("lib/subagents/probes") || p.includes("probes.test.ts"),
-    tests: ["tests/probes.test.ts", "tests/langgraphSupervisorNodes.test.ts"],
-  },
-  {
-    match: (p) =>
-      p.includes("lib/subagents/overnightGraph") || p.includes("overnightGraph.test.ts"),
-    tests: ["tests/overnightGraph.test.ts", "tests/langgraphSupervisorNodes.test.ts"],
-  },
-  {
     match: (p) => p.includes("lib/subagents/supervisor"),
     tests: [
       "tests/supervisor.test.ts",
-      "tests/canonicalLifecycle.test.ts",
       "tests/taskCompletion.test.ts",
       "tests/browserMcpConnectivity.test.ts",
       "tests/activeTaskRehydration.test.ts",
       "tests/taskControls.test.ts",
       "tests/buildLaunchVisibility.test.ts",
       "tests/buildPushHonesty.test.ts",
-      "tests/plannerScope.test.ts",
       "tests/productionTestRunnerWiring.test.ts",
       "tests/threadsResumeRestartExecution.test.ts",
       "tests/supervisorGitOpsIntegration.test.ts",
@@ -1647,8 +1562,6 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("taskPathExecutionFix.test.ts") ||
       p.includes("lib/git/workerGitOps") ||
-      p.includes("lib/subagents/planner") ||
-      p.includes("lib/subagents/workerPool") ||
       p.includes("lib/llm/provider") ||
       p.includes("lib/jobChunking") ||
       p.includes("app/api/threads/route") ||
@@ -1671,20 +1584,10 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/subagents/builderActivity") ||
-      p.includes("lib/subagents/stepExecutor") ||
       p.includes("lib/subagents/supervisor") ||
-      p.includes("lib/subagents/patchCore") ||
       p.includes("host-bridge/replaceString") ||
-      p.includes("bankOrReportHeartbeat.test.ts") ||
-      p.includes("progressSignalsReality.test.ts") ||
-      p.includes("smallPatchDiscipline.test.ts") ||
-      p.includes("builderHarnessAcceptance.test.ts"),
-    tests: [
-      "tests/bankOrReportHeartbeat.test.ts",
-      "tests/progressSignalsReality.test.ts",
-      "tests/smallPatchDiscipline.test.ts",
-      "tests/builderHarnessAcceptance.test.ts",
-    ],
+      p.includes("progressSignalsReality.test.ts"),
+    tests: ["tests/progressSignalsReality.test.ts"],
   },
   {
     match: (p) =>
@@ -1695,37 +1598,12 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/supervisorStatusBadge.test.ts", "tests/supervisorStatusBadgeWiring.test.ts"],
   },
   {
-    match: (p) => p.includes("lib/subagents/workerPool"),
-    tests: [
-      "tests/workerPool.test.ts",
-      "tests/workerPoolIsolation.test.ts",
-      "tests/critic.test.ts",
-      "tests/workerHonesty.test.ts",
-      "tests/langgraphSupervisorNodes.test.ts",
-      "tests/blockingGateRevert.test.ts",
-      "tests/modelRoster.test.ts",
-      "tests/evidenceLinking.test.ts",
-      "tests/explorerAndCriticUpgrade.test.ts",
-      "tests/plannerScope.test.ts",
-    ],
-  },
-  {
     match: (p) => p.includes("lib/subagents/llmClient"),
-    tests: ["tests/workerHonesty.test.ts", "tests/workerPool.test.ts", "tests/llmClient.test.ts"],
+    tests: ["tests/llmClient.test.ts", "tests/llmProviderUsage.test.ts"],
   },
   {
     match: (p) => p.includes("lib/subagents/residency"),
-    tests: ["tests/workerHonesty.test.ts", "tests/vramResidencyAndMultiFile.test.ts"],
-  },
-  {
-    match: (p) => p.includes("lib/subagents/planner"),
-    tests: [
-      "tests/planner.test.ts",
-      "tests/shakeoutFixes.test.ts",
-      "tests/plannerScope.test.ts",
-      "tests/explorerAndCriticUpgrade.test.ts",
-      "tests/buildLaunchVisibility.test.ts",
-    ],
+    tests: ["tests/vramResidencyAndMultiFile.test.ts"],
   },
   {
     match: (p) =>
@@ -1740,12 +1618,9 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) => p.includes("lib/subagents/types"),
     tests: [
       "tests/supervisor.test.ts",
-      "tests/workerPool.test.ts",
       "tests/scheduler.test.ts",
       "tests/morningReport.test.ts",
       "tests/buildPushHonesty.test.ts",
-      "tests/evidenceLinking.test.ts",
-      "tests/explorerAndCriticUpgrade.test.ts",
       "tests/productionTestRunnerWiring.test.ts",
       "tests/threadsResumeRestartExecution.test.ts",
     ],
@@ -1813,11 +1688,7 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("scripts/drawio-to-svg") ||
       p.includes("architecture.drawio") ||
       p.includes("architecture.svg"),
-    tests: [
-      "tests/architectureSvgPair.test.ts",
-      "tests/dogfoodPhase1Acceptance.test.ts",
-      "tests/dogfoodToolchain.test.ts",
-    ],
+    tests: ["tests/architectureSvgPair.test.ts", "tests/dogfoodToolchain.test.ts"],
   },
   // UI views and components
   {
@@ -1983,11 +1854,6 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/testGateRunner.test.ts",
     ],
   },
-  // Overnight dogfood runner
-  {
-    match: (p) => p.includes("scripts/run-dogfood-overnight"),
-    tests: ["tests/dogfoodPhase1Acceptance.test.ts", "tests/realReportTestCounts.test.ts"],
-  },
   // Memory evaluation, ingestion and verification scripts
   {
     match: (p) =>
@@ -2019,7 +1885,7 @@ const MAPPING_RULES: MappingRule[] = [
   // Architecture diagrams
   {
     match: (p) => p.includes("docs/architecture.drawio"),
-    tests: ["tests/architectureSvgPair.test.ts", "tests/dogfoodPhase1Acceptance.test.ts"],
+    tests: ["tests/architectureSvgPair.test.ts"],
   },
   // Package manifests
   {
@@ -2059,7 +1925,7 @@ const MAPPING_RULES: MappingRule[] = [
   // Charter modules (P0.1)
   {
     match: (p) => p.includes("lib/fsAtomic"),
-    tests: ["tests/boardStore.test.ts", "tests/schedulerPlanner.test.ts"],
+    tests: ["tests/boardStore.test.ts", "tests/scheduler.test.ts"],
   },
   {
     match: (p) => p.includes("lib/board/boardStore"),

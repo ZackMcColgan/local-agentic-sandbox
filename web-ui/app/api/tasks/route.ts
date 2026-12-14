@@ -1,10 +1,5 @@
 import { NextResponse } from "next/server";
-import { generatePlanSpec } from "@/lib/subagents/planner";
-import {
-  OvernightSupervisor,
-  createProductionStepExecutor,
-  cancelTask,
-} from "@/lib/subagents/supervisor";
+import { OvernightSupervisor, cancelTask } from "@/lib/subagents/supervisor";
 import { generateMorningReport, MorningReport } from "@/lib/subagents/morningReport";
 import { TaskManifest, ToolchainType } from "@/lib/subagents/types";
 import { activeExecutionSet, resolveThreadsDir, ThreadStore } from "@/lib/threads/threadStore";
@@ -14,7 +9,6 @@ import {
 } from "@/lib/subagents/builderActivity";
 import { unloadAllModels } from "@/lib/subagents/residency";
 import { parseJsonBody } from "@/lib/apiJson";
-import { buildJobTokenRollup, type JobTokenRollup } from "@/lib/tokenEconomics";
 
 // In-memory task store & active cancellation tokens
 const tasksRegistry = new Map<string, TaskManifest>();
@@ -104,66 +98,19 @@ export async function POST(req: Request) {
 
     const toolchain: ToolchainType = body.toolchain || "node:22";
     const taskId = `task-${Date.now()}`;
-
-    // Generate SPEC.md and decomposed milestones
-    let planSpec: Awaited<ReturnType<typeof generatePlanSpec>> | null = null;
-    let plannerResolutionError: string | null = null;
-    const plannerRoundPromptTokens: number[] = [];
-    let plannerTokenEconomics: JobTokenRollup | undefined;
-    try {
-      planSpec = await generatePlanSpec({
-        taskId,
-        goal,
-        toolchain,
-        scope: body.scope,
-        onUsage: (usage) => {
-          const p = usage.promptTokens > 0 ? usage.promptTokens : 0;
-          const o = usage.outputTokens > 0 ? usage.outputTokens : 0;
-          if (p <= 0 && o <= 0) return;
-          if (p > 0) plannerRoundPromptTokens.push(p);
-          plannerTokenEconomics = buildJobTokenRollup({
-            rounds: (plannerTokenEconomics?.rounds ?? 0) + 1,
-            promptTokens: (plannerTokenEconomics?.promptTokens ?? 0) + p,
-            outputTokens: (plannerTokenEconomics?.outputTokens ?? 0) + o,
-            compactions: 0,
-          });
-        },
-      });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes("could not resolve a valid artifact file target")) {
-        plannerResolutionError = message;
-      } else {
-        throw err;
-      }
-    }
-    const specMarkdown = planSpec ? planSpec.toMarkdown() : "";
-
+    const specMarkdown = "";
     const defaultBranch = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
     const branchName = body.branchName || defaultBranch;
 
     const autoExecute = body.autoExecute !== false;
     const nowIso = new Date().toISOString();
-    const journal: TaskManifest["journal"] = plannerResolutionError
-      ? [
-          {
-            timestamp: nowIso,
-            role: "planner",
-            message: plannerResolutionError,
-          },
-          {
-            timestamp: nowIso,
-            role: "supervisor",
-            message: "Execution was not started because planning failed.",
-          },
-        ]
-      : [
-          {
-            timestamp: nowIso,
-            role: "planner",
-            message: `Decomposed goal into ${planSpec!.milestones.length} milestones. SPEC.md generated.`,
-          },
-        ];
+    const journal: TaskManifest["journal"] = [
+      {
+        timestamp: nowIso,
+        role: "supervisor",
+        message: `Starting direct agent execution for goal: ${goal}`,
+      },
+    ];
 
     const manifest: TaskManifest = {
       taskId,
@@ -172,9 +119,8 @@ export async function POST(req: Request) {
       branch: branchName,
       toolchain,
       scope: body.scope,
-      status: plannerResolutionError ? "parked" : "active",
-      ...(plannerResolutionError ? { parkedReason: plannerResolutionError } : {}),
-      milestones: planSpec ? planSpec.milestones : [],
+      status: "active",
+      milestones: [],
       currentMilestoneIndex: 0,
       checkpoints: [],
       ambiguityFlags: [],
@@ -182,17 +128,13 @@ export async function POST(req: Request) {
       journal,
       startedAt: nowIso,
       updatedAt: nowIso,
-      ...(plannerTokenEconomics ? { tokenEconomics: plannerTokenEconomics } : {}),
-      ...(plannerRoundPromptTokens.length > 0
-        ? { roundPromptTokens: plannerRoundPromptTokens }
-        : {}),
     };
 
     tasksRegistry.set(taskId, manifest);
     supervisor.saveCheckpoint(manifest);
 
-    // Task 4 (Sprint A2): Wire POST /api/tasks to trigger asynchronous executeTaskWithRecovery when autoExecute !== false
-    if (!plannerResolutionError && autoExecute) {
+    // Wire POST /api/tasks to trigger asynchronous executeTaskWithRecovery when autoExecute !== false
+    if (autoExecute) {
       const abortController = new AbortController();
       activeAbortControllers.set(taskId, abortController);
       supervisor.setAbortController(taskId, abortController);
@@ -201,12 +143,7 @@ export async function POST(req: Request) {
       (async () => {
         try {
           const explicitRepoRoot = process.env.WORKSPACE_DIR || undefined;
-          const executor = createProductionStepExecutor({
-            signal: abortController.signal,
-            ...(explicitRepoRoot ? { repoRoot: explicitRepoRoot } : {}),
-          });
           const result = await supervisor.executeTaskWithRecovery(manifest, {
-            stepExecutor: executor,
             signal: abortController.signal,
             ...(explicitRepoRoot ? { repoRoot: explicitRepoRoot } : {}),
           });
@@ -230,7 +167,7 @@ export async function POST(req: Request) {
         taskId,
         manifest,
         specMarkdown,
-        status: plannerResolutionError ? "parked" : autoExecute ? "active" : "pending",
+        status: autoExecute ? "active" : "pending",
       },
       { status: 201 }
     );

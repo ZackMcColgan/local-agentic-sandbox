@@ -182,11 +182,11 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       stepExecutor: async (stepIndex) => {
         fs.writeFileSync(
           path.join(uninterruptedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
+          `artifact ${stepIndex}\n`,
           "utf8"
         );
         return {
-          currentState: `step ${stepIndex}`,
+          currentState: `completed step ${stepIndex}`,
           nextStep: `step ${stepIndex + 1}`,
           openQuestions: [],
         };
@@ -203,11 +203,11 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       stepExecutor: async (stepIndex) => {
         fs.writeFileSync(
           path.join(chunkedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
+          `artifact ${stepIndex}\n`,
           "utf8"
         );
         return {
-          currentState: `step ${stepIndex}`,
+          currentState: `completed step ${stepIndex}`,
           nextStep: `step ${stepIndex + 1}`,
           openQuestions: [],
         };
@@ -224,11 +224,11 @@ test("(e) continuation from banked handoff reaches the same gate result as unint
       stepExecutor: async (stepIndex) => {
         fs.writeFileSync(
           path.join(chunkedRepo, `artifact-${stepIndex}.txt`),
-          `val-${stepIndex}\n`,
+          `artifact ${stepIndex}\n`,
           "utf8"
         );
         return {
-          currentState: `step ${stepIndex}`,
+          currentState: `completed step ${stepIndex}`,
           nextStep: `step ${stepIndex + 1}`,
           openQuestions: [],
         };

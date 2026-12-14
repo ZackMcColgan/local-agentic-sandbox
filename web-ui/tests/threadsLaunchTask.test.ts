@@ -48,16 +48,17 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
         receivedManifest !== null,
         "executeTaskWithRecovery must receive a generated manifest"
       );
-      assert.ok(
-        Array.isArray(receivedManifest.milestones) && receivedManifest.milestones.length > 0,
-        "Manifest must contain planned milestones"
-      );
+      // Direct mode: the whole goal runs in one agent loop, so the manifest
+      // carries no planned milestones.
+      assert.deepEqual(receivedManifest.milestones, []);
+      assert.equal(receivedManifest.status, "active");
+      assert.ok(receivedManifest.goal.includes("weather"));
     } finally {
       OvernightSupervisor.prototype.executeTaskWithRecovery = originalExecute;
     }
   });
 
-  it("Case 2: Milestones progress (M1 leaves pending, builderIterations > 0)", async () => {
+  it("Case 2: Direct run progresses milestones (M1 leaves pending, builderIterations > 0)", async () => {
     const supervisor = new OvernightSupervisor();
     const manifest: TaskManifest = {
       taskId: `test-weather-progress-${Date.now()}`,
@@ -107,21 +108,21 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const mockExecutor = async (_milestone: unknown, _attempt: number) => {
-      return {
-        status: "completed" as const,
-        gitSha: "c0ffee1",
-        diff: '+ <svg class="weather">weather forecast</svg>',
-        diffSummary: "Added weather SVG component",
-        builderIterations: 1,
-        criticRounds: 1,
-        builderModel: "swift-27b-mtp",
-      };
-    };
-
     const completedTask = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: mockExecutor,
-    });
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: () =>
+        ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }) as never,
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     assert.equal(
       completedTask.milestones[0].status,
@@ -164,20 +165,21 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const mockExecutor = async (_milestone: unknown, _attempt: number) => {
-      return {
-        status: "completed" as const,
-        gitSha: "f00d123",
-        diff: "+ <svg>weather</svg>",
-        diffSummary: "Created weather SVG",
-        builderIterations: 2,
-        criticRounds: 1,
-      };
-    };
-
     const result = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: mockExecutor,
-    });
+      agentModelClient: async () => ({
+        content: "Done.",
+        toolCalls: [],
+        usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+        model: "test-model",
+      }),
+      agentVerifier: () =>
+        ({
+          ok: true,
+          changedFiles: [],
+          summary: "Verified",
+          output: "",
+        }) as never,
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     const allPending = result.milestones.every((m) => m.status === "pending");
     const zeroIterations = result.milestones.every((m) => (m.builderIterations ?? 0) === 0);
@@ -216,13 +218,11 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
 
     supervisor.saveCheckpoint(manifest);
 
-    const failingExecutor = async (_milestone: unknown, _attempt: number) => {
-      throw new Error("Unrecoverable worker execution failure");
-    };
-
     const parkedTask = await supervisor.executeTaskWithRecovery(manifest, {
-      stepExecutor: failingExecutor,
-    });
+      agentModelClient: async () => {
+        throw new Error("Unrecoverable worker execution failure");
+      },
+    } as Parameters<OvernightSupervisor["executeTaskWithRecovery"]>[1]);
 
     assert.equal(
       parkedTask.status,

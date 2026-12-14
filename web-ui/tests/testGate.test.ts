@@ -33,14 +33,11 @@ describe("Phase C — Test Gate & Tiering Suite", () => {
     assert.ok(svgResult.tests.includes("tests/svgComponent.test.ts"));
     assert.ok(svgResult.uncoveredFiles.length === 0, "No uncovered files for svgUtils");
 
-    // 2. Supervisor & WorkerPool map to LangGraph and supervisor test suites
-    const agentResult = resolveAffectedTests([
-      "web-ui/lib/subagents/supervisor.ts",
-      "web-ui/lib/subagents/workerPool.ts",
-    ]);
+    // 2. Supervisor maps to the direct-mode supervisor test suites
+    const agentResult = resolveAffectedTests(["web-ui/lib/subagents/supervisor.ts"]);
     assert.ok(agentResult.tests.includes("tests/supervisor.test.ts"));
-    assert.ok(agentResult.tests.includes("tests/langgraphSupervisorNodes.test.ts"));
-    assert.ok(agentResult.tests.includes("tests/workerPool.test.ts"));
+    assert.ok(agentResult.tests.includes("tests/supervisorGitOpsIntegration.test.ts"));
+    assert.ok(agentResult.tests.includes("tests/taskPathObservability.test.ts"));
     assert.ok(agentResult.uncoveredFiles.length === 0, "No uncovered files for supervisor");
 
     // 3. Test files themselves directly map to their own test suite

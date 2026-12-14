@@ -153,8 +153,10 @@ describe("Sprint A4 — WorkerGitOps & SelfDeployPipeline Integration Suite", ()
   });
 
   describe("3. Supervisor Branch Lifecycle & test:gate Pre-Merge Verification", () => {
-    it("creates isolated task branch before milestone 1, commits milestones via WorkerGitOps, and runs test:gate on completion", async () => {
+    it("creates isolated task branch before execution, commits changed files via WorkerGitOps at task end, and runs test:gate on completion", async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sup-gitops-test-"));
+      fs.mkdirSync(path.join(tmpDir, "lib"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "lib", "core.ts"), "export const core = true;\n");
       const gitCommands: string[] = [];
       let gateRan = false;
 
@@ -203,20 +205,20 @@ describe("Sprint A4 — WorkerGitOps & SelfDeployPipeline Integration Suite", ()
         updatedAt: new Date().toISOString(),
       };
 
-      const mockStepExecutor = async () => {
-        return {
-          status: "completed",
-          gitSha: "commit-sha-abc123",
-          targetFile: "lib/core.ts",
-          deliverableContent: "export const core = 1;",
-          thinking: "Done",
-        };
-      };
-
       const result = await supervisor.executeTaskWithRecovery(task, {
-        stepExecutor: mockStepExecutor as unknown as NonNullable<
-          Parameters<typeof supervisor.executeTaskWithRecovery>[1]
-        >["stepExecutor"],
+        repoRoot: tmpDir,
+        agentModelClient: async () => ({
+          content: "Done.",
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          model: "test-model",
+        }),
+        agentVerifier: ({ repoRoot: _repoRoot }) => ({
+          ok: true,
+          changedFiles: ["lib/core.ts"],
+          summary: "Verified",
+          output: "",
+        }),
         gitOps: mockGitOps,
         gateRunner: async () => {
           gateRan = true;
@@ -232,9 +234,14 @@ describe("Sprint A4 — WorkerGitOps & SelfDeployPipeline Integration Suite", ()
         "Must switch to isolated task branch before execution"
       );
       assert.ok(
-        gitCommands.some((c) => c.includes("add lib/core.ts") || c.includes("commit")),
-        "Must atomically commit verified milestone"
+        gitCommands.some((c) => c.includes("add lib/core.ts")),
+        "Must stage the verified changed file for the end-of-task commit"
       );
+      assert.ok(
+        gitCommands.some((c) => c.includes("commit")),
+        "Must commit verified changed files at task end"
+      );
+      assert.equal(result.milestones[0].commitSha, "commit-sha-abc123");
 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });

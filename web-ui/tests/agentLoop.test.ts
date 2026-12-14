@@ -1424,7 +1424,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("11. Verifier rejects zero-edit 'already complete' final message; accepts explicit no-changes statement or NO_CHANGES_NEEDED marker", () => {
+  it("11. Verifier rejects zero-edit 'already complete' final message; accepts explicit no-changes statement or NO_CHANGES_NEEDED marker", async () => {
     const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-zero-edit-"));
     try {
       git(tmpRepo, ["init"]);
@@ -1434,26 +1434,26 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       git(tmpRepo, ["add", "-A"]);
       git(tmpRepo, ["commit", "-m", "init"]);
 
-      const alreadyComplete = verifyAgentWork({
+      const alreadyComplete = await verifyAgentWork({
         repoRoot: tmpRepo,
         finalMessage: "Everything looks good; the task is already complete.",
       });
       assert.equal(alreadyComplete.ok, false, "zero edits + 'already complete' must fail");
 
-      const alreadyImplemented = verifyAgentWork({
+      const alreadyImplemented = await verifyAgentWork({
         repoRoot: tmpRepo,
         finalMessage: "This feature is already implemented and up to date.",
       });
       assert.equal(alreadyImplemented.ok, false, "zero edits + 'already implemented' must fail");
 
-      const explicitStatement = verifyAgentWork({
+      const explicitStatement = await verifyAgentWork({
         repoRoot: tmpRepo,
         finalMessage: "Verified all assertions; no file changes required.",
       });
       assert.equal(explicitStatement.ok, true);
       assert.equal(explicitStatement.noChangesNeeded, true);
 
-      const explicitMarker = verifyAgentWork({
+      const explicitMarker = await verifyAgentWork({
         repoRoot: tmpRepo,
         finalMessage: "NO_CHANGES_NEEDED: target behavior matches specification.",
       });

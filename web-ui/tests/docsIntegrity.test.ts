@@ -84,7 +84,7 @@ describe("Sprint 5 — Documentation Integrity & Hiring Manager Polish Suite", (
 
     const requiredProofs = [
       "web-ui/lib/subagents/supervisor.ts",
-      "web-ui/lib/subagents/workerPool.ts",
+      "web-ui/lib/agent/loop.ts",
       "web-ui/lib/subagents/llmClient.ts",
       "web-ui/lib/ledger/runLedger.ts",
       "web-ui/lib/git/workerGitOps.ts",
@@ -134,7 +134,7 @@ describe("Sprint 5 — Documentation Integrity & Hiring Manager Polish Suite", (
     const requiredEnforcementFiles = [
       "deploy/k8s/mcp-runner.yaml",
       "deploy/k8s/network-policies.yaml",
-      "web-ui/lib/subagents/workerPool.ts",
+      "web-ui/lib/agent/loop.ts",
       "web-ui/lib/subagents/supervisor.ts",
       "web-ui/lib/subagents/skillGate.ts",
       "web-ui/lib/ledger/runLedger.ts",

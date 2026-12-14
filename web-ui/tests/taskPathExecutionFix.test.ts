@@ -6,7 +6,6 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import { WorkerGitOps } from "../lib/git/workerGitOps";
-import { generatePlanSpec } from "../lib/subagents/planner";
 import { LlamaCppProvider } from "../lib/llm/provider";
 import { ThreadStore } from "../lib/threads/threadStore";
 import { DEFAULT_PRIMARY_MODEL } from "../config/models";
@@ -83,20 +82,52 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
       process.env.CHECKPOINTS_DIR = checkpointsDir;
       const store = new ThreadStore(threadsDir);
 
-      // Mock LLM fetch so builder produces diag-hello.js and critic approves without real LLM
-      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
-        const reqBody = String(init?.body || "");
-        const isCritic = /critic|evaluate|verdict|approve/i.test(reqBody);
-        const text = isCritic
-          ? JSON.stringify({ approved: true, verdict: "PASS", score: 100, feedback: [] })
-          : '```javascript\nconsole.log("diag-hello");\n```\n';
-        const body = JSON.stringify({
-          response: text,
-          done: true,
-        });
-        return new Response(body + "\n", {
+      // Mock the direct agent loop's model transport (OpenAI-compatible SSE):
+      // turn 1 writes diag-hello.js via write_file, turn 2 calls finish.
+      let modelTurn = 0;
+      globalThis.fetch = (async (url: RequestInfo | URL, _init?: RequestInit) => {
+        if (!String(url).includes("/chat/completions")) {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        modelTurn += 1;
+        const toolCall =
+          modelTurn === 1
+            ? {
+                index: 0,
+                id: "tc-write",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: "diag-hello.js",
+                    content: 'console.log("diag-hello");\n',
+                  }),
+                },
+              }
+            : {
+                index: 0,
+                id: "tc-finish",
+                type: "function",
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({ summary: "Created diag-hello.js" }),
+                },
+              };
+        const lines = [
+          `data: ${JSON.stringify({
+            model: "test-model",
+            choices: [{ delta: { tool_calls: [toolCall] } }],
+          })}\n\n`,
+          `data: ${JSON.stringify({
+            model: "test-model",
+            choices: [{ delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          })}\n\n`,
+          "data: [DONE]\n\n",
+        ];
+        return new Response(lines.join(""), {
           status: 200,
-          headers: { "Content-Type": "application/x-ndjson" },
+          headers: { "Content-Type": "text/event-stream" },
         });
       }) as typeof fetch;
 
@@ -122,8 +153,12 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
 
       // Wait for async task execution to reach terminal state
       let finalThread = await store.getThread(threadId);
-      const deadline = Date.now() + 8000;
-      while (finalThread && finalThread.status === "active" && Date.now() < deadline) {
+      const deadline = Date.now() + 30000;
+      while (
+        finalThread &&
+        ["active", "streaming", "running"].includes(finalThread.status) &&
+        Date.now() < deadline
+      ) {
         await new Promise((r) => setTimeout(r, 50));
         finalThread = await store.getThread(threadId);
       }
@@ -142,12 +177,18 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
       assert.equal(mainBranch, "develop");
       assert.ok(fs.readFileSync(path.join(dirtyRepo, "retryAfter.mjs"), "utf8").includes("9999"));
 
-      // Verify isolated worktree was created and holds diag-hello.js
-      const worktreeDir = path.join(dirtyRepo, ".worktrees", taskId);
-      assert.ok(fs.existsSync(worktreeDir), `Expected isolated worktree at ${worktreeDir}`);
+      // The isolated worktree is removed after the end-of-task commit; the
+      // deliverable must be committed on the isolated task branch.
+      const branchName = `feat/task-${String(taskId)
+        .replace(/^task-/, "")
+        .slice(0, 12)}`;
+      const committed = execFileSync("git", ["show", `${branchName}:diag-hello.js`], {
+        cwd: dirtyRepo,
+        encoding: "utf8",
+      });
       assert.ok(
-        fs.existsSync(path.join(worktreeDir, "diag-hello.js")),
-        "Deliverable must exist in isolated worktree"
+        committed.includes("diag-hello"),
+        "Deliverable must be committed on the isolated task branch"
       );
     } finally {
       closeSharedRunLedger();
@@ -280,70 +321,7 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
     }
   });
 
-  it("3. generatePlanSpec rejects invalid/empty planner output cleanly at planning stage", async () => {
-    // Case A: empty milestones
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-empty",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({ milestones: [] }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /milestone/i);
-
-    // Case B: invalid relative plannedFiles (path traversal / absolute path)
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-bad-files",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({
-            milestones: [
-              {
-                id: "M1",
-                title: "Bad paths",
-                description: "Bad",
-                plannedFiles: ["../outside.ts"],
-                acceptanceCriteria: [
-                  { id: "AC-1", assertion: "ok", command: "node -e 'process.exit(0)'" },
-                ],
-              },
-            ],
-          }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /plannedFiles|relative|path/i);
-
-    // Case C: missing executable acceptanceCriteria
-    await assert.rejects(async () => {
-      await generatePlanSpec({
-        taskId: "plan-no-ac",
-        goal: "Build a utility",
-        scope: "SCRIPT",
-        generate: async () => ({
-          text: JSON.stringify({
-            milestones: [
-              {
-                id: "M1",
-                title: "No AC",
-                description: "No AC",
-                plannedFiles: ["src/app.ts"],
-                acceptanceCriteria: [],
-              },
-            ],
-          }),
-          model: DEFAULT_PRIMARY_MODEL,
-        }),
-      });
-    }, /acceptanceCriteria/i);
-  });
-
-  it("4. chunkBudget: { maxRounds: 2 } pauses with chunk-complete, banks commit + runlog + .handoff.json, and auto-resumes via /api/threads/[id]", async () => {
+  it("4. chunkBudget: { maxRounds: 2 } pauses the direct loop with chunk-complete, banks commit + runlog + .handoff.json, and auto-resumes via /api/threads/[id]", async () => {
     const repoDir = makeTempDir("item2-chunk-repo-");
     const ckptDir = makeTempDir("item2-chunk-ckpt-");
     const origFetch = globalThis.fetch;
@@ -416,15 +394,35 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
       extTask.threadId = threadId;
       extTask.chunkBudget = { maxRounds: 2 };
 
+      let chunkTurn = 0;
       const result = await supervisor.executeTaskWithRecovery(task, {
         repoRoot: repoDir,
-        stepExecutor: async (milestone) => {
-          const fname = milestone.plannedFiles![0];
-          fs.writeFileSync(path.join(repoDir, fname), `content for ${milestone.id}\n`, "utf8");
+        agentModelClient: async () => {
+          chunkTurn += 1;
           return {
-            status: "completed",
-            targetFile: fname,
-            modifiedFiles: [fname],
+            content: "",
+            toolCalls: [
+              {
+                id: `chunk-write-${chunkTurn}`,
+                name: "write_file",
+                rawArguments: JSON.stringify({
+                  path: `f${chunkTurn}.txt`,
+                  content: `chunk ${chunkTurn}\n`,
+                }),
+                arguments: { path: `f${chunkTurn}.txt`, content: `chunk ${chunkTurn}\n` },
+              },
+            ],
+            usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+            model: "test-model",
+          };
+        },
+        agentVerifier: ({ repoRoot }) => {
+          void repoRoot;
+          return {
+            ok: true,
+            changedFiles: [],
+            summary: "Verified",
+            output: "",
           };
         },
       });
@@ -434,10 +432,14 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
         "paused",
         `Expected task to pause at chunk boundary, got ${result.status}`
       );
-      assert.equal(
-        result.currentMilestoneIndex,
-        2,
-        "Should have completed 2 milestones before chunk pause"
+      assert.equal(chunkTurn, 2, "Direct loop must stop at the chunk round budget");
+      assert.ok(
+        result.milestones.every((m) => m.status !== "completed"),
+        "Milestones must not be marked completed at a chunk pause"
+      );
+      assert.ok(
+        result.journal.some((j) => j.action === "chunk-complete"),
+        "Journal must record the chunk-complete pause"
       );
 
       // Check .handoff.json
@@ -459,6 +461,12 @@ describe("ITEM-2: Task-Path Functional Fix & Unified Execution Contract", () => 
         logOut.length > 0 && !logOut.includes("initial commit"),
         `Expected banked chunk commit, got: ${logOut}`
       );
+      const bankedFiles = execFileSync("git", ["show", "--name-only", "--pretty=format:", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      });
+      assert.ok(bankedFiles.includes("f1.txt"), "Banked commit must include f1.txt");
+      assert.ok(bankedFiles.includes("f2.txt"), "Banked commit must include f2.txt");
 
       // Check auto-resume targeted /api/threads/[id] with action: "resume"
       assert.ok(

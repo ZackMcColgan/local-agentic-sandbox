@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { workspacePatchFile } from "../lib/subagents/patchCore";
+import { gatewayPatchFile, WriteGateError } from "../lib/subagents/fileMutationGateway";
 import { checkCommandDialect } from "../../host-bridge/dialectGuard";
 
 describe("P2.2: Patch integrity & command-dialect guard", () => {
@@ -25,7 +25,7 @@ describe("P2.2: Patch integrity & command-dialect guard", () => {
     const filePath = path.join(tmpDir, "win.ts");
     fs.writeFileSync(filePath, "const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n", "utf8");
 
-    const res = await workspacePatchFile(tmpDir, "win.ts", [
+    const res = gatewayPatchFile(tmpDir, "win.ts", [
       { search: "const a = 1;\nconst b = 2;", replace: "const a = 10;\nconst b = 20;" },
     ]);
     assert.equal(res.status, "SUCCESS");
@@ -37,7 +37,7 @@ describe("P2.2: Patch integrity & command-dialect guard", () => {
     const filePath = path.join(tmpDir, "dollar.ts");
     fs.writeFileSync(filePath, "const price = 'PLACEHOLDER';\n", "utf8");
 
-    const res = await workspacePatchFile(tmpDir, "dollar.ts", [
+    const res = gatewayPatchFile(tmpDir, "dollar.ts", [
       { search: "'PLACEHOLDER'", replace: "'$1 $& $`'" },
     ]);
     assert.equal(res.status, "SUCCESS");
@@ -51,11 +51,14 @@ describe("P2.2: Patch integrity & command-dialect guard", () => {
     fs.writeFileSync(filePath, original, "utf8");
 
     await assert.rejects(
-      () =>
-        workspacePatchFile(tmpDir, "ast.ts", [
+      async () =>
+        gatewayPatchFile(tmpDir, "ast.ts", [
           { search: "return a + b;", replace: "return a + ;;; ((" },
         ]),
-      /AST|syntax/i
+      (err: Error) =>
+        err instanceof WriteGateError &&
+        /syntax/i.test(err.message) &&
+        (err as NodeJS.ErrnoException).code === "TS_PARSE_ERROR"
     );
     const onDisk = fs.readFileSync(filePath, "utf8");
     assert.equal(onDisk, original, "file on disk must remain untouched when AST gate rejects");
