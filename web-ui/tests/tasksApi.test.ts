@@ -46,7 +46,7 @@ describe("Phase 1 — Tasks API Route Suite", () => {
     if (tmpCheckpoints) fs.rmSync(tmpCheckpoints, { recursive: true, force: true });
   });
 
-  it("POST /api/tasks creates task manifest with SPEC.md milestones", async () => {
+  it("POST /api/tasks creates direct-mode task manifest with no planned milestones", async () => {
     const req = new Request("http://localhost:3000/api/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -63,7 +63,8 @@ describe("Phase 1 — Tasks API Route Suite", () => {
     assert.ok(data.taskId);
     createdTaskId = data.taskId;
     assert.equal(data.manifest.goal.includes("draw.io architecture diagram"), true);
-    assert.ok(data.manifest.milestones.length >= 3);
+    assert.deepEqual(data.manifest.milestones, []);
+    assert.equal(data.manifest.status, "active");
     assert.equal(data.manifest.toolchain, "node:22");
   });
 

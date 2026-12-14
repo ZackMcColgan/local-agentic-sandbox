@@ -187,9 +187,22 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       const resWithUsage = await supervisor.executeTaskWithRecovery(taskWithUsage, {
         agentModelClient: async () => {
           const u = usageSchedule[Math.min(usageCall++, usageSchedule.length - 1)];
+          const turn = usageCall;
           return {
-            content: "Done.",
-            toolCalls: [],
+            content: turn >= 3 ? "Done." : "",
+            toolCalls:
+              turn >= 3
+                ? []
+                : [
+                    {
+                      id: `usage-read-${turn}`,
+                      name: "read_file",
+                      rawArguments: JSON.stringify({
+                        path: turn === 1 ? "package.json" : "tsconfig.json",
+                      }),
+                      arguments: { path: turn === 1 ? "package.json" : "tsconfig.json" },
+                    },
+                  ],
             usage: {
               promptTokens: u.promptTokens,
               completionTokens: u.completionTokens,
@@ -208,16 +221,16 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
 
       assert.equal(resWithUsage.status, "completed");
       const rollup = store.getTokenEconomics(threadWithUsage.id);
-      assert.equal(rollup.rounds, 3, "Completed job rollup must sum rounds across milestones");
+      assert.equal(rollup.rounds, 3, "Completed job rollup must sum rounds across direct turns");
       assert.equal(
         rollup.promptTokens,
         2100,
-        "Completed job rollup must sum promptTokens across milestones"
+        "Completed job rollup must sum promptTokens across direct turns"
       );
       assert.equal(
         rollup.outputTokens,
         500,
-        "Completed job rollup must sum outputTokens across milestones"
+        "Completed job rollup must sum outputTokens across direct turns"
       );
       const loadedThread = await store.getThread(threadWithUsage.id);
       assert.equal(
@@ -236,6 +249,9 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         ...taskWithUsage,
         taskId: `task-no-usage-${Date.now()}`,
         threadId: threadNoUsage.id,
+        status: "active",
+        tokenEconomics: undefined,
+        roundPromptTokens: [],
         milestones: [
           {
             id: "M1",
@@ -256,7 +272,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
         agentModelClient: async () => ({
           content: "Done.",
           toolCalls: [],
-          usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           model: "test-model",
         }),
         agentVerifier: ({ repoRoot: _repoRoot }: { repoRoot: string }) => ({
@@ -266,7 +282,8 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
           output: "",
         }),
       });
-      // Adjusted for completion-truth guard: zero diff + zero tokens + zero justification must fail.
+      // Completion-truth guard: zero diff + zero tokens + zero justification must fail,
+      // and unreported usage stays at 0 rather than being fabricated.
       assert.equal(resNoUsage.status, "failed");
       assert.equal(resNoUsage.errorSummary, ZERO_EVIDENCE_COMPLETION_REASON);
       const zeroRollup = store.getTokenEconomics(threadNoUsage.id);
@@ -526,6 +543,7 @@ describe("Phase 1 — Supervisor & LangGraph Checkpointing Suite", () => {
       let turnCount = 0;
 
       const result = await supervisor.executeTaskWithRecovery(task, {
+        repoRoot: tmpRepo,
         agentModelClient: async (req) => {
           turnCount += 1;
           if (req.messages.length === 2) {

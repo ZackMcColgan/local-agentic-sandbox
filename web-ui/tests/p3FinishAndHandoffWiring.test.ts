@@ -25,6 +25,7 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
             id: "M1",
             title: "First milestone",
             description: "Do M1",
+            plannedFiles: ["missing-artifact.ts"],
             acceptanceCriteria: [{ id: "AC-1", assertion: "M1 done" }],
             status: "pending",
             builderIterations: 0,
@@ -77,6 +78,14 @@ describe("P3.2 / P3.3: Supervisor finishVerificationGate & milestoneHandoff wiri
           j.action?.includes("Finish verification gate blocked completion")
         ),
         "Journal must record finish verification gate block"
+      );
+      assert.ok(
+        result.errorSummary?.includes("Claimed artifact missing: missing-artifact.ts"),
+        `Expected missing-artifact reason, got: ${result.errorSummary}`
+      );
+      assert.ok(
+        result.milestones.every((m) => m.status !== "completed"),
+        "Milestones must not be marked completed when finish verification blocks"
       );
 
       // Now verify that finishVerificationGate.ts does not interpolate baseCommit into execSync

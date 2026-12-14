@@ -48,16 +48,17 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
         receivedManifest !== null,
         "executeTaskWithRecovery must receive a generated manifest"
       );
-      assert.ok(
-        Array.isArray(receivedManifest.milestones) && receivedManifest.milestones.length > 0,
-        "Manifest must contain planned milestones"
-      );
+      // Direct mode: the whole goal runs in one agent loop, so the manifest
+      // carries no planned milestones.
+      assert.deepEqual(receivedManifest.milestones, []);
+      assert.equal(receivedManifest.status, "active");
+      assert.ok(receivedManifest.goal.includes("weather"));
     } finally {
       OvernightSupervisor.prototype.executeTaskWithRecovery = originalExecute;
     }
   });
 
-  it("Case 2: Milestones progress (M1 leaves pending, builderIterations > 0)", async () => {
+  it("Case 2: Direct run progresses milestones (M1 leaves pending, builderIterations > 0)", async () => {
     const supervisor = new OvernightSupervisor();
     const manifest: TaskManifest = {
       taskId: `test-weather-progress-${Date.now()}`,
