@@ -7,6 +7,7 @@
  * Runs runTestGate (same import path and call signature as verifier.ts) and
  * prints the JSON-serialized outcome to stdout, then exits 0.
  */
+import fs from "node:fs";
 import { runTestGate } from "../testGate";
 
 interface RunGateChildArgs {
@@ -40,13 +41,15 @@ function main(): void {
     changedFiles,
   });
 
-  process.stdout.write(JSON.stringify(outcome));
+  // Synchronous write on its own line: the parent parses the last stdout
+  // line, and an async pipe write could be truncated by the exit below.
+  fs.writeSync(1, `\n${JSON.stringify(outcome)}\n`);
 }
 
 try {
   main();
 } catch (error) {
-  process.stderr.write(error instanceof Error ? error.message : String(error));
+  fs.writeSync(2, error instanceof Error ? error.message : String(error));
   process.exit(1);
 } finally {
   // The task contract requires a zero exit code after printing the result.

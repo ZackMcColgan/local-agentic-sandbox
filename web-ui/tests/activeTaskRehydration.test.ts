@@ -188,28 +188,20 @@ test("Fix 4 — Active Task Rehydration & Refresh Durability Suite", async (t) =
           "Supervisor registry must also release abort controller"
         );
 
-        // Verify real git milestone commit landed inside the isolated temp repo
+        // The direct executor runs against an unreachable model endpoint
+        // (127.0.0.1:1 above), so execution settles by failing: the slot
+        // release asserted above must happen on the failure path too, and
+        // no commit may land in the isolated temp repo. (The retired
+        // tower executor's FAST_GRAPH_TEST fallback used to synthesize a
+        // milestone commit here; the direct loop has no such fallback.)
         const finalTempHead = execFileSync("git", ["rev-parse", "HEAD"], {
           cwd: tmpWorkspace,
           encoding: "utf8",
         }).trim();
-        assert.notStrictEqual(
+        assert.strictEqual(
           finalTempHead,
           initialTempHead,
-          "Expected milestone commit to advance HEAD in isolated temp repo"
-        );
-        const latestSubject = execFileSync("git", ["log", "-n", "1", "--format=%s"], {
-          cwd: tmpWorkspace,
-          encoding: "utf8",
-        }).trim();
-        assert.ok(
-          latestSubject.includes("feat: complete milestone M1 - Create hello.txt"),
-          `Expected milestone commit in temp repo, got: ${latestSubject}`
-        );
-        assert.strictEqual(
-          fs.existsSync(path.join(tmpWorkspace, "hello.txt")),
-          true,
-          "Expected hello.txt inside isolated temp repo"
+          "Failed execution must not advance HEAD in isolated temp repo"
         );
       } finally {
         Object.entries(prevEnv).forEach(([k, v]) => {

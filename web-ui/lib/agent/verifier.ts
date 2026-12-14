@@ -34,8 +34,8 @@ export interface VerifyAgentWorkInput {
   finalMessage?: string;
   /** Optional explicit hint from the finish tool that no file changes were required. */
   noChangesNeeded?: boolean;
-  /** Optional override for unit tests that stub the gate; defaults to real runTestGate. */
-  testGateRunner?: (options: TestGateOptions) => TestGateOutcome;
+  /** Optional override for unit tests that stub the gate; defaults to the child-process gate. */
+  testGateRunner?: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome>;
 }
 
 /**
@@ -252,12 +252,6 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
 }
 
 /**
- * External completion verifier for the agent loop.
- * - Gathers changed files via git status --porcelain + git diff --name-only <baseSha>.
- * - Zero changes fails unless the model's final message states no changes are needed.
- * - Otherwise runs runTestGate({ repoRoot, changedFiles }) and formats the result.
- */
-/**
  * Runs the test gate in a child process so its memory footprint (and any
  * crashes) is isolated from this process. Falls back to the in-process
  * runTestGate on any failure to spawn or parse the child's result.
@@ -278,7 +272,27 @@ export async function runGateInChild(options: TestGateOptions): Promise<TestGate
   }
 }
 
-export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationResult {
+/**
+ * External completion verifier for the agent loop.
+ * - Gathers changed files via git status --porcelain + git diff --name-only <baseSha>.
+ * - Zero changes fails unless the model's final message states no changes are needed.
+ * - Otherwise runs the test gate for { repoRoot, changedFiles } and formats the result.
+ *
+ * Async because the gate runs in a child process: the caller must await it
+ * (blocking the event loop waiting for the child would deadlock, since the
+ * child's completion is delivered through that same event loop).
+ * Verifications are serialized process-wide so parallel agent loops cannot
+ * run heap-capped gate children concurrently.
+ */
+export async function verifyAgentWork(
+  input: VerifyAgentWorkInput
+): Promise<AgentVerificationResult> {
+  return withVerificationLock(() => verifyAgentWorkLocked(input));
+}
+
+async function verifyAgentWorkLocked(
+  input: VerifyAgentWorkInput
+): Promise<AgentVerificationResult> {
   const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
   if (changedFiles.length === 0) {
@@ -308,59 +322,27 @@ export function verifyAgentWork(input: VerifyAgentWorkInput): AgentVerificationR
     if (!fs.existsSync(dest) && fs.existsSync(seed)) fs.copyFileSync(seed, dest);
   } catch {}
 
-  // The child-process runner returns a promise; sync test stubs resolve too.
-  const gateRunner: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome> =
-    input.testGateRunner ?? runGateInChild;
-  const gatePromise = Promise.resolve(
-    gateRunner({
-      repoRoot: input.repoRoot,
-      changedFiles,
-    })
-  ).then((outcome) => {
-    if (outcome.status === "passed") {
-      return {
-        ok: true,
-        changedFiles,
-        summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
-        output: "",
-        testGatePassed: true,
-      };
-    }
-
-    const failureOutput = formatGateFailureOutput(outcome);
-    return {
-      ok: false,
-      changedFiles,
-      summary: outcome.error || "Test gate verification failed.",
-      output: failureOutput,
-    };
+  const gateRunner = input.testGateRunner ?? runGateInChild;
+  const outcome = await gateRunner({
+    repoRoot: input.repoRoot,
+    changedFiles,
   });
 
-  return buildSyncResult(gatePromise);
-}
-
-/**
- * Blocks the current event loop until `promise` settles and returns its
- * value. Required so verifyAgentWork can await the child-process gate
- * runner while keeping a synchronous return type for existing callers.
- */
-function buildSyncResult<T>(promise: Promise<T>): T {
-  let settled = false;
-  let resolved: T | undefined;
-  let rejected: unknown;
-  promise.then(
-    (value) => {
-      settled = true;
-      resolved = value;
-    },
-    (error) => {
-      settled = true;
-      rejected = error;
-    }
-  );
-  while (!settled) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  if (outcome.status === "passed") {
+    return {
+      ok: true,
+      changedFiles,
+      summary: `Verified ${changedFiles.length} changed file(s) (${outcome.passed} passed, ${outcome.failed} failed).`,
+      output: "",
+      testGatePassed: true,
+    };
   }
-  if (rejected !== undefined) throw rejected;
-  return resolved as T;
+
+  const failureOutput = formatGateFailureOutput(outcome);
+  return {
+    ok: false,
+    changedFiles,
+    summary: outcome.error || "Test gate verification failed.",
+    output: failureOutput,
+  };
 }
