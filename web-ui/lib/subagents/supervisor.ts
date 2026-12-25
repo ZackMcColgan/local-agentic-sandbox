@@ -1128,20 +1128,20 @@ export class OvernightSupervisor {
           task.errorSummary = `Exceeded ${MAX_CONSECUTIVE_UNPROGRESSED_RESUMES} unprogressed recovery attempts: ${errMsg}`;
           task.parkedReason = task.errorSummary;
           task.completedAt = nowIso;
-        } else {
-          task.status = "crashed" as TaskStatus;
-          task.errorSummary = errMsg;
-          task.parkedReason = errMsg;
+          task.journal.push({
+            timestamp: nowIso,
+            role: "supervisor",
+            action: "direct:exception",
+            message: task.errorSummary,
+          });
+          this.saveCheckpoint(task);
+          console.log(
+            `[task:${task.taskId}] phase=exception status=${task.status} reason=${errMsg}`
+          );
+          return task;
         }
-        task.journal.push({
-          timestamp: nowIso,
-          role: "supervisor",
-          action: "direct:exception",
-          message: task.errorSummary || errMsg,
-        });
-        this.saveCheckpoint(task);
-        console.log(`[task:${task.taskId}] phase=exception status=${task.status} reason=${errMsg}`);
-        return task;
+        // Preserve existing executor-failure parking/ambiguity contract in the outer catch.
+        throw loopErr;
       }
 
       if (isPaused()) {
