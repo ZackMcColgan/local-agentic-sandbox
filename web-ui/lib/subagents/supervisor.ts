@@ -1024,6 +1024,7 @@ export class OvernightSupervisor {
             tokenLogPath: path.join(this.checkpointDirectory, `${task.taskId}-tokens.jsonl`),
             checkpointDir: this.checkpointDirectory,
             taskId: task.taskId,
+            collectHostEvidence: () => task.evidenceArtifacts,
             ...(existingRecoveryState ? { resumeState: existingRecoveryState } : {}),
             ...(options?.agentOptions || {}),
             hostAccess: hostAccessAllowed,

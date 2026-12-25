@@ -668,7 +668,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const resumeState = options.resumeState;
   const recoveryCheckpointDir = options.checkpointDir;
   const recoveryTaskId = options.taskId ?? resumeState?.taskId;
-  const retryBackoffMs = options.retryBackoffMs ?? DEFAULT_TRANSIENT_RETRY_BACKOFF_MS;
+  const fastTestMode =
+    process.env.FAST_GRAPH_TEST === "1" || process.env.FAST_GRAPH_TEST === "true";
+  const retryBackoffMs =
+    options.retryBackoffMs ?? (fastTestMode ? [] : DEFAULT_TRANSIENT_RETRY_BACKOFF_MS);
   const hostToolsEnabled = isDirectHostToolsEnabled({
     scope: options.scope,
     hostAccess: options.hostAccess,
