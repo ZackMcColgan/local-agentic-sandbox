@@ -4,8 +4,25 @@ import type { AgentMessage } from "./modelClient";
 
 export const REPO_INSTRUCTIONS_CAP_CHARS = 2_000;
 export const COMPACTION_THRESHOLD_CHARS = 32_000;
+export const DEFAULT_HOST_COMPACTION_THRESHOLD_CHARS = 240_000;
 export const COMPACTION_KEEP_RECENT_TURNS = 6;
 export const COMPACTION_REARM_DELTA_CHARS = 8_000;
+export const COMMAND_ARGS_COMPACT_MIN_CHARS = 1_200;
+
+/**
+ * Computes a KV-cache-preserving Tier 1 compaction threshold scaled to 60% of
+ * the engine context window (~4 chars/token), clamped >= COMPACTION_THRESHOLD_CHARS.
+ */
+export function resolveCompactionThresholdChars(contextWindowTokens?: number): number {
+  if (
+    typeof contextWindowTokens === "number" &&
+    Number.isFinite(contextWindowTokens) &&
+    contextWindowTokens > 0
+  ) {
+    return Math.max(COMPACTION_THRESHOLD_CHARS, Math.floor(contextWindowTokens * 4 * 0.6));
+  }
+  return DEFAULT_HOST_COMPACTION_THRESHOLD_CHARS;
+}
 
 const DEFAULT_REPO_INSTRUCTIONS = [
   "Repository layout:",
@@ -66,8 +83,9 @@ export function buildAgentSystemPrompt(
       "",
       "Rules:",
       `1. Keep a progress file (${progressFile}) updated with completed steps, current state, and next action.`,
-      "2. Work directly, read before editing, and verify your changes via host_run_powershell.",
+      "2. Work directly, read before editing, and verify your changes via host_run_powershell. Prefer host_write_file or [IO.File]::WriteAllText(..., [Text.UTF8Encoding]::new($false)) to avoid UTF-8 BOM.",
       "3. Collect concrete evidence (changed file paths, test output, or screenshots) before finishing.",
+      "4. Bound every verification/browser script: set explicit timeouts (page.setDefaultTimeout(20000), global watchdog timer <=180s exiting 124), always close browsers in try/finally, and flush per-case progress lines.",
       "",
       "Completion:",
       "When finished and verified, call the finish tool (or stop calling tools) with a concise summary and evidence of what changed.",
@@ -100,8 +118,16 @@ export function measureMessagesChars(messages: readonly AgentMessage[]): number 
 }
 
 const COMPACTED_STUB_RE = /^\[compacted: .+ -> (?:ok|error), \d+ chars\]$/;
-const COMPACTED_ARGS_STUB_RE = /^\[compacted: (?:write_file|edit_file) .+, \d+ bytes, \d+ lines\]$/;
-const FILE_MUTATION_TOOL_NAMES = new Set(["write_file", "edit_file"]);
+const COMPACTED_ARGS_STUB_RE =
+  /^\[compacted: (?:write_file|edit_file|host_write_file|host_replace_string) .+, \d+ bytes, \d+ lines\]$/;
+const COMPACTED_COMMAND_STUB_RE = /^\[compacted: (?:host_run_powershell|run_command), \d+ chars,/;
+const FILE_MUTATION_TOOL_NAMES = new Set([
+  "write_file",
+  "edit_file",
+  "host_write_file",
+  "host_replace_string",
+]);
+const COMMAND_TOOL_NAMES = new Set(["host_run_powershell", "run_command"]);
 
 function inferToolStatus(content: string): "ok" | "error" {
   if (
@@ -157,23 +183,51 @@ function buildCompactedMutationArgs(
   rawPath: string,
   parsed: Record<string, unknown>
 ): string {
-  if (toolName === "write_file") {
+  if (toolName === "write_file" || toolName === "host_write_file") {
     const content = typeof parsed.content === "string" ? parsed.content : "";
     const bytes = Buffer.byteLength(content, "utf8");
     const lines = countTextLines(content);
     return JSON.stringify({
       path: rawPath,
-      content: `[compacted: write_file ${rawPath}, ${bytes} bytes, ${lines} lines]`,
+      content: `[compacted: ${toolName} ${rawPath}, ${bytes} bytes, ${lines} lines]`,
     });
   }
-  const oldStr = typeof parsed.old_string === "string" ? parsed.old_string : "";
-  const newStr = typeof parsed.new_string === "string" ? parsed.new_string : "";
+  const oldStr =
+    typeof parsed.old_string === "string"
+      ? parsed.old_string
+      : typeof parsed.oldString === "string"
+        ? parsed.oldString
+        : "";
+  const newStr =
+    typeof parsed.new_string === "string"
+      ? parsed.new_string
+      : typeof parsed.newString === "string"
+        ? parsed.newString
+        : "";
   const bytes = Buffer.byteLength(oldStr, "utf8") + Buffer.byteLength(newStr, "utf8");
   const lines = countTextLines(oldStr) + countTextLines(newStr);
   return JSON.stringify({
     path: rawPath,
-    edit: `[compacted: edit_file ${rawPath}, ${bytes} bytes, ${lines} lines]`,
+    edit: `[compacted: ${toolName} ${rawPath}, ${bytes} bytes, ${lines} lines]`,
   });
+}
+
+function tryCompactCommandArgs(toolName: string, rawArgs: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(rawArgs);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    const command = typeof record.command === "string" ? record.command : "";
+    if (command.length <= COMMAND_ARGS_COMPACT_MIN_CHARS) return null;
+    if (COMPACTED_COMMAND_STUB_RE.test(command)) return null;
+    const preview = command.replace(/\s+/g, " ").trim().slice(0, 120);
+    return JSON.stringify({
+      ...record,
+      command: `[compacted: ${toolName}, ${command.length} chars, preview: ${preview}]`,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function isPairedToolCallError(
@@ -316,6 +370,23 @@ export function compactAgentMessages(
       for (let c = 0; c < msg.tool_calls.length; c++) {
         const tc = msg.tool_calls[c];
         const toolName = tc.function?.name || "";
+        if (COMMAND_TOOL_NAMES.has(toolName) && isOlderThanWindow) {
+          const stubbedCmd = tryCompactCommandArgs(toolName, tc.function.arguments);
+          if (stubbedCmd) {
+            if (!updatedToolCalls) {
+              updatedToolCalls = msg.tool_calls.slice();
+            }
+            updatedToolCalls[c] = {
+              ...tc,
+              function: {
+                ...tc.function,
+                arguments: stubbedCmd,
+              },
+            };
+            compactedCount += 1;
+          }
+          continue;
+        }
         if (!FILE_MUTATION_TOOL_NAMES.has(toolName)) continue;
         const isSuperseded = supersededCalls.has(`${i}:${c}`);
         if (!isSuperseded && !isOlderThanWindow) continue;
@@ -365,6 +436,122 @@ export function compactAgentMessages(
     compactedCount,
     totalChars,
     ...(compactedCount > 0 ? { nextRearmFloorChars: totalChars + rearmDeltaChars } : {}),
+    deferredForPrefixCache: false,
+  };
+}
+
+export interface EmergencyCompactionOptions {
+  progressFile?: string;
+  targetMaxChars?: number;
+  rearmDeltaChars?: number;
+  mutatedPaths?: readonly string[];
+}
+
+/**
+ * Tier 2 emergency rolling compaction invoked only when prompt context still
+ * exceeds the per-round token budget after Tier 1 compaction.
+ * Step 1: Compact with keepRecentTurns = 2 (ignoring rearm floor).
+ * Step 2: If still above targetMaxChars, fold messages between messages[1] and
+ *         the last 2 assistant/tool turn groups into a single deterministic
+ *         [COMPACTED HISTORY DIGEST] user message.
+ */
+export function emergencyCompactAgentMessages(
+  messages: readonly AgentMessage[],
+  options: EmergencyCompactionOptions = {}
+): CompactionResult {
+  const rearmDeltaChars = options.rearmDeltaChars ?? COMPACTION_REARM_DELTA_CHARS;
+  const progressFile = options.progressFile?.trim() || "progress.md";
+  const targetMaxChars =
+    typeof options.targetMaxChars === "number" &&
+    Number.isFinite(options.targetMaxChars) &&
+    options.targetMaxChars > 0
+      ? Math.floor(options.targetMaxChars)
+      : COMPACTION_THRESHOLD_CHARS;
+
+  const step1 = compactAgentMessages(messages, {
+    thresholdChars: 0,
+    keepRecentTurns: 2,
+    rearmFloorChars: 0,
+    rearmDeltaChars,
+  });
+
+  if (step1.totalChars <= targetMaxChars) {
+    return {
+      ...step1,
+      nextRearmFloorChars: step1.totalChars + rearmDeltaChars,
+    };
+  }
+
+  const base = step1.messages;
+  const assistantIndices: number[] = [];
+  for (let i = 2; i < base.length; i++) {
+    if (base[i].role === "assistant") {
+      assistantIndices.push(i);
+    }
+  }
+  if (assistantIndices.length <= 2) {
+    return {
+      messages: [...base],
+      compactedCount: step1.compactedCount,
+      totalChars: step1.totalChars,
+      nextRearmFloorChars: step1.totalChars + rearmDeltaChars,
+    };
+  }
+
+  const keepFromIdx = assistantIndices[assistantIndices.length - 2];
+  const folded = base.slice(2, keepFromIdx);
+  if (folded.length === 0) {
+    return {
+      messages: [...base],
+      compactedCount: step1.compactedCount,
+      totalChars: step1.totalChars,
+      nextRearmFloorChars: step1.totalChars + rearmDeltaChars,
+    };
+  }
+
+  const mutatedSet = new Set<string>(options.mutatedPaths || []);
+  const toolSummaries: string[] = [];
+  const toolNameByCallId = buildToolNameIndex(folded);
+
+  for (const msg of folded) {
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        const name = tc.function?.name || "";
+        if (!FILE_MUTATION_TOOL_NAMES.has(name)) continue;
+        const parsed = parseMutationToolArgs(tc.function.arguments);
+        if (parsed?.path) mutatedSet.add(parsed.path);
+      }
+    } else if (msg.role === "tool") {
+      const name = msg.name || toolNameByCallId.get(msg.tool_call_id) || "tool";
+      const status = inferToolStatus(msg.content);
+      const firstLine = msg.content.split(/\r?\n/)[0]?.slice(0, 120) || status;
+      toolSummaries.push(`- ${name} [${status}]: ${firstLine}`);
+    }
+  }
+
+  const mutatedList = Array.from(mutatedSet).slice(-30);
+  const recentSummaries = toolSummaries.slice(-10);
+  const digestLines = [
+    "[COMPACTED HISTORY DIGEST]",
+    `Earlier turns were rolled up to keep running inside the context window. Read ${progressFile} for full current state if needed.`,
+    ...(mutatedList.length > 0
+      ? [`Mutated files (${mutatedList.length}): ${mutatedList.join(", ")}`]
+      : []),
+    ...(recentSummaries.length > 0 ? ["Recent tool outcomes:", ...recentSummaries] : []),
+  ];
+
+  const nextMessages: AgentMessage[] = [
+    base[0],
+    base[1],
+    { role: "user", content: digestLines.join("\n") },
+    ...base.slice(keepFromIdx),
+  ];
+  const totalChars = measureMessagesChars(nextMessages);
+  return {
+    messages: nextMessages,
+    compactedCount: step1.compactedCount + folded.length,
+    totalChars,
+    nextRearmFloorChars: totalChars + rearmDeltaChars,
     deferredForPrefixCache: false,
   };
 }

@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   recordBuilderActivity,
   type BuilderActivityHeartbeat,
@@ -38,8 +40,16 @@ import {
   compactAgentMessages,
   COMPACTION_KEEP_RECENT_TURNS,
   COMPACTION_REARM_DELTA_CHARS,
-  COMPACTION_THRESHOLD_CHARS,
+  emergencyCompactAgentMessages,
+  resolveCompactionThresholdChars,
 } from "./context";
+import {
+  extractEvidencePathCandidates,
+  inferHostWorkspaceRoot,
+  probeHostWorkspaceState,
+  verifyHostEvidencePaths,
+  type HostWorkspaceSnapshot,
+} from "./hostProgress";
 import {
   collectChangedFiles,
   collectHostEvidenceItems,
@@ -50,15 +60,22 @@ import {
   type VerifyAgentWorkInput,
 } from "./verifier";
 
+/** @deprecated Opt-in only; no blunt wall-clock kill is applied by default. */
 export const DEFAULT_AGENT_MAX_DURATION_MS = 30 * 60 * 1000;
 export const DEFAULT_AGENT_TURN_BUDGET_TOKENS = CHAT_CONTEXT_BUDGET_TOKENS;
 export const DEFAULT_MAX_IDENTICAL_REPEATS = 3;
+export const DEFAULT_MAX_CYCLE_REPEATS = 3;
+export const DEFAULT_MAX_IDENTICAL_ERROR_REPEATS = 4;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
 export const DEFAULT_AGENT_STALE_TURNS = 5;
-export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 12;
+export const DEFAULT_AGENT_PROGRESS_NUDGE_TURNS = 12;
+export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 24;
 
 export interface AgentRunUsage extends AgentUsage {
   roundPromptTokens: number[];
+  cachedTokens: number;
+  reasoningTokens: number;
+  compactions: number;
   model?: string;
 }
 
@@ -94,7 +111,10 @@ export interface AgentLoopEvent {
   message: string;
   toolName?: string;
   targetPath?: string;
+  commandPreview?: string;
+  cwd?: string;
   ok?: boolean;
+  compactions?: number;
 }
 
 export interface AgentStreamEmitterOptions {
@@ -121,10 +141,18 @@ export interface AgentLoopOptions {
   isSubagent?: boolean;
   /** Optional host bridge executor override for tests/DI (defaults to hostMode.executeHostTool). */
   hostToolExecutor?: HostToolExecutor;
+  /** Optional explicit Windows host workspace root for read-only progress probing. */
+  hostWorkspaceRoot?: string;
+  /** When true on HOST scope, finish requires verified evidence (in-loop retry feedback before blocking). */
+  evidenceRequired?: boolean;
   /** Structured evidence artifacts recorded on the task (counts as progress/completion evidence for HOST scope). */
   evidenceArtifacts?: EvidenceArtifacts | null;
   /** Optional dynamic host progress/evidence collector (e.g. host file diffs or evidence artifacts outside the worktree). */
   collectHostEvidence?: () => readonly string[] | EvidenceArtifacts | null | undefined;
+  /** Optional JSONL path for per-turn durable token telemetry. */
+  tokenLogPath?: string;
+  /** Optional physical context window tokens for scaling KV-aware compaction threshold. */
+  contextWindowTokens?: number;
   /** Model client override (defaults to OpenAI-compatible POST /v1/chat/completions client). */
   modelClient?: AgentModelClient;
   /** Model name override. */
@@ -142,21 +170,24 @@ export interface AgentLoopOptions {
   /** Optional heartbeat callback fired during long-running tool calls. */
   onHeartbeat?: (toolName: string, elapsedMs: number) => void;
   /** Optional per-turn usage callback for live token telemetry. */
-  onUsage?: (usage: AgentUsage & { model?: string; turn: number }) => void;
+  onUsage?: (usage: AgentUsage & { model?: string; turn: number; compactions?: number }) => void;
   /** Cancellation signal. */
   signal?: AbortSignal;
   /** Optional environment overrides for budgets/sampling. */
   env?: Record<string, string | undefined>;
   /** Required progress file path passed into the system prompt (default: progress.md). */
   progressFile?: string;
-  /** Optional explicit turn cap (no blunt default cap; runs until finished, no-progress/repetition kill, or hard time ceiling). */
+  /** Optional explicit turn cap (no blunt default cap). */
   maxTurns?: number;
-  /** Hard wall-clock time ceiling in ms (default: 30 minutes). */
+  /** Optional opt-in wall-clock time ceiling in ms (no default kill). */
   maxDurationMs?: number;
   turnBudgetTokens?: number;
   maxIdenticalRepeats?: number;
+  maxCycleRepeats?: number;
+  maxIdenticalErrorRepeats?: number;
   maxVerifyFailures?: number;
   staleTurns?: number;
+  progressNudgeTurns?: number;
   idleBlockTurns?: number;
   compactionThresholdChars?: number;
   compactionKeepRecentTurns?: number;
@@ -214,6 +245,60 @@ function extractTargetPath(call: AgentToolCall): string | undefined {
   return typeof candidate === "string" && candidate.trim().length > 0
     ? candidate.trim()
     : undefined;
+}
+
+function extractCommandPreview(call: AgentToolCall): string | undefined {
+  if (call.name !== "host_run_powershell" && call.name !== "run_command") return undefined;
+  const cmd = call.arguments?.command;
+  if (typeof cmd !== "string") return undefined;
+  const collapsed = cmd.replace(/\s+/g, " ").trim();
+  return collapsed ? collapsed.slice(0, 240) : undefined;
+}
+
+function extractCwd(call: AgentToolCall): string | undefined {
+  const candidate = call.arguments?.cwd;
+  return typeof candidate === "string" && candidate.trim().length > 0
+    ? candidate.trim()
+    : undefined;
+}
+
+function formatToolResultSummary(output: string): string {
+  const lines = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  if (/^exit=\d+$/.test(lines[0]) && lines.length > 1) {
+    return `${lines[0]} ${lines[1]}`.slice(0, 200);
+  }
+  if (lines[0].startsWith("TIMEOUT after ") && lines.length > 1) {
+    const body = lines.find(
+      (line) => !line.startsWith("TIMEOUT after ") && !/^exit=-?\d+$/.test(line)
+    );
+    return body ? `${lines[0]} ${body}`.slice(0, 200) : lines[0].slice(0, 200);
+  }
+  return lines[0].slice(0, 200);
+}
+
+function buildTraceArgs(event: AgentLoopEvent): Record<string, unknown> {
+  return {
+    ...(event.targetPath ? { path: event.targetPath } : {}),
+    ...(event.commandPreview ? { command: event.commandPreview } : {}),
+    ...(event.cwd ? { cwd: event.cwd } : {}),
+  };
+}
+
+function appendTokenLogLine(
+  tokenLogPath: string | undefined,
+  record: Record<string, unknown>
+): void {
+  if (!tokenLogPath) return;
+  try {
+    fs.mkdirSync(path.dirname(tokenLogPath), { recursive: true });
+    fs.appendFileSync(tokenLogPath, `${JSON.stringify(record)}\n`, "utf8");
+  } catch {
+    // Non-fatal telemetry write failure
+  }
 }
 
 function mapAgentEventToPhase(event: AgentLoopEvent): {
@@ -324,7 +409,7 @@ export function createAgentStreamEmitter(
       touchActiveTurn(threadId, threadsDirectory);
     }
 
-    const updateTraceResult = (toolName: string, targetPath?: string) => {
+    const updateTraceResult = (toolName: string) => {
       let matchIdx = -1;
       for (let i = traces.length - 1; i >= 0; i--) {
         if (traces[i].status === "running" && traces[i].tool === toolName) {
@@ -355,7 +440,7 @@ export function createAgentStreamEmitter(
       } else {
         traces.push({
           tool: toolName,
-          args: targetPath ? { path: targetPath } : {},
+          args: buildTraceArgs(event),
           result: summary,
           durationMs: 0,
           timestamp: hb.lastActivityAt,
@@ -372,7 +457,7 @@ export function createAgentStreamEmitter(
         runningStartMs.set(idx, Date.now());
         traces.push({
           tool: event.toolName || "tool",
-          args: event.targetPath ? { path: event.targetPath } : {},
+          args: buildTraceArgs(event),
           result: null,
           durationMs: 0,
           timestamp: hb.lastActivityAt,
@@ -382,7 +467,7 @@ export function createAgentStreamEmitter(
         break;
       }
       case "tool_result":
-        updateTraceResult(event.toolName || "tool", event.targetPath);
+        updateTraceResult(event.toolName || "tool");
         break;
       case "verify":
         updateTraceResult("verifier");
@@ -477,7 +562,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     Number.isFinite(options.maxDurationMs) &&
     options.maxDurationMs > 0
       ? options.maxDurationMs
-      : parsePositiveIntEnv(env.AGENT_MAX_DURATION_MS, DEFAULT_AGENT_MAX_DURATION_MS);
+      : env.AGENT_MAX_DURATION_MS && env.AGENT_MAX_DURATION_MS.trim().length > 0
+        ? parsePositiveIntEnv(env.AGENT_MAX_DURATION_MS, 0) || undefined
+        : undefined;
   const turnBudgetTokens =
     options.turnBudgetTokens ??
     parsePositiveIntEnv(
@@ -485,17 +572,33 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       DEFAULT_AGENT_TURN_BUDGET_TOKENS
     );
   const maxIdenticalRepeats = options.maxIdenticalRepeats ?? DEFAULT_MAX_IDENTICAL_REPEATS;
+  const maxCycleRepeats = options.maxCycleRepeats ?? DEFAULT_MAX_CYCLE_REPEATS;
+  const maxIdenticalErrorRepeats =
+    options.maxIdenticalErrorRepeats ?? DEFAULT_MAX_IDENTICAL_ERROR_REPEATS;
   const maxVerifyFailures = options.maxVerifyFailures ?? DEFAULT_MAX_VERIFY_FAILURES;
   const staleTurnsThreshold =
     options.staleTurns ?? parsePositiveIntEnv(env.AGENT_STALE_TURNS, DEFAULT_AGENT_STALE_TURNS);
+  const progressNudgeTurns =
+    options.progressNudgeTurns ??
+    parsePositiveIntEnv(env.AGENT_PROGRESS_NUDGE_TURNS, DEFAULT_AGENT_PROGRESS_NUDGE_TURNS);
   const idleBlockTurns =
     options.idleBlockTurns ??
     parsePositiveIntEnv(env.AGENT_IDLE_BLOCK_TURNS, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
-  const compactionThresholdChars = options.compactionThresholdChars ?? COMPACTION_THRESHOLD_CHARS;
+  const compactionThresholdChars =
+    options.compactionThresholdChars ??
+    (env.AGENT_COMPACTION_THRESHOLD_CHARS && env.AGENT_COMPACTION_THRESHOLD_CHARS.trim().length > 0
+      ? parsePositiveIntEnv(
+          env.AGENT_COMPACTION_THRESHOLD_CHARS,
+          resolveCompactionThresholdChars(options.contextWindowTokens ?? turnBudgetTokens)
+        )
+      : resolveCompactionThresholdChars(options.contextWindowTokens ?? turnBudgetTokens));
   const compactionKeepRecentTurns =
     options.compactionKeepRecentTurns ?? COMPACTION_KEEP_RECENT_TURNS;
   const compactionRearmDeltaChars =
-    options.compactionRearmDeltaChars ?? COMPACTION_REARM_DELTA_CHARS;
+    options.compactionRearmDeltaChars ??
+    Math.max(COMPACTION_REARM_DELTA_CHARS, Math.floor(compactionThresholdChars * 0.15));
+  const progressFile = options.progressFile?.trim() || "progress.md";
+  const hostProbeEnabled = env.AGENT_HOST_PROGRESS_PROBE !== "false";
   const loopStartedAt = Date.now();
 
   const modelClient =
@@ -530,6 +633,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     promptTokens: 0,
     completionTokens: 0,
     totalTokens: 0,
+    cachedTokens: 0,
+    reasoningTokens: 0,
+    compactions: 0,
     roundPromptTokens: [],
     model: options.model,
   };
@@ -537,6 +643,44 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const isHostScope = options.scope === "HOST";
   const hostMutatedPaths = new Set<string>();
   const hostMutationDigests = new Map<string, string>();
+  const hostEvidenceCandidates = new Set<string>();
+  let observedHostCwd = options.hostWorkspaceRoot || inferHostWorkspaceRoot(options.taskGoal);
+  let lastHostSnapshot: HostWorkspaceSnapshot | null = null;
+  let hostBaseSha: string | undefined;
+
+  const canProbeHost = (): boolean =>
+    isHostScope &&
+    hostToolsEnabled &&
+    hostProbeEnabled &&
+    Boolean(options.hostToolExecutor && observedHostCwd);
+
+  const refreshHostSnapshot = async (): Promise<HostWorkspaceSnapshot | null> => {
+    if (!canProbeHost() || !options.hostToolExecutor || !observedHostCwd) return null;
+    const snap = await probeHostWorkspaceState({
+      hostToolsEnabled,
+      hostWorkspaceRoot: observedHostCwd,
+      progressFile,
+      hostToolExecutor: options.hostToolExecutor,
+    });
+    if (snap) {
+      lastHostSnapshot = snap;
+      if (!hostBaseSha && snap.gitHead) {
+        hostBaseSha = snap.gitHead;
+      }
+      if (snap.progressFileExists && snap.progressFilePath) {
+        hostEvidenceCandidates.add(snap.progressFilePath);
+      }
+      for (const entry of snap.gitChangedFiles) {
+        const cleanRel = entry.split(":")[0]?.trim();
+        if (cleanRel) hostEvidenceCandidates.add(cleanRel);
+      }
+    }
+    return snap;
+  };
+
+  if (canProbeHost()) {
+    await refreshHostSnapshot();
+  }
 
   const readCurrentHostEvidence = (): string[] => {
     const mutated = Array.from(hostMutatedPaths);
@@ -586,7 +730,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     const digests = Array.from(hostMutationDigests.entries()).sort(([a], [b]) =>
       a.localeCompare(b)
     );
-    if (items.length === 0 && digests.length === 0) {
+    const snapHash = lastHostSnapshot?.snapshotHash || "";
+    if (items.length === 0 && digests.length === 0 && !snapHash) {
       return worktreeHash;
     }
     const hash = crypto.createHash("sha256");
@@ -603,6 +748,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       hash.update(mutDigest, "utf8");
       hash.update("\0");
     }
+    if (snapHash) {
+      hash.update("\0SNAP\0");
+      hash.update(snapHash, "utf8");
+    }
     return hash.digest("hex");
   };
 
@@ -610,6 +759,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let verifyFailures = 0;
   let lastCallSignature: string | null = null;
   let identicalRepeatCount = 0;
+  const recentCallSignatures: string[] = [];
+  let lastErrorSignature: string | null = null;
+  let identicalErrorCount = 0;
+  let nudgeSentForIdleWindow = false;
   let lastMeasuredPromptTokens: number | undefined;
   let compactionRearmFloorChars = 0;
   let lastSnapshotHash = computeProgressSnapshotHash();
@@ -619,13 +772,49 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     finalMessage: string,
     noChangesNeeded?: boolean
   ): Promise<{ done: AgentRunResult } | { verification: AgentVerificationResult }> => {
-    const hostEvidence = isHostScope ? readCurrentHostEvidence() : [];
+    const verifiedDiskEvidence: string[] = [];
+    if (isHostScope && canProbeHost() && options.hostToolExecutor) {
+      const snap = await refreshHostSnapshot();
+      if (snap?.gitHead && hostBaseSha && snap.gitHead !== hostBaseSha) {
+        verifiedDiskEvidence.push(`commit:${snap.gitHead}`);
+      }
+      if (snap?.progressFileExists && snap.progressFilePath) {
+        verifiedDiskEvidence.push(snap.progressFilePath);
+      }
+      if (snap) {
+        for (const entry of snap.gitChangedFiles) {
+          const cleanRel = entry.split(":")[0]?.trim();
+          if (cleanRel) verifiedDiskEvidence.push(cleanRel);
+        }
+      }
+      for (const candidate of extractEvidencePathCandidates(finalMessage)) {
+        hostEvidenceCandidates.add(candidate);
+      }
+      if (hostEvidenceCandidates.size > 0) {
+        const confirmed = await verifyHostEvidencePaths({
+          hostToolsEnabled,
+          candidatePaths: Array.from(hostEvidenceCandidates),
+          hostWorkspaceRoot: observedHostCwd,
+          hostToolExecutor: options.hostToolExecutor,
+        });
+        verifiedDiskEvidence.push(...confirmed);
+      }
+    }
+
+    const hostEvidence = isHostScope
+      ? collectHostEvidenceItems({
+          hostEvidence: [...readCurrentHostEvidence(), ...verifiedDiskEvidence],
+        })
+      : [];
     const verification = await verify({
       repoRoot: options.worktreeRoot,
       baseSha,
       finalMessage,
       ...(options.scope ? { scope: options.scope } : {}),
       ...(options.hostAccess !== undefined ? { hostAccess: options.hostAccess } : {}),
+      ...(options.evidenceRequired !== undefined
+        ? { evidenceRequired: options.evidenceRequired }
+        : {}),
       ...(options.evidenceArtifacts !== undefined
         ? { evidenceArtifacts: options.evidenceArtifacts }
         : {}),
@@ -706,17 +895,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       };
     }
 
-    const elapsedMs = Date.now() - loopStartedAt;
-    if (elapsedMs >= maxDurationMs) {
-      const reason = `Exceeded hard time ceiling (${elapsedMs}ms/${maxDurationMs}ms).`;
-      options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
-      return {
-        status: "budget_exhausted",
-        reason,
-        changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
-        turns,
-        usage,
-      };
+    if (maxDurationMs !== undefined) {
+      const elapsedMs = Date.now() - loopStartedAt;
+      if (elapsedMs >= maxDurationMs) {
+        const reason = `Exceeded hard time ceiling (${elapsedMs}ms/${maxDurationMs}ms).`;
+        options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
+        return {
+          status: "budget_exhausted",
+          reason,
+          changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+          turns,
+          usage,
+        };
+      }
     }
 
     if (maxTurns !== undefined && turns >= maxTurns) {
@@ -731,6 +922,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       };
     }
 
+    let compactedThisTurn = false;
     const compacted = compactAgentMessages(messages, {
       thresholdChars: compactionThresholdChars,
       keepRecentTurns: compactionKeepRecentTurns,
@@ -740,18 +932,47 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     if (compacted.compactedCount > 0) {
       messages = compacted.messages;
       lastMeasuredPromptTokens = undefined;
+      compactedThisTurn = true;
+      usage.compactions += 1;
       if (compacted.nextRearmFloorChars !== undefined) {
         compactionRearmFloorChars = compacted.nextRearmFloorChars;
       }
       options.onEvent?.({
         type: "compaction",
         turn: turns + 1,
+        compactions: usage.compactions,
         message: `Compacted ${compacted.compactedCount} older message/argument payload(s) (context now ${compacted.totalChars} chars).`,
       });
     }
 
-    const estimatedPromptTokens = estimateTokens(messages);
-    const currentRoundPromptTokens = Math.max(estimatedPromptTokens, lastMeasuredPromptTokens ?? 0);
+    let estimatedPromptTokens = estimateTokens(messages);
+    let currentRoundPromptTokens = Math.max(estimatedPromptTokens, lastMeasuredPromptTokens ?? 0);
+    if (currentRoundPromptTokens > turnBudgetTokens) {
+      const beforeChars = JSON.stringify(messages).length;
+      const emergency = emergencyCompactAgentMessages(messages, {
+        progressFile,
+        targetMaxChars: Math.max(1, Math.floor(turnBudgetTokens * 3)),
+        rearmDeltaChars: compactionRearmDeltaChars,
+        mutatedPaths: Array.from(hostMutatedPaths),
+      });
+      if (emergency.totalChars < beforeChars) {
+        messages = emergency.messages;
+        lastMeasuredPromptTokens = undefined;
+        compactedThisTurn = true;
+        usage.compactions += 1;
+        if (emergency.nextRearmFloorChars !== undefined) {
+          compactionRearmFloorChars = emergency.nextRearmFloorChars;
+        }
+        options.onEvent?.({
+          type: "compaction",
+          turn: turns + 1,
+          compactions: usage.compactions,
+          message: `Emergency rolling compaction folded ${emergency.compactedCount} item(s) (context now ${emergency.totalChars} chars).`,
+        });
+        estimatedPromptTokens = estimateTokens(messages);
+        currentRoundPromptTokens = estimatedPromptTokens;
+      }
+    }
     if (currentRoundPromptTokens > turnBudgetTokens) {
       const reason = `Exceeded per-round context budget (${currentRoundPromptTokens}/${turnBudgetTokens} tokens).`;
       options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
@@ -774,6 +995,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           : `Turn ${nextTurn}: calling model`,
     });
 
+    const callStartedMs = Date.now();
     const turnResult = await modelClient({
       messages,
       tools: toolSchemas,
@@ -781,14 +1003,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       model: options.model,
       signal: options.signal,
     });
+    const turnDurationMs = Math.max(0, turnResult.usage?.durationMs ?? Date.now() - callStartedMs);
 
     turns = nextTurn;
     const turnPrompt = Math.max(0, turnResult.usage?.promptTokens ?? 0);
     const turnCompletion = Math.max(0, turnResult.usage?.completionTokens ?? 0);
+    const turnCached = Math.max(0, turnResult.usage?.cachedTokens ?? 0);
+    const turnReasoning = Math.max(0, turnResult.usage?.reasoningTokens ?? 0);
     const turnTotal = Math.max(turnPrompt + turnCompletion, turnResult.usage?.totalTokens ?? 0);
 
     usage.promptTokens += turnPrompt;
     usage.completionTokens += turnCompletion;
+    usage.cachedTokens += turnCached;
+    usage.reasoningTokens += turnReasoning;
     usage.totalTokens += turnTotal;
     if (turnPrompt > 0) {
       lastMeasuredPromptTokens = turnPrompt;
@@ -798,11 +1025,36 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       usage.model = turnResult.model;
     }
 
-    if (turnPrompt > 0 || turnCompletion > 0 || turnTotal > 0) {
+    const cacheHitPct = turnPrompt > 0 ? Math.round((turnCached / turnPrompt) * 1000) / 10 : 0;
+    const tokPerSec =
+      turnDurationMs > 0 ? Math.round((turnCompletion / (turnDurationMs / 1000)) * 10) / 10 : 0;
+    if (turnPrompt > 0 || turnCompletion > 0 || turnTotal > 0 || compactedThisTurn) {
+      appendTokenLogLine(options.tokenLogPath, {
+        ts: new Date().toISOString(),
+        turn: turns,
+        model: turnResult.model || usage.model || "unknown",
+        promptTokens: turnPrompt,
+        cachedTokens: turnCached,
+        cacheHitPct,
+        completionTokens: turnCompletion,
+        reasoningTokens: turnReasoning,
+        totalTokens: turnTotal,
+        durationMs: turnDurationMs,
+        tokPerSec,
+        compacted: compactedThisTurn,
+        compactionsTotal: usage.compactions,
+      });
+      console.log(
+        `[agent:usage] turn=${turns} prompt=${turnPrompt} cached=${turnCached} (${cacheHitPct}%) completion=${turnCompletion} reasoning=${turnReasoning} ms=${turnDurationMs} compactions=${usage.compactions}`
+      );
       options.onUsage?.({
         promptTokens: turnPrompt,
         completionTokens: turnCompletion,
         totalTokens: turnTotal,
+        cachedTokens: turnCached,
+        reasoningTokens: turnReasoning,
+        durationMs: turnDurationMs,
+        compactions: usage.compactions,
         model: turnResult.model || usage.model,
         turn: turns,
       });
@@ -829,6 +1081,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       if (finishCalls.length > 0) {
         lastCallSignature = null;
         identicalRepeatCount = 0;
+        recentCallSignatures.length = 0;
       } else {
         const signature = toolCallSetSignature(turnResult.toolCalls);
         if (signature === lastCallSignature) {
@@ -836,6 +1089,11 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         } else {
           lastCallSignature = signature;
           identicalRepeatCount = 1;
+        }
+        recentCallSignatures.push(signature);
+        const maxHistory = Math.max(12, maxCycleRepeats * 2);
+        if (recentCallSignatures.length > maxHistory) {
+          recentCallSignatures.shift();
         }
 
         if (identicalRepeatCount >= maxIdenticalRepeats) {
@@ -849,16 +1107,52 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
             usage,
           };
         }
+
+        // Detect 2-turn ping-pong cycle (A, B, A, B, A, B).
+        const cycleLen = maxCycleRepeats * 2;
+        if (recentCallSignatures.length >= cycleLen) {
+          const tail = recentCallSignatures.slice(-cycleLen);
+          const a = tail[0];
+          const b = tail[1];
+          if (a !== b) {
+            let isCycle = true;
+            for (let i = 0; i < cycleLen; i++) {
+              if (tail[i] !== (i % 2 === 0 ? a : b)) {
+                isCycle = false;
+                break;
+              }
+            }
+            if (isCycle) {
+              const reason = `Alternating 2-turn tool-call cycle repeated ${maxCycleRepeats} times.`;
+              options.onEvent?.({ type: "blocked", turn: turns, message: reason, ok: false });
+              return {
+                status: "blocked",
+                reason,
+                changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+                turns,
+                usage,
+              };
+            }
+          }
+        }
       }
 
+      let identicalErrorBlockedReason: string | undefined;
       for (const call of nonFinishCalls) {
         const targetPath = extractTargetPath(call);
+        const commandPreview = extractCommandPreview(call);
+        const cwd = extractCwd(call);
+        if (isHostScope && cwd && !observedHostCwd) {
+          observedHostCwd = cwd;
+        }
         options.onEvent?.({
           type: "tool_start",
           turn: turns,
           toolName: call.name,
           targetPath,
-          message: `Running ${call.name}${targetPath ? ` (${targetPath})` : ""}`,
+          commandPreview,
+          cwd,
+          message: `Running ${call.name}${targetPath ? ` (${targetPath})` : commandPreview ? `: ${commandPreview.slice(0, 80)}` : ""}`,
         });
 
         const heartbeat = options.onHeartbeat
@@ -882,11 +1176,31 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           targetPath
         ) {
           hostMutatedPaths.add(targetPath);
+          hostEvidenceCandidates.add(targetPath);
           const payloadDigest = crypto
             .createHash("sha256")
             .update(normalizedCallArgsSignature(call), "utf8")
             .digest("hex");
           hostMutationDigests.set(targetPath, payloadDigest);
+        } else if (isHostScope && toolRes.output) {
+          for (const candidate of extractEvidencePathCandidates(toolRes.output)) {
+            hostEvidenceCandidates.add(candidate);
+          }
+        }
+        if (!toolRes.ok) {
+          const errSig = `${call.name}:${normalizedCallArgsSignature(call)}:${toolRes.output.slice(0, 300)}`;
+          if (errSig === lastErrorSignature) {
+            identicalErrorCount += 1;
+          } else {
+            lastErrorSignature = errSig;
+            identicalErrorCount = 1;
+          }
+          if (identicalErrorCount >= maxIdenticalErrorRepeats) {
+            identicalErrorBlockedReason = `Identical failing tool call and error repeated ${maxIdenticalErrorRepeats} consecutive times (${call.name}).`;
+          }
+        } else {
+          lastErrorSignature = null;
+          identicalErrorCount = 0;
         }
         messages.push({
           role: "tool",
@@ -900,9 +1214,29 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           turn: turns,
           toolName: call.name,
           targetPath,
+          commandPreview,
+          cwd,
           ok: toolRes.ok,
-          message: toolRes.output.split(/\r?\n/)[0].slice(0, 200),
+          message: formatToolResultSummary(toolRes.output),
         });
+
+        if (identicalErrorBlockedReason) break;
+      }
+
+      if (identicalErrorBlockedReason) {
+        options.onEvent?.({
+          type: "blocked",
+          turn: turns,
+          message: identicalErrorBlockedReason,
+          ok: false,
+        });
+        return {
+          status: "blocked",
+          reason: identicalErrorBlockedReason,
+          changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+          turns,
+          usage,
+        };
       }
 
       if (finishCalls.length > 0) {
@@ -953,14 +1287,26 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       }
 
       const currentChangedFiles = collectChangedFiles(options.worktreeRoot, baseSha);
-      const currentHostEvidence = isHostScope ? readCurrentHostEvidence() : [];
-      const nextSnapshotHash = computeProgressSnapshotHash(
-        currentChangedFiles,
-        currentHostEvidence
-      );
+      let currentHostEvidence = isHostScope ? readCurrentHostEvidence() : [];
+      let nextSnapshotHash = computeProgressSnapshotHash(currentChangedFiles, currentHostEvidence);
+      const nextStaleCandidate = nextSnapshotHash === lastSnapshotHash ? staleTurns + 1 : 0;
+      const shouldProbeNow =
+        isHostScope &&
+        canProbeHost() &&
+        nextStaleCandidate > 0 &&
+        (nextStaleCandidate % 4 === 0 ||
+          nextStaleCandidate === progressNudgeTurns ||
+          nextStaleCandidate >= idleBlockTurns);
+      if (shouldProbeNow) {
+        await refreshHostSnapshot();
+        currentHostEvidence = readCurrentHostEvidence();
+        nextSnapshotHash = computeProgressSnapshotHash(currentChangedFiles, currentHostEvidence);
+      }
+
       if (nextSnapshotHash !== lastSnapshotHash) {
         lastSnapshotHash = nextSnapshotHash;
         staleTurns = 0;
+        nudgeSentForIdleWindow = false;
       } else {
         staleTurns += 1;
       }
@@ -971,6 +1317,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           return outcome.done;
         }
         staleTurns = 0;
+        nudgeSentForIdleWindow = false;
         messages.push({
           role: "user",
           content: `AUTO-VERIFICATION FAILED (no file edits for ${staleTurnsThreshold} turns; attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the failing check above or call finish.`,
@@ -988,6 +1335,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           turns,
           usage,
         };
+      } else if (!nudgeSentForIdleWindow && staleTurns === progressNudgeTurns) {
+        nudgeSentForIdleWindow = true;
+        messages.push({
+          role: "user",
+          content: `[PROGRESS CHECK]: ${staleTurns} turns elapsed without workspace or ${progressFile} changes. Update ${progressFile} with your current findings/plan and execute the next concrete edit or verification step.`,
+        });
       }
 
       continue;

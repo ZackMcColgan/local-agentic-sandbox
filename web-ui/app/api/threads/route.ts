@@ -83,7 +83,8 @@ export async function POST(req: Request) {
       const scope: TaskScope = body.scope || (effectiveHostAccess ? "HOST" : "PROJECT");
       const taskId = `task-${Date.now()}`;
       const branchName = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
-      const enableGitOps = body.enableGitOps !== false;
+      const enableGitOps =
+        scope === "HOST" ? body.enableGitOps === true : body.enableGitOps !== false;
       const autoDeployOnGreen = Boolean(body.autoDeployOnGreen);
       const effectiveModel = body.model || process.env.MODEL_NAME || DEFAULT_PRIMARY_MODEL;
       const chunkBudget: ChunkBudgetConfig | undefined =

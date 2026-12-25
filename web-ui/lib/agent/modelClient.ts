@@ -2,6 +2,7 @@ import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
 import { isLegacyGyroModelId, resolveServableModelId } from "../chatUtils";
 import { LlamaCppProvider, resolveLLMEngine, type LLMChatMessage } from "../llm/provider";
 import { resolveLlmBaseUrl, resolveWorkerTimeoutMs } from "../subagents/llmClient";
+import { sanitizeUtf8Text } from "./tools";
 
 export interface AgentSamplingOptions {
   temperature: number;
@@ -137,6 +138,9 @@ export interface AgentUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cachedTokens?: number;
+  reasoningTokens?: number;
+  durationMs?: number;
 }
 
 export interface AgentModelTurn {
@@ -267,19 +271,29 @@ function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
     return {
       role: "tool",
       tool_call_id: msg.tool_call_id,
-      content: msg.content,
+      content: sanitizeUtf8Text(msg.content),
     };
   }
   if (msg.role === "assistant") {
     return {
       role: "assistant",
-      content: msg.content,
-      ...(msg.tool_calls && msg.tool_calls.length > 0 ? { tool_calls: msg.tool_calls } : {}),
+      content: typeof msg.content === "string" ? sanitizeUtf8Text(msg.content) : msg.content,
+      ...(msg.tool_calls && msg.tool_calls.length > 0
+        ? {
+            tool_calls: msg.tool_calls.map((tc) => ({
+              ...tc,
+              function: {
+                ...tc.function,
+                arguments: sanitizeUtf8Text(tc.function.arguments),
+              },
+            })),
+          }
+        : {}),
     };
   }
   return {
     role: msg.role,
-    content: msg.content,
+    content: sanitizeUtf8Text(msg.content),
   };
 }
 
@@ -330,11 +344,14 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
       timer.unref();
     }
 
+    const startedAtMs = Date.now();
     let content = "";
     let finishReason: string | undefined;
     let responseModel: string | undefined;
     let promptTokens = 0;
     let completionTokens = 0;
+    let cachedTokens = 0;
+    let reasoningTokens = 0;
     const rawToolCalls: RawOpenAiToolCall[] = [];
 
     try {
@@ -375,6 +392,14 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
         if (chunkCompletion > completionTokens) {
           completionTokens = chunkCompletion;
         }
+        const chunkCached = toNonNegativeInt(chunk.cachedTokens);
+        if (chunkCached > cachedTokens) {
+          cachedTokens = chunkCached;
+        }
+        const chunkReasoning = toNonNegativeInt(chunk.reasoningTokens);
+        if (chunkReasoning > reasoningTokens) {
+          reasoningTokens = chunkReasoning;
+        }
       }
     } finally {
       clearTimeout(timer);
@@ -409,6 +434,7 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
     });
 
     const totalTokens = promptTokens + completionTokens;
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
 
     return {
       content,
@@ -417,6 +443,9 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
         promptTokens,
         completionTokens,
         totalTokens,
+        cachedTokens,
+        reasoningTokens,
+        durationMs,
       },
       model: responseModel || model,
       ...(finishReason ? { finishReason } : {}),

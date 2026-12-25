@@ -174,6 +174,8 @@ export interface VerifyAgentWorkInput {
   evidenceArtifacts?: EvidenceArtifacts | null;
   /** Host file diffs or evidence items observed outside the git worktree (for HOST scope). */
   hostEvidence?: readonly string[];
+  /** When true on HOST scope, completion requires verified evidence (unless noChangesNeeded). */
+  evidenceRequired?: boolean;
   /** Optional override for unit tests that stub the gate; defaults to the child-process gate. */
   testGateRunner?: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome>;
 }
@@ -543,6 +545,16 @@ async function verifyAgentWorkLocked(
         evidenceArtifacts: input.evidenceArtifacts,
         hostEvidence: input.hostEvidence,
       });
+      if (input.evidenceRequired === true && hostEvidence.length === 0) {
+        return {
+          ok: false,
+          changedFiles: [],
+          summary:
+            "Verification failed: evidenceRequired is set, but no verified host file changes, commits, progress updates, or screenshots were found.",
+          output:
+            "EVIDENCE REQUIRED: No verified changed files, commits, progress file updates, or screenshots were found on disk. Verify your changes, update your progress file, capture/confirm concrete evidence paths, and call finish again.",
+        };
+      }
       return {
         ok: true,
         changedFiles: [],

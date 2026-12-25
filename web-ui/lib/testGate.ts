@@ -125,8 +125,13 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("lib/agent/") ||
       p.includes("agentLoop.test.ts") ||
+      p.includes("agentProgressTokensCompaction.test.ts") ||
       p.includes("hostBridgeEncodingTimeout.test.ts"),
-    tests: ["tests/agentLoop.test.ts", "tests/hostBridgeEncodingTimeout.test.ts"],
+    tests: [
+      "tests/agentLoop.test.ts",
+      "tests/agentProgressTokensCompaction.test.ts",
+      "tests/hostBridgeEncodingTimeout.test.ts",
+    ],
   },
   // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {

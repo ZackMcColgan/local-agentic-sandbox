@@ -85,6 +85,9 @@ export interface WorkerUsageEvent {
   outputTokens: number;
   durationMs: number;
   model: string;
+  cachedTokens?: number;
+  reasoningTokens?: number;
+  compactions?: number;
 }
 
 export interface DirectExecutorRoute {
@@ -252,6 +255,7 @@ export function dispatchTaskExecutor(
     hostAccess: task.hostAccess,
     isScheduled: task.isScheduled,
     isSubagent: task.isSubagent,
+    evidenceRequired: task.evidenceRequired,
     evidenceArtifacts: task.evidenceArtifacts,
     collectHostEvidence: () => task.evidenceArtifacts,
     model: options?.model,
@@ -266,7 +270,10 @@ export function dispatchTaskExecutor(
             role: "builder",
             promptTokens: usage.promptTokens,
             outputTokens: usage.completionTokens,
-            durationMs: 0,
+            cachedTokens: usage.cachedTokens,
+            reasoningTokens: usage.reasoningTokens,
+            compactions: usage.compactions,
+            durationMs: usage.durationMs ?? 0,
             model: usage.model || options.model || "unknown",
           });
         }
@@ -784,7 +791,8 @@ export class OvernightSupervisor {
         (task.enableGitOps === true ||
           (task.enableGitOps !== false &&
             Boolean(process.env.WORKSPACE_DIR || fs.existsSync("/workspace/.git"))))) ||
-      (task.enableGitOps === true &&
+      (!isHostTask &&
+        task.enableGitOps === true &&
         Boolean(explicitRepoRoot || !isTestEnv) &&
         fs.existsSync(path.join(repoRoot, ".git")));
 
@@ -877,13 +885,33 @@ export class OvernightSupervisor {
       task.tokenEconomics.rounds > 0
         ? task.tokenEconomics.rounds
         : jobRoundPromptTokens.length;
+    let jobCachedTokens =
+      typeof task.tokenEconomics?.cachedTokens === "number" &&
+      Number.isFinite(task.tokenEconomics.cachedTokens) &&
+      task.tokenEconomics.cachedTokens > 0
+        ? task.tokenEconomics.cachedTokens
+        : 0;
+    let jobReasoningTokens =
+      typeof task.tokenEconomics?.reasoningTokens === "number" &&
+      Number.isFinite(task.tokenEconomics.reasoningTokens) &&
+      task.tokenEconomics.reasoningTokens > 0
+        ? task.tokenEconomics.reasoningTokens
+        : 0;
+    let jobCompactions =
+      typeof task.tokenEconomics?.compactions === "number" &&
+      Number.isFinite(task.tokenEconomics.compactions) &&
+      task.tokenEconomics.compactions > 0
+        ? task.tokenEconomics.compactions
+        : 0;
 
     const persistLiveUsage = () => {
       const rollup = buildJobTokenRollup({
         rounds: jobRounds,
         promptTokens: jobPromptTokens,
         outputTokens: jobOutputTokens,
-        compactions: task.tokenEconomics?.compactions ?? 0,
+        compactions: jobCompactions,
+        cachedTokens: jobCachedTokens,
+        reasoningTokens: jobReasoningTokens,
       });
       task.tokenEconomics = rollup;
       task.roundPromptTokens = [...jobRoundPromptTokens];
@@ -969,6 +997,7 @@ export class OvernightSupervisor {
         modelClient: options?.agentModelClient,
         verifier: options?.agentVerifier,
         agentOptions: {
+          tokenLogPath: path.join(this.checkpointDirectory, `${task.taskId}-tokens.jsonl`),
           ...(options?.agentOptions || {}),
           ...(threadIsScheduled ? { isScheduled: true } : {}),
           ...(threadIsSubagent ? { isSubagent: true } : {}),
@@ -999,11 +1028,32 @@ export class OvernightSupervisor {
             usage.outputTokens > 0
               ? usage.outputTokens
               : 0;
-          if (p <= 0 && o <= 0) return;
-          jobRounds += 1;
+          const c =
+            typeof usage.cachedTokens === "number" &&
+            Number.isFinite(usage.cachedTokens) &&
+            usage.cachedTokens > 0
+              ? usage.cachedTokens
+              : 0;
+          const r =
+            typeof usage.reasoningTokens === "number" &&
+            Number.isFinite(usage.reasoningTokens) &&
+            usage.reasoningTokens > 0
+              ? usage.reasoningTokens
+              : 0;
+          const k =
+            typeof usage.compactions === "number" &&
+            Number.isFinite(usage.compactions) &&
+            usage.compactions >= 0
+              ? usage.compactions
+              : jobCompactions;
+          if (p <= 0 && o <= 0 && k === jobCompactions) return;
+          if (p > 0 || o > 0) jobRounds += 1;
           if (p > 0) jobRoundPromptTokens.push(p);
           jobPromptTokens += p;
           jobOutputTokens += o;
+          jobCachedTokens += c;
+          jobReasoningTokens += r;
+          jobCompactions = Math.max(jobCompactions, k);
           persistLiveUsage();
         },
         onPersist: () => {
@@ -1090,7 +1140,20 @@ export class OvernightSupervisor {
         const failReason =
           directResult.reason ||
           `Direct agent loop ended with status "${directResult.status}" after ${directResult.turns} turns.`;
-        task.status = directResult.status === "blocked" ? "blocked" : "failed";
+        const missingEvidence =
+          directResult.status === "blocked" &&
+          isHostTask &&
+          task.evidenceRequired === true &&
+          /EVIDENCE REQUIRED|no verified host file changes/i.test(failReason);
+        task.status = missingEvidence
+          ? "needs-evidence"
+          : directResult.status === "blocked"
+            ? "blocked"
+            : "failed";
+        if (directResult.usage.compactions > jobCompactions) {
+          jobCompactions = directResult.usage.compactions;
+          persistLiveUsage();
+        }
         task.errorSummary = failReason;
         task.parkedReason = failReason;
         task.completedAt = new Date().toISOString();

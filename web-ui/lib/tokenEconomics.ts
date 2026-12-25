@@ -12,7 +12,7 @@
  * so the board item can surface it without a new UI surface.
  */
 
-/** Per-job rollup: the four numbers a job's token economics reduce to. */
+/** Per-job rollup: the core numbers a job's token economics reduce to. */
 export interface JobTokenRollup {
   /** Model rounds dispatched in the turn. */
   rounds: number;
@@ -22,6 +22,10 @@ export interface JobTokenRollup {
   outputTokens: number;
   /** Compactions applied during the turn (turn-start + mid-turn fits). */
   compactions: number;
+  /** KV prefix-cache hit tokens accumulated across rounds (when reported). */
+  cachedTokens?: number;
+  /** Reasoning tokens accumulated across rounds (when reported). */
+  reasoningTokens?: number;
 }
 
 /** Per-round prompt-token record persisted on an assistant thread message. */
@@ -39,12 +43,20 @@ export function buildJobTokenRollup(input: {
   promptTokens: number;
   outputTokens: number;
   compactions: number;
+  cachedTokens?: number;
+  reasoningTokens?: number;
 }): JobTokenRollup {
   return {
     rounds: input.rounds || 0,
     promptTokens: input.promptTokens || 0,
     outputTokens: input.outputTokens || 0,
     compactions: input.compactions || 0,
+    ...(typeof input.cachedTokens === "number" && input.cachedTokens > 0
+      ? { cachedTokens: input.cachedTokens }
+      : {}),
+    ...(typeof input.reasoningTokens === "number" && input.reasoningTokens > 0
+      ? { reasoningTokens: input.reasoningTokens }
+      : {}),
   };
 }
 
@@ -97,13 +109,19 @@ export function computeThreadTokenEconomics(thread: {
   messages?: Array<{ role: string; tokenEconomics?: JobTokenRollup }>;
 }): JobTokenRollup {
   const agg: JobTokenRollup = { rounds: 0, promptTokens: 0, outputTokens: 0, compactions: 0 };
+  let cachedTotal = 0;
+  let reasoningTotal = 0;
   for (const m of thread.messages || []) {
     if (m.role !== "assistant" || !m.tokenEconomics) continue;
     agg.rounds += m.tokenEconomics.rounds || 0;
     agg.promptTokens += m.tokenEconomics.promptTokens || 0;
     agg.outputTokens += m.tokenEconomics.outputTokens || 0;
     agg.compactions += m.tokenEconomics.compactions || 0;
+    cachedTotal += m.tokenEconomics.cachedTokens || 0;
+    reasoningTotal += m.tokenEconomics.reasoningTokens || 0;
   }
+  if (cachedTotal > 0) agg.cachedTokens = cachedTotal;
+  if (reasoningTotal > 0) agg.reasoningTokens = reasoningTotal;
   return agg;
 }
 
