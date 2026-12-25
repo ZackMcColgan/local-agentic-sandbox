@@ -2296,18 +2296,17 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       const dynamicHostDiffs: string[] = [];
       const hostRes = await runAgentLoop({
         worktreeRoot: tmpRepo,
-        taskGoal:
-          "Build game files in external workspace C:\\Users\\zackm\\zoes-candy-unicorn-valley",
+        taskGoal: "Build game files in external workspace D:\\external-workspace\\game-project",
         scope: "HOST",
         hostAccess: true,
         evidenceArtifacts: {
-          screenshots: ["C:/Users/zackm/zoes-candy-unicorn-valley/gameplay.png"],
+          screenshots: ["D:/external-workspace/game-project/gameplay.png"],
         },
         collectHostEvidence: () => dynamicHostDiffs,
         modelClient: async () => {
           hostStep += 1;
           if (hostStep === 5) {
-            dynamicHostDiffs.push("C:/Users/zackm/zoes-candy-unicorn-valley/index.html");
+            dynamicHostDiffs.push("D:/external-workspace/game-project/index.html");
           }
           if (hostStep <= DEFAULT_AGENT_IDLE_BLOCK_TURNS + 2) {
             return {
@@ -2331,11 +2330,11 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
                 name: "finish",
                 rawArguments: JSON.stringify({
                   summary:
-                    "Updated game assets in C:\\Users\\zackm\\zoes-candy-unicorn-valley and verified gameplay screenshot.",
+                    "Updated game assets in D:\\external-workspace\\game-project and verified gameplay screenshot.",
                 }),
                 arguments: {
                   summary:
-                    "Updated game assets in C:\\Users\\zackm\\zoes-candy-unicorn-valley and verified gameplay screenshot.",
+                    "Updated game assets in D:\\external-workspace\\game-project and verified gameplay screenshot.",
                 },
               },
             ],
@@ -2347,11 +2346,11 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(hostRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS + 3);
       assert.deepEqual(hostRes.changedFiles, []);
       assert.ok(
-        hostRes.hostEvidence?.includes("C:/Users/zackm/zoes-candy-unicorn-valley/index.html"),
+        hostRes.hostEvidence?.includes("D:/external-workspace/game-project/index.html"),
         "expected dynamic host diff to be recorded in hostEvidence"
       );
       assert.ok(
-        hostRes.hostEvidence?.includes("C:/Users/zackm/zoes-candy-unicorn-valley/gameplay.png"),
+        hostRes.hostEvidence?.includes("D:/external-workspace/game-project/gameplay.png"),
         "expected evidenceArtifacts screenshot to be recorded in hostEvidence"
       );
       assert.match(hostRes.verifierSummary || "", /HOST task completion/);
@@ -2432,8 +2431,8 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         hostAccess: true,
         evidenceRequired: true,
         evidenceArtifacts: {
-          files: ["C:/Users/zackm/zoes-candy-unicorn-valley/game.js"],
-          screenshots: ["C:/Users/zackm/zoes-candy-unicorn-valley/title.png"],
+          files: ["D:/external-workspace/game-project/game.js"],
+          screenshots: ["D:/external-workspace/game-project/title.png"],
         },
         branchName: "feat/host-gate-e2e",
         status: "active",
