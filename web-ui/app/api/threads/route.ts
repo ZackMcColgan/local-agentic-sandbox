@@ -104,6 +104,8 @@ export async function POST(req: Request) {
         toolchain,
         scope,
         hostAccess: effectiveHostAccess,
+        ...(body.isScheduled || existingThread?.isScheduled ? { isScheduled: true } : {}),
+        ...(body.isSubagent || existingThread?.isSubagent ? { isSubagent: true } : {}),
         ...(evidenceRequired ? { evidenceRequired: true } : {}),
         ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
         status: "active",

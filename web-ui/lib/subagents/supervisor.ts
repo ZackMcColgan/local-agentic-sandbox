@@ -250,6 +250,8 @@ export function dispatchTaskExecutor(
   const agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
     scope: task.scope,
     hostAccess: task.hostAccess,
+    isScheduled: task.isScheduled,
+    isSubagent: task.isSubagent,
     evidenceArtifacts: task.evidenceArtifacts,
     collectHostEvidence: () => task.evidenceArtifacts,
     model: options?.model,
@@ -940,6 +942,21 @@ export class OvernightSupervisor {
       const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
       directBaseShaRef = directBaseSha;
 
+      let threadIsScheduled = Boolean(task.isScheduled);
+      let threadIsSubagent = Boolean(task.isSubagent);
+      if (task.threadId && (!threadIsScheduled || !threadIsSubagent)) {
+        try {
+          const threadStore = new ThreadStore(
+            options?.threadsDirectory || this.customThreadsDirectory
+          );
+          const taskThread = await threadStore.getThread(task.threadId);
+          if (taskThread?.isScheduled) threadIsScheduled = true;
+          if (taskThread?.isSubagent) threadIsSubagent = true;
+        } catch {
+          // Best-effort thread policy lookup
+        }
+      }
+
       const route = dispatchTaskExecutor(task, {
         cwd: effectiveRepoRoot,
         model: options?.model,
@@ -948,6 +965,8 @@ export class OvernightSupervisor {
         verifier: options?.agentVerifier,
         agentOptions: {
           ...(options?.agentOptions || {}),
+          ...(threadIsScheduled ? { isScheduled: true } : {}),
+          ...(threadIsSubagent ? { isSubagent: true } : {}),
           ...(chunkBudget?.maxRounds &&
           chunkBudget.maxRounds > 0 &&
           chunkBudget.marathonOptOut !== true
