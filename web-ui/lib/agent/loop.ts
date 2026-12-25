@@ -28,7 +28,7 @@ import {
 } from "./modelClient";
 import {
   executeAgentHostTool,
-  executeAgentTool,
+  executeAgentToolAsync,
   getAgentToolSchemas,
   isHostAgentToolName,
   type HostToolExecutor,
@@ -139,6 +139,8 @@ export interface AgentLoopOptions {
   ) => AgentVerificationResult | Promise<AgentVerificationResult>;
   /** Optional stream event callback (e.g. from createAgentStreamEmitter). */
   onEvent?: (event: AgentLoopEvent) => void;
+  /** Optional heartbeat callback fired during long-running tool calls. */
+  onHeartbeat?: (toolName: string, elapsedMs: number) => void;
   /** Optional per-turn usage callback for live token telemetry. */
   onUsage?: (usage: AgentUsage & { model?: string; turn: number }) => void;
   /** Cancellation signal. */
@@ -859,12 +861,20 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           message: `Running ${call.name}${targetPath ? ` (${targetPath})` : ""}`,
         });
 
+        const heartbeat = options.onHeartbeat
+          ? (elapsedMs: number) => {
+              options.onHeartbeat?.(call.name, elapsedMs);
+            }
+          : undefined;
         const toolRes = isHostAgentToolName(call.name)
           ? await executeAgentHostTool(call, {
               hostToolsEnabled,
               hostToolExecutor: options.hostToolExecutor,
+              onHeartbeat: heartbeat,
             })
-          : executeAgentTool(options.worktreeRoot, call);
+          : await executeAgentToolAsync(options.worktreeRoot, call, {
+              onHeartbeat: heartbeat,
+            });
         if (
           toolRes.ok &&
           isHostScope &&

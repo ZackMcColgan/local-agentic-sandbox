@@ -6,7 +6,9 @@ import { checkCommandDialect } from "./dialectGuard";
 import {
   clampCommandOutput,
   killPowerShellProcessTree,
+  POST_KILL_GRACE_MS,
   spawnWrappedPowerShell,
+  stripNulAndSanitizeUtf8,
 } from "./powershellRunner";
 import { isDestructiveHostAction } from "./classifier";
 import { verifyApprovalToken } from "./approvalToken";
@@ -682,27 +684,56 @@ export async function handleToolExecution(
 
     return new Promise((resolve) => {
       const proc = spawnWrappedPowerShell(command, effectiveCwd);
+      const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
+      const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
 
       let stdout = "";
       let stderr = "";
       let timedOut = false;
+      let settled = false;
       let timer: NodeJS.Timeout | null = null;
+      let graceTimer: NodeJS.Timeout | null = null;
 
-      proc.stdout?.on("data", (d) => {
-        stdout += d.toString();
-      });
+      const clearTimers = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+      };
 
-      proc.stderr?.on("data", (d) => {
-        stderr += d.toString();
-      });
+      const settle = (code: number | null, errMessage?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        stdout += stripNulAndSanitizeUtf8(stdoutDecoder.decode());
+        stderr += stripNulAndSanitizeUtf8(stderrDecoder.decode());
+        try {
+          proc.stdout?.destroy();
+        } catch {}
+        try {
+          proc.stderr?.destroy();
+        } catch {}
 
-      timer = setTimeout(() => {
-        timedOut = true;
-        killPowerShellProcessTree(proc);
-      }, timeoutSeconds * 1000);
-
-      proc.on("close", (code) => {
-        if (timer) clearTimeout(timer);
+        if (errMessage && !timedOut) {
+          resolve({
+            success: false,
+            exitCode: -1,
+            error: errMessage,
+            stdout: clampCommandOutput(stdout, MAX_OUTPUT_CHARS),
+            stderr: clampCommandOutput(stderr, MAX_OUTPUT_CHARS),
+            output: clampCommandOutput(
+              [stdout, stderr].filter(Boolean).join("\n"),
+              MAX_OUTPUT_CHARS
+            ),
+            truncated: false,
+            originalLength: stdout.length + stderr.length,
+          });
+          return;
+        }
 
         let combined = stdout;
         if (stderr) {
@@ -728,6 +759,7 @@ export async function handleToolExecution(
             output: clampedOutput,
             truncated,
             originalLength,
+            error: `Command timed out after ${timeoutSeconds}s (process tree terminated).`,
           });
         } else {
           resolve({
@@ -740,20 +772,45 @@ export async function handleToolExecution(
             originalLength,
           });
         }
+      };
+
+      const armGraceTimer = (exitCode: number | null) => {
+        if (settled || graceTimer) return;
+        graceTimer = setTimeout(() => {
+          killPowerShellProcessTree(proc);
+          settle(exitCode);
+        }, POST_KILL_GRACE_MS);
+        if (typeof graceTimer.unref === "function") graceTimer.unref();
+      };
+
+      proc.stdout?.on("data", (d: Buffer) => {
+        if (settled) return;
+        stdout += stripNulAndSanitizeUtf8(stdoutDecoder.decode(d, { stream: true }));
+      });
+
+      proc.stderr?.on("data", (d: Buffer) => {
+        if (settled) return;
+        stderr += stripNulAndSanitizeUtf8(stderrDecoder.decode(d, { stream: true }));
+      });
+
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        killPowerShellProcessTree(proc);
+        armGraceTimer(-1);
+      }, timeoutSeconds * 1000);
+      if (typeof timer.unref === "function") timer.unref();
+
+      proc.on("exit", (code) => {
+        armGraceTimer(code ?? -1);
+      });
+
+      proc.on("close", (code) => {
+        settle(code);
       });
 
       proc.on("error", (err) => {
-        if (timer) clearTimeout(timer);
-        resolve({
-          success: false,
-          exitCode: -1,
-          error: err.message,
-          stdout: "",
-          stderr: "",
-          output: "",
-          truncated: false,
-          originalLength: 0,
-        });
+        settle(-1, err.message);
       });
     });
   }
@@ -819,7 +876,16 @@ export async function handleToolExecution(
       return undefined;
     }
 
-    const content = fs.readFileSync(resolvedPath, "utf8");
+    const rawBuf = fs.readFileSync(resolvedPath);
+    const probeLen = Math.min(rawBuf.length, 8192);
+    if (rawBuf.subarray(0, probeLen).includes(0)) {
+      return {
+        success: false,
+        error: `Binary file cannot be read as UTF-8 text: ${rawPath} (${stats.size} bytes)`,
+      };
+    }
+    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(rawBuf);
+    const content = decoded.startsWith("\uFEFF") ? decoded.slice(1) : decoded;
     const allLines = content.split(/\r?\n/);
 
     const start_line =
@@ -875,7 +941,8 @@ export async function handleToolExecution(
 
   if (tool === "host_write_file") {
     const rawPath = String(args?.path || "");
-    const content = String(args?.content ?? "");
+    const rawContent = String(args?.content ?? "");
+    const content = rawContent.startsWith("\uFEFF") ? rawContent.slice(1) : rawContent;
     const resolvedPath = path.isAbsolute(rawPath) ? rawPath : path.resolve(effectiveCwd, rawPath);
 
     let preImageExists = false;
@@ -938,7 +1005,8 @@ export async function handleToolExecution(
 
     const rawBytes = fs.readFileSync(resolvedPath);
     const preImageSha256 = crypto.createHash("sha256").update(rawBytes).digest("hex");
-    const fullText = rawBytes.toString("utf8");
+    const fullText = new TextDecoder("utf-8", { fatal: false }).decode(rawBytes);
+    const hadBom = fullText.startsWith("\uFEFF");
     const preImageTruncated = fullText.length > MAX_OUTPUT_CHARS;
     const preImageContent = preImageTruncated ? fullText.slice(0, MAX_OUTPUT_CHARS) : fullText;
 
@@ -951,7 +1019,11 @@ export async function handleToolExecution(
       };
     }
 
-    fs.writeFileSync(resolvedPath, applied.content, "utf8");
+    const nextContent =
+      hadBom && !applied.content.startsWith("\uFEFF")
+        ? `\uFEFF${applied.content}`
+        : applied.content;
+    fs.writeFileSync(resolvedPath, nextContent, "utf8");
     return {
       success: true,
       path: rawPath,

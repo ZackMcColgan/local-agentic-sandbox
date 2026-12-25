@@ -458,6 +458,7 @@ export async function executeHostTool(
 
   const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
   let timeoutMs = 30000;
+  let timeoutSec = 120;
   let dialectGuard: { ruleIds: string[]; traceNotes: string[] } | undefined;
   if (tool === "host_run_powershell") {
     if (typeof args?.command === "string") {
@@ -480,11 +481,10 @@ export async function executeHostTool(
         };
       }
     }
-    let timeoutSec = 120;
     if (typeof args?.timeoutSeconds === "number" && !isNaN(args.timeoutSeconds)) {
       timeoutSec = Math.max(1, Math.min(600, Math.floor(args.timeoutSeconds)));
     }
-    timeoutMs = (timeoutSec + 5) * 1000;
+    timeoutMs = (timeoutSec + 20) * 1000;
   }
 
   const headers: Record<string, string> = {
@@ -531,6 +531,17 @@ export async function executeHostTool(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err: unknown) {
+    const errName = err instanceof Error ? err.name : "";
+    if (errName === "TimeoutError" || errName === "AbortError") {
+      return {
+        ok: false,
+        success: false,
+        timedOut: true,
+        timeoutSeconds: tool === "host_run_powershell" ? timeoutSec : Math.round(timeoutMs / 1000),
+        exitCode: -1,
+        error: `Host command timed out after ${tool === "host_run_powershell" ? timeoutSec : Math.round(timeoutMs / 1000)}s (client wait deadline reached).`,
+      };
+    }
     const msg = err instanceof Error ? err.message : undefined;
     throw new Error(`Host runner daemon disconnected mid-turn: ${msg || "connection error"}`);
   } finally {

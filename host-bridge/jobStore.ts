@@ -2,7 +2,12 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { checkCommandDialect } from "./dialectGuard";
-import { killPowerShellProcessTree, spawnWrappedPowerShell } from "./powershellRunner";
+import {
+  killPowerShellProcessTree,
+  POST_KILL_GRACE_MS,
+  spawnWrappedPowerShell,
+  stripNulAndSanitizeUtf8,
+} from "./powershellRunner";
 
 export type JobStatus = "pending" | "running" | "done" | "failed" | "interrupted" | "cancelled";
 
@@ -227,33 +232,54 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
   return new Promise((resolve) => {
     const command = String(rec.args?.command || "");
     const proc = spawnWrappedPowerShell(command, effectiveCwd);
+    const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
+    const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
 
     store.update(rec.id, { status: "running", startedAt: Date.now() });
 
     let timedOut = false;
     let killed = false;
     let cancelled = false;
-    const killTree = () => {
-      killed = true;
-      killPowerShellProcessTree(proc);
-    };
-    const cancelTree = () => {
-      cancelled = true;
-      killTree();
-    };
-    store.registerKill(rec.id, cancelTree);
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    let graceTimer: NodeJS.Timeout | null = null;
 
-    proc.stdout?.on("data", (d) => store.appendSpool(rec.id, "stdout", d.toString()));
-    proc.stderr?.on("data", (d) => store.appendSpool(rec.id, "stderr", d.toString()));
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree();
-    }, rec.timeoutMs);
-
-    proc.on("close", (code) => {
-      clearTimeout(timer);
+    const settle = (code: number | null, errMessage?: string) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
       store.unregisterKill(rec.id);
+
+      const tailOut = stripNulAndSanitizeUtf8(stdoutDecoder.decode());
+      if (tailOut) store.appendSpool(rec.id, "stdout", tailOut);
+      const tailErr = stripNulAndSanitizeUtf8(stderrDecoder.decode());
+      if (tailErr) store.appendSpool(rec.id, "stderr", tailErr);
+
+      try {
+        proc.stdout?.destroy();
+      } catch {}
+      try {
+        proc.stderr?.destroy();
+      } catch {}
+
+      if (errMessage && !timedOut && !killed && !cancelled) {
+        store.update(rec.id, {
+          status: "failed",
+          finishedAt: Date.now(),
+          timedOut: false,
+          error: errMessage,
+        });
+        resolve();
+        return;
+      }
+
       const exitCode = code ?? (code === null ? -1 : 0);
       // If the daemon already stamped a terminal status while this process
       // was being torn down (shutdown interrupted / orphan recovery), keep
@@ -294,17 +320,56 @@ function runPowershellJob(store: JobStore, rec: JobRecord, effectiveCwd: string)
         });
       }
       resolve();
+    };
+
+    const armGraceTimer = (exitCode: number | null) => {
+      if (settled || graceTimer) return;
+      graceTimer = setTimeout(() => {
+        killPowerShellProcessTree(proc);
+        settle(exitCode);
+      }, POST_KILL_GRACE_MS);
+      if (typeof graceTimer.unref === "function") graceTimer.unref();
+    };
+
+    const killTree = () => {
+      killed = true;
+      killPowerShellProcessTree(proc);
+      armGraceTimer(-1);
+    };
+    const cancelTree = () => {
+      cancelled = true;
+      killTree();
+    };
+    store.registerKill(rec.id, cancelTree);
+
+    proc.stdout?.on("data", (d: Buffer) => {
+      if (settled) return;
+      const text = stripNulAndSanitizeUtf8(stdoutDecoder.decode(d, { stream: true }));
+      if (text) store.appendSpool(rec.id, "stdout", text);
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      if (settled) return;
+      const text = stripNulAndSanitizeUtf8(stderrDecoder.decode(d, { stream: true }));
+      if (text) store.appendSpool(rec.id, "stderr", text);
+    });
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killTree();
+    }, rec.timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+
+    proc.on("exit", (code) => {
+      armGraceTimer(code ?? -1);
+    });
+
+    proc.on("close", (code) => {
+      settle(code);
     });
 
     proc.on("error", (err) => {
-      clearTimeout(timer);
-      store.update(rec.id, {
-        status: "failed",
-        finishedAt: Date.now(),
-        timedOut: false,
-        error: err.message,
-      });
-      resolve();
+      settle(-1, err.message);
     });
   });
 }

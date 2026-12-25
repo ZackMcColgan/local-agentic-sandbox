@@ -1,13 +1,142 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { execFileSync, execSync, spawn, type ChildProcess } from "node:child_process";
 import { normalizeEvidenceList, type EvidenceArtifacts } from "../evidenceCompletion";
 import type { TaskScope } from "../subagents/types";
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
+
+export const DEFAULT_VERIFIER_TIMEOUT_MS = 120_000;
+const VERIFIER_POST_KILL_GRACE_MS = 3_000;
+const VERIFIER_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
+function resolveVerifierTimeoutMs(explicitMs?: number): number {
+  if (explicitMs !== undefined && Number.isFinite(explicitMs) && explicitMs > 0) {
+    return Math.floor(explicitMs);
+  }
+  const envVal = process.env.AGENT_VERIFIER_TIMEOUT_MS?.trim();
+  if (envVal) {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_VERIFIER_TIMEOUT_MS;
+}
+
+function killVerifierProcessTree(proc: ChildProcess): void {
+  const pid = proc.pid;
+  if (pid) {
+    if (process.platform === "win32") {
+      try {
+        execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore", timeout: 2000 });
+      } catch {}
+    } else {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }
+  try {
+    proc.kill("SIGKILL");
+  } catch {}
+}
+
+interface SpawnBoundedResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  spawnError?: NodeJS.ErrnoException;
+}
+
+function runBoundedProcess(
+  command: string,
+  args: readonly string[],
+  options: {
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    shell?: boolean;
+    timeoutMs: number;
+  }
+): Promise<SpawnBoundedResult> {
+  return new Promise((resolve) => {
+    const proc = spawn(command, [...args], {
+      cwd: options.cwd,
+      env: options.env,
+      shell: options.shell ?? false,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
+    const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let graceTimer: NodeJS.Timeout | null = null;
+
+    const settle = (exitCode: number | null, spawnError?: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      stdout += stdoutDecoder.decode();
+      stderr += stderrDecoder.decode();
+      try {
+        proc.stdout?.destroy();
+      } catch {}
+      try {
+        proc.stderr?.destroy();
+      } catch {}
+      resolve({ stdout, stderr, exitCode, timedOut, spawnError });
+    };
+
+    const armGrace = (exitCode: number | null) => {
+      if (settled || graceTimer) return;
+      graceTimer = setTimeout(() => {
+        killVerifierProcessTree(proc);
+        settle(exitCode);
+      }, VERIFIER_POST_KILL_GRACE_MS);
+      if (typeof graceTimer.unref === "function") graceTimer.unref();
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killVerifierProcessTree(proc);
+      armGrace(-1);
+    }, options.timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+
+    proc.stdout?.on("data", (d: Buffer) => {
+      if (settled || stdout.length >= VERIFIER_MAX_BUFFER_BYTES) return;
+      stdout += stdoutDecoder.decode(d, { stream: true });
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      if (settled || stderr.length >= VERIFIER_MAX_BUFFER_BYTES) return;
+      stderr += stderrDecoder.decode(d, { stream: true });
+    });
+    proc.on("exit", (code) => {
+      armGrace(code ?? -1);
+    });
+    proc.on("close", (code) => {
+      settle(code);
+    });
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      settle(-1, err);
+    });
+  });
+}
 
 let verificationQueue: Promise<unknown> = Promise.resolve();
 export function withVerificationLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -274,25 +403,106 @@ function formatGateFailureOutput(outcome: TestGateOutcome): string {
   return parts.join("\n\n") || "Verification gate failed with no diagnostic output.";
 }
 
-/**
- * Runs the test gate in a child process so its memory footprint (and any
- * crashes) is isolated from this process. Falls back to the in-process
- * runTestGate on any failure to spawn or parse the child's result.
- */
-export async function runGateInChild(options: TestGateOptions): Promise<TestGateOutcome> {
-  try {
-    const childScript = path.join(__dirname, "runGateChild.ts");
-    const { stdout } = await execFileAsync("npx", ["tsx", childScript, JSON.stringify(options)], {
-      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=1536" },
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const lines = stdout.trim().split("\n");
-    const lastLine = lines[lines.length - 1];
-    if (!lastLine) throw new Error("no output from gate child");
-    return JSON.parse(lastLine) as TestGateOutcome;
-  } catch {
-    return runTestGate(options);
+export interface RunGateInChildOptions extends TestGateOptions {
+  /** Override wall-clock timeout in ms (defaults to AGENT_VERIFIER_TIMEOUT_MS or 120s). */
+  timeoutMs?: number;
+  /** Internal/test override for the child command runner. */
+  childCommand?: { command: string; args: readonly string[]; shell?: boolean };
+}
+
+function resolveLocalTsxCliPath(): string | null {
+  const candidates = [
+    path.resolve(__dirname, "..", "..", "node_modules", "tsx", "dist", "cli.mjs"),
+    path.resolve(__dirname, "..", "..", "..", "node_modules", "tsx", "dist", "cli.mjs"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
   }
+  return null;
+}
+
+/**
+ * Runs the test gate in a bounded child process so its memory footprint and
+ * hangs are isolated from this process. NEVER falls back to in-process
+ * runTestGate on timeout (which would double-hang while holding the lock).
+ * Only falls back when the child runner cannot be spawned (ENOENT / missing script).
+ */
+export async function runGateInChild(options: RunGateInChildOptions): Promise<TestGateOutcome> {
+  const { timeoutMs: explicitTimeoutMs, childCommand, ...gateOptions } = options;
+  const timeoutMs = resolveVerifierTimeoutMs(explicitTimeoutMs);
+  const childScript = path.join(__dirname, "runGateChild.ts");
+  if (!childCommand && !fs.existsSync(childScript)) {
+    return runTestGate(gateOptions);
+  }
+
+  const localTsxCli = !childCommand ? resolveLocalTsxCliPath() : null;
+  const command = childCommand?.command ?? (localTsxCli ? process.execPath : "npx");
+  const args =
+    childCommand?.args ??
+    (localTsxCli
+      ? [localTsxCli, childScript, JSON.stringify(gateOptions)]
+      : ["tsx", childScript, JSON.stringify(gateOptions)]);
+  const shell = childCommand?.shell ?? (!localTsxCli && process.platform === "win32");
+
+  const res = await runBoundedProcess(command, args, {
+    env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=1536" },
+    shell,
+    timeoutMs,
+  });
+
+  if (res.timedOut) {
+    const combined = `${res.stdout}\n${res.stderr}`.trim();
+    const tail =
+      combined.length > VERIFIER_OUTPUT_TAIL_CHARS
+        ? combined.slice(-VERIFIER_OUTPUT_TAIL_CHARS)
+        : combined;
+    return {
+      status: "failed",
+      exitCode: -1,
+      passed: 0,
+      failed: 1,
+      durationSeconds: Math.round(timeoutMs / 1000),
+      budgetSeconds: Math.round(timeoutMs / 1000),
+      testsRan: [],
+      changedFiles: gateOptions.changedFiles ?? [],
+      uncoveredFiles: [],
+      error: `Verification gate timed out after ${Math.round(timeoutMs / 1000)}s`,
+      output: tail,
+    };
+  }
+
+  if (res.spawnError?.code === "ENOENT") {
+    return runTestGate(gateOptions);
+  }
+
+  const lines = res.stdout.trim().split(/\r?\n/);
+  const lastLine = lines[lines.length - 1];
+  if (lastLine) {
+    try {
+      return JSON.parse(lastLine) as TestGateOutcome;
+    } catch {
+      // Fall through to structured failure below
+    }
+  }
+
+  const combined = `${res.stdout}\n${res.stderr}`.trim();
+  const tail =
+    combined.length > VERIFIER_OUTPUT_TAIL_CHARS
+      ? combined.slice(-VERIFIER_OUTPUT_TAIL_CHARS)
+      : combined;
+  return {
+    status: "failed",
+    exitCode: res.exitCode ?? 1,
+    passed: 0,
+    failed: 1,
+    durationSeconds: 0,
+    budgetSeconds: Math.round(timeoutMs / 1000),
+    testsRan: [],
+    changedFiles: gateOptions.changedFiles ?? [],
+    uncoveredFiles: [],
+    error: res.spawnError?.message || `Verification gate child exited with code ${res.exitCode}`,
+    output: tail,
+  };
 }
 
 /**
@@ -379,30 +589,40 @@ async function verifyAgentWorkLocked(
       hasWorkspaceGate = false;
     }
     if (hasWorkspaceGate) {
-      try {
-        const { stdout, stderr } = await execFileAsync("npm", ["run", "test:gate"], {
-          cwd: input.repoRoot,
-          shell: true,
-          timeout: 90_000,
-          maxBuffer: 16 * 1024 * 1024,
-          env: { ...process.env },
-        });
+      const workspaceTimeoutMs = resolveVerifierTimeoutMs(90_000);
+      const res = await runBoundedProcess("npm", ["run", "test:gate"], {
+        cwd: input.repoRoot,
+        shell: true,
+        timeoutMs: workspaceTimeoutMs,
+        env: { ...process.env },
+      });
+      const combined = `${res.stdout}\n${res.stderr}`.trim();
+      if (res.timedOut) {
+        return {
+          ok: false,
+          changedFiles,
+          summary: `Workspace test:gate timed out after ${Math.round(workspaceTimeoutMs / 1000)}s.`,
+          output:
+            combined.length > VERIFIER_OUTPUT_TAIL_CHARS
+              ? combined.slice(-VERIFIER_OUTPUT_TAIL_CHARS)
+              : combined,
+        };
+      }
+      if (res.exitCode === 0 && !res.spawnError) {
         return {
           ok: true,
           changedFiles,
           summary: `Verified ${changedFiles.length} changed file(s) via workspace test:gate.`,
-          output: `${stdout}\n${stderr}`.trim(),
+          output: combined,
           testGatePassed: true,
         };
-      } catch (err: unknown) {
-        const e = err as { stdout?: string; stderr?: string; message?: string };
-        return {
-          ok: false,
-          changedFiles,
-          summary: "Workspace test:gate verification failed.",
-          output: `${e.stdout || ""}\n${e.stderr || ""}\n${e.message || String(err)}`.trim(),
-        };
       }
+      return {
+        ok: false,
+        changedFiles,
+        summary: "Workspace test:gate verification failed.",
+        output: `${combined}\n${res.spawnError?.message || ""}`.trim(),
+      };
     }
   }
 

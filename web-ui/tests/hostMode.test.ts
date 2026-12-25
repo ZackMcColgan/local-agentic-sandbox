@@ -711,7 +711,7 @@ describe("Host Mode F1 Client Execution & Auth Suite", () => {
     }
   });
 
-  it("executeHostTool uses timeoutSeconds (default 120, cap 600) + 5s transport buffer for host_run_powershell, and 30s for file/list calls", async () => {
+  it("executeHostTool uses timeoutSeconds (default 120, cap 600) + 20s transport buffer for host_run_powershell, and 30s for file/list calls", async () => {
     const origFetch = global.fetch;
     const origTimeout = AbortSignal.timeout;
     const timeoutsUsed: number[] = [];
@@ -729,28 +729,28 @@ describe("Host Mode F1 Client Execution & Auth Suite", () => {
           json: async () => ({ success: true }),
         }) as unknown as Response) as typeof fetch;
 
-      // 1. Default timeout (120s + 5s buffer = 125s = 125,000ms)
+      // 1. Default timeout (120s + 20s buffer = 140s = 140,000ms)
       await executeHostTool("host_run_powershell", { command: "Get-Date" });
       assert.equal(
         timeoutsUsed[timeoutsUsed.length - 1],
-        125000,
-        "Default timeout should be (120 + 5) * 1000 ms"
+        140000,
+        "Default timeout should be (120 + 20) * 1000 ms"
       );
 
-      // 2. Custom timeout within range (30s + 5s buffer = 35s = 35,000ms)
+      // 2. Custom timeout within range (30s + 20s buffer = 50s = 50,000ms)
       await executeHostTool("host_run_powershell", { command: "Get-Date", timeoutSeconds: 30 });
       assert.equal(
         timeoutsUsed[timeoutsUsed.length - 1],
-        35000,
-        "30s timeout should be (30 + 5) * 1000 ms"
+        50000,
+        "30s timeout should be (30 + 20) * 1000 ms"
       );
 
-      // 3. Custom timeout capped at 600s (600s + 5s buffer = 605s = 605,000ms)
+      // 3. Custom timeout capped at 600s (600s + 20s buffer = 620s = 620,000ms)
       await executeHostTool("host_run_powershell", { command: "Get-Date", timeoutSeconds: 999 });
       assert.equal(
         timeoutsUsed[timeoutsUsed.length - 1],
-        605000,
-        "Capped timeout should be (600 + 5) * 1000 ms"
+        620000,
+        "Capped timeout should be (600 + 20) * 1000 ms"
       );
 
       // 4. File / list calls use fixed 30s (30,000ms)

@@ -1,6 +1,40 @@
 import { spawn, execSync, type ChildProcess } from "child_process";
 
+export const POST_KILL_GRACE_MS = 3_000;
+
+/**
+ * Strips NUL bytes and replaces unpaired UTF-16 surrogates with U+FFFD so
+ * captured output is always safe for UTF-8 logs and JSON payloads.
+ */
+export function stripNulAndSanitizeUtf8(text: string): string {
+  if (!text) return "";
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0) continue;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i++;
+      } else {
+        out += "\uFFFD";
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += "\uFFFD";
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 const POWERSHELL_WRAPPER_SCRIPT = [
+  "try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
+  "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
+  "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
   "$PSNativeCommandUseErrorActionPreference = $false",
   "$ErrorActionPreference = 'Continue'",
   "$global:LASTEXITCODE = 0",
@@ -54,7 +88,13 @@ export function spawnWrappedPowerShell(command: string, cwd: string): ChildProce
       cwd,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, __HOST_PS_CMD: command },
+      env: {
+        ...process.env,
+        PYTHONUTF8: "1",
+        PYTHONIOENCODING: "utf-8:replace",
+        LANG: "C.UTF-8",
+        __HOST_PS_CMD: command,
+      },
     }
   );
 }
@@ -66,12 +106,17 @@ export function killPowerShellProcessTree(proc: ChildProcess): void {
   const pid = proc.pid;
   if (pid) {
     try {
-      execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore" });
+      execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore", timeout: 2000 });
     } catch {}
     try {
       const check = execSync(
         `powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq ${pid} } | ForEach-Object { $_.ProcessId }"`,
-        { encoding: "utf8", timeout: 3000 }
+        {
+          encoding: "utf8",
+          timeout: 2000,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "ignore"],
+        }
       );
       const pids = check
         .trim()
@@ -80,7 +125,7 @@ export function killPowerShellProcessTree(proc: ChildProcess): void {
         .filter(Boolean);
       for (const p of pids) {
         try {
-          execSync(`taskkill /PID ${p} /T /F`, { stdio: "ignore" });
+          execSync(`taskkill /PID ${p} /T /F`, { stdio: "ignore", timeout: 2000 });
         } catch {}
       }
     } catch {}
