@@ -1036,6 +1036,7 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) => p.includes("lib/threads") || p.includes("app/api/threads"),
     tests: [
       "tests/threadsLaunchTask.test.ts",
+      "tests/hostTaskLane.test.ts",
       "tests/sessionIntegrity.test.ts",
       "tests/chatReasoningAndProgress.test.ts",
       "tests/permissions.test.ts",
@@ -1089,8 +1090,11 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/finishVerification.test.ts"],
   },
   {
-    match: (p) => p.includes("lib/evidenceLinkedSummaries") || p.includes("app/api/chat/route"),
-    tests: ["tests/evidenceLinkedSummaries.test.ts"],
+    match: (p) =>
+      p.includes("lib/evidenceLinkedSummaries") ||
+      p.includes("lib/evidenceCompletion") ||
+      p.includes("app/api/chat/route"),
+    tests: ["tests/evidenceLinkedSummaries.test.ts", "tests/evidenceCompletion.test.ts"],
   },
   {
     match: (p) =>
@@ -1392,9 +1396,10 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/chat/roundLoop") ||
+      p.includes("lib/chat/loopGuard") ||
       p.includes("app/api/chat/route") ||
       p.includes("chatRoundLoop.test.ts"),
-    tests: ["tests/chatRoundLoop.test.ts"],
+    tests: ["tests/chatRoundLoop.test.ts", "tests/chatLoopGuard.test.ts"],
   },
   // Chat API route and progressive tools
   {

@@ -373,4 +373,5 @@ docs/queue-steer-runlog.md` -> clean.
 - Gate note: first change-aware gate run (npm run test:gate --since=origin/develop) completed: 616 pass / 1 fail. The single failure was wireDeadActions.test.ts source-inspection of handleManualCompact; refactored shared runManualCompaction() path moved the fetch, so the suite now inspects runManualCompaction (endpoint + no legacy payload invariants preserved). Targeted re-run: wireDeadActions + compactSlashCommand = 17 pass / 0 fail. Subsequent gate runs hit host-runner disconnect mid-turn (daemon fetch window shorter than gate runtime); targeted suites verified green directly. Playwright e2e gate step fails on port 11435 (prod web-ui occupies it) - environmental, pre-existing, unrelated to this change.
 
 ## job-auto-1 (auto-resume attempt 1/2, re-verification) - COMPLETE, nothing left to do
+
 - Verified: web-ui/lib/retryAfter.mjs and web-ui/tests/retryAfter.test.ts present on origin/develop (PR #217/#252 merged). No work remaining; job closed.
