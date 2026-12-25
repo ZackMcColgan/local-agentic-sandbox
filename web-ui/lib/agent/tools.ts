@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { isDestructiveHostAction } from "../../../host-bridge/classifier";
+import { executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
 import type { AgentToolCall, AgentToolSchema } from "./modelClient";
 
@@ -22,6 +23,47 @@ export interface AgentToolExecutionResult {
   ok: boolean;
   blocked: boolean;
   output: string;
+}
+
+export type HostToolExecutor = (
+  tool: string,
+  args: Record<string, unknown>
+) => Promise<Record<string, unknown>>;
+
+export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "host_run_powershell",
+  "host_read_file",
+  "host_write_file",
+  "host_replace_string",
+  "host_list_dir",
+  "host_delete_path",
+]);
+
+let cachedHostAgentToolSchemas: AgentToolSchema[] | null = null;
+
+export function getHostAgentToolSchemas(): AgentToolSchema[] {
+  if (!cachedHostAgentToolSchemas) {
+    cachedHostAgentToolSchemas = HOST_TOOLS_DEFINITIONS.map((def) => ({
+      type: "function",
+      function: {
+        name: def.function.name,
+        description: def.function.description,
+        parameters: def.function.parameters as Record<string, unknown>,
+      },
+    }));
+  }
+  return cachedHostAgentToolSchemas;
+}
+
+export function isHostAgentToolName(name: string): boolean {
+  return HOST_AGENT_TOOL_NAMES.has(name);
+}
+
+export function getAgentToolSchemas(options?: { hostToolsEnabled?: boolean }): AgentToolSchema[] {
+  if (options?.hostToolsEnabled === true) {
+    return [...AGENT_TOOL_SCHEMAS, ...getHostAgentToolSchemas()];
+  }
+  return AGENT_TOOL_SCHEMAS;
 }
 
 export const AGENT_TOOL_SCHEMAS: AgentToolSchema[] = [
@@ -565,5 +607,179 @@ export function executeAgentTool(
       return execRunCommand(worktreeRoot, args);
     default:
       return invalidToolCall(`unknown tool "${call.name || "(empty)"}"`);
+  }
+}
+
+function capHostOutput(
+  text: string,
+  capChars: number,
+  headChars: number,
+  tailChars: number
+): string {
+  if (text.length <= capChars) return text;
+  const omitted = text.length - capChars;
+  return `${text.slice(0, headChars)}\n... [truncated ${omitted} chars] ...\n${text.slice(-tailChars)}`;
+}
+
+function stripPreImageFields(res: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(res)) {
+    if (k === "preImageContent" || k === "preImageSha256" || k === "preImageTruncated") {
+      continue;
+    }
+    cleaned[k] = v;
+  }
+  return cleaned;
+}
+
+function formatHostToolResult(
+  toolName: string,
+  args: Record<string, unknown>,
+  res: Record<string, unknown>
+): AgentToolExecutionResult {
+  const explicitFail = res.ok === false || res.success === false || res.isError === true;
+  const hasErrorText = typeof res.error === "string" && res.error.trim().length > 0;
+  const ok = !explicitFail && (!hasErrorText || res.ok === true || res.success === true);
+
+  if (toolName === "host_run_powershell") {
+    const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : 1;
+    const rawBody =
+      typeof res.output === "string"
+        ? res.output
+        : `${typeof res.stdout === "string" ? res.stdout : ""}${typeof res.stderr === "string" ? res.stderr : ""}`;
+    const errSuffix = hasErrorText && !rawBody.includes(String(res.error)) ? String(res.error) : "";
+    const combined = [rawBody.trimEnd(), errSuffix].filter(Boolean).join("\n");
+    const formatted = capHostOutput(
+      `exit=${exitCode}\n${combined}`,
+      RUN_COMMAND_CAP_CHARS,
+      RUN_COMMAND_HEAD_CHARS,
+      RUN_COMMAND_TAIL_CHARS
+    );
+    return { ok, blocked: false, output: formatted };
+  }
+
+  if (!ok) {
+    const detail = hasErrorText
+      ? String(res.error).trim()
+      : JSON.stringify(stripPreImageFields(res));
+    return {
+      ok: false,
+      blocked: false,
+      output: capHostOutput(
+        `ERROR: ${detail}`,
+        RUN_COMMAND_CAP_CHARS,
+        RUN_COMMAND_HEAD_CHARS,
+        RUN_COMMAND_TAIL_CHARS
+      ),
+    };
+  }
+
+  if (toolName === "host_write_file") {
+    const target =
+      typeof res.path === "string"
+        ? res.path
+        : typeof args.path === "string"
+          ? args.path
+          : "(unknown)";
+    const content = typeof args.content === "string" ? args.content : "";
+    return {
+      ok: true,
+      blocked: false,
+      output: `ok: wrote ${target} (${Buffer.byteLength(content, "utf8")} bytes, ${countLines(content)} lines)`,
+    };
+  }
+
+  if (toolName === "host_replace_string") {
+    const target =
+      typeof res.path === "string"
+        ? res.path
+        : typeof args.path === "string"
+          ? args.path
+          : "(unknown)";
+    const count = typeof res.replacements === "number" ? res.replacements : 1;
+    return {
+      ok: true,
+      blocked: false,
+      output: `ok: replaced ${count} occurrence(s) in ${target}`,
+    };
+  }
+
+  if (toolName === "host_read_file" && typeof res.content === "string") {
+    return {
+      ok: true,
+      blocked: false,
+      output: capHostOutput(
+        res.content,
+        READ_FILE_CAP_CHARS,
+        READ_FILE_HEAD_CHARS,
+        READ_FILE_TAIL_CHARS
+      ),
+    };
+  }
+
+  const serialized = JSON.stringify(stripPreImageFields(res));
+  return {
+    ok: true,
+    blocked: false,
+    output: capHostOutput(
+      serialized,
+      READ_FILE_CAP_CHARS,
+      READ_FILE_HEAD_CHARS,
+      READ_FILE_TAIL_CHARS
+    ),
+  };
+}
+
+/**
+ * Routes a host_* tool call through the host bridge executor.
+ * Denied unless hostToolsEnabled is true; destructive actions are blocked by safety policy.
+ * Never touches the container filesystem or spawns container shells.
+ */
+export async function executeAgentHostTool(
+  call: AgentToolCall,
+  options: {
+    hostToolsEnabled: boolean;
+    hostToolExecutor?: HostToolExecutor;
+  }
+): Promise<AgentToolExecutionResult> {
+  if (!options.hostToolsEnabled) {
+    return {
+      ok: false,
+      blocked: true,
+      output: "ERROR: host tools are disabled for this task.",
+    };
+  }
+  if (call.parseError) {
+    return invalidToolCall(call.parseError);
+  }
+  const args = call.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return invalidToolCall("missing arguments object");
+  }
+  if (!isHostAgentToolName(call.name)) {
+    return invalidToolCall(`unknown host tool "${call.name || "(empty)"}"`);
+  }
+
+  const safety = isDestructiveHostAction(call.name, args);
+  if (safety.isDestructive) {
+    const rawReason = (safety.reason || "destructive host action").replace(/\.+$/, "");
+    return {
+      ok: false,
+      blocked: true,
+      output: `BLOCKED by safety policy: ${rawReason}.`,
+    };
+  }
+
+  const executor: HostToolExecutor =
+    options.hostToolExecutor ?? ((tool, toolArgs) => executeHostTool(tool, toolArgs));
+  try {
+    const result = await executor(call.name, args);
+    return formatHostToolResult(call.name, args, result ?? {});
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }

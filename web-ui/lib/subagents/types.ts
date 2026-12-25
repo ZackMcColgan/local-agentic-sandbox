@@ -173,6 +173,8 @@ export interface TaskManifest {
   toolchain: ToolchainType;
   scope?: TaskScope;
   hostAccess?: boolean;
+  isScheduled?: boolean;
+  isSubagent?: boolean;
   evidenceRequired?: boolean;
   evidenceArtifacts?: EvidenceArtifacts;
   complexity?: TaskComplexity;

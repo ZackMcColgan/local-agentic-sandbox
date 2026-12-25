@@ -23,6 +23,8 @@ const DEFAULT_REPO_INSTRUCTIONS = [
 export interface SystemPromptOptions {
   /** Optional static repository instructions overriding AGENTS.md discovery. */
   repoInstructions?: string;
+  /** True when HOST scope + hostAccess + host settings enable host bridge tools. */
+  hostToolsEnabled?: boolean;
 }
 
 function loadRepoInstructions(worktreeRoot: string, explicit?: string): string {
@@ -51,10 +53,23 @@ export function buildAgentSystemPrompt(
 ): string {
   const repoSection = loadRepoInstructions(worktreeRoot, options.repoInstructions);
 
-  return [
+  const lines = [
     "You are a software engineering agent working inside an isolated git worktree.",
     "Your working directory is the repository root. Use repo-root-relative paths such as web-ui/... and host-bridge/....",
     "",
+  ];
+
+  if (options.hostToolsEnabled) {
+    lines.push(
+      "Windows host workspace & host bridge tools:",
+      "- This is a HOST-scope task with host bridge tools enabled (host_run_powershell, host_read_file, host_write_file, host_replace_string, host_list_dir).",
+      "- Windows host workspace paths (such as C:\\... or D:\\...) are REAL on the Windows host machine and MUST be inspected, edited, and executed via the host_* tools.",
+      "- The container filesystem (/workspace and container tools read_file, edit_file, write_file, search_files, run_command) is NOT the Windows host machine. Do NOT search the Linux container for Windows host paths and do NOT conclude a Windows host workspace or file is missing because it does not exist inside the container.",
+      ""
+    );
+  }
+
+  lines.push(
     repoSection,
     "",
     "Working rules:",
@@ -65,8 +80,10 @@ export function buildAgentSystemPrompt(
     "5. Do not run git commit (the host commits once, after verification).",
     "",
     "Completion:",
-    "When all changes are complete and verified, call the finish tool (or stop calling tools) with a concise summary of what changed (or set no_changes_needed: true if no file changes were required).",
-  ].join("\n");
+    "When all changes are complete and verified, call the finish tool (or stop calling tools) with a concise summary of what changed (or set no_changes_needed: true if no file changes were required)."
+  );
+
+  return lines.join("\n");
 }
 
 export function measureMessagesChars(messages: readonly AgentMessage[]): number {

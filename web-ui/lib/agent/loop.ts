@@ -15,6 +15,7 @@ import {
 } from "../threads/threadStore";
 import type { ThreadMessage } from "../threads/types";
 import type { EvidenceArtifacts } from "../evidenceCompletion";
+import { getHostSettings } from "../hostSettings";
 import type { TaskManifest, TaskScope } from "../subagents/types";
 import {
   assistantMessageFromTurn,
@@ -25,7 +26,13 @@ import {
   type AgentToolCall,
   type AgentUsage,
 } from "./modelClient";
-import { AGENT_TOOL_SCHEMAS, executeAgentTool } from "./tools";
+import {
+  executeAgentHostTool,
+  executeAgentTool,
+  getAgentToolSchemas,
+  isHostAgentToolName,
+  type HostToolExecutor,
+} from "./tools";
 import {
   buildAgentSystemPrompt,
   compactAgentMessages,
@@ -109,6 +116,12 @@ export interface AgentLoopOptions {
   scope?: TaskScope;
   /** Whether host access is enabled for this task. */
   hostAccess?: boolean;
+  /** Scheduled tasks are always denied host tools regardless of scope/hostAccess. */
+  isScheduled?: boolean;
+  /** Subagent tasks are always denied host tools regardless of scope/hostAccess. */
+  isSubagent?: boolean;
+  /** Optional host bridge executor override for tests/DI (defaults to hostMode.executeHostTool). */
+  hostToolExecutor?: HostToolExecutor;
   /** Structured evidence artifacts recorded on the task (counts as progress/completion evidence for HOST scope). */
   evidenceArtifacts?: EvidenceArtifacts | null;
   /** Optional dynamic host progress/evidence collector (e.g. host file diffs or evidence artifacts outside the worktree). */
@@ -210,10 +223,15 @@ function mapAgentEventToPhase(event: AgentLoopEvent): {
       return { phase: "thinking" };
     case "tool_start":
     case "tool_result":
-      if (event.toolName === "write_file" || event.toolName === "edit_file") {
+      if (
+        event.toolName === "write_file" ||
+        event.toolName === "edit_file" ||
+        event.toolName === "host_write_file" ||
+        event.toolName === "host_replace_string"
+      ) {
         return { phase: "editing", tool: event.toolName };
       }
-      if (event.toolName === "run_command") {
+      if (event.toolName === "run_command" || event.toolName === "host_run_powershell") {
         return { phase: "testing", tool: event.toolName };
       }
       return { phase: "thinking", tool: event.toolName };
@@ -403,7 +421,10 @@ export function createAgentStreamEmitter(
     if (
       (event.type === "tool_result" &&
         event.ok &&
-        (event.toolName === "write_file" || event.toolName === "edit_file")) ||
+        (event.toolName === "write_file" ||
+          event.toolName === "edit_file" ||
+          event.toolName === "host_write_file" ||
+          event.toolName === "host_replace_string")) ||
       event.type === "verify" ||
       event.type === "finished" ||
       event.type === "blocked" ||
@@ -412,6 +433,28 @@ export function createAgentStreamEmitter(
       onPersist?.();
     }
   };
+}
+
+/**
+ * Determines whether the direct executor should expose host bridge tools.
+ * Requires scope === "HOST", hostAccess === true, hostAccessEnabled setting ON,
+ * and neither scheduled nor subagent execution.
+ */
+export function isDirectHostToolsEnabled(options: {
+  scope?: TaskScope;
+  hostAccess?: boolean;
+  isScheduled?: boolean;
+  isSubagent?: boolean;
+  hostSettingsEnabled?: boolean;
+}): boolean {
+  if (options.isScheduled || options.isSubagent) return false;
+  if (options.scope !== "HOST") return false;
+  if (options.hostAccess !== true) return false;
+  const settingsEnabled =
+    options.hostSettingsEnabled !== undefined
+      ? options.hostSettingsEnabled
+      : getHostSettings().hostAccessEnabled;
+  return settingsEnabled === true;
 }
 
 /**
@@ -454,8 +497,17 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const verify = options.verifier ?? verifyAgentWork;
   const baseSha = options.baseSha ?? getGitHeadSha(options.worktreeRoot);
 
+  const hostToolsEnabled = isDirectHostToolsEnabled({
+    scope: options.scope,
+    hostAccess: options.hostAccess,
+    isScheduled: options.isScheduled,
+    isSubagent: options.isSubagent,
+  });
+  const toolSchemas = getAgentToolSchemas({ hostToolsEnabled });
+
   const systemPrompt = buildAgentSystemPrompt(options.worktreeRoot, {
     repoInstructions: options.repoInstructions,
+    hostToolsEnabled,
   });
 
   let messages: AgentMessage[] = [
@@ -472,13 +524,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   };
 
   const isHostScope = options.scope === "HOST";
+  const hostMutatedPaths = new Set<string>();
 
   const readCurrentHostEvidence = (): string[] => {
+    const mutated = Array.from(hostMutatedPaths);
     const collected = options.collectHostEvidence?.();
     if (Array.isArray(collected)) {
       return collectHostEvidenceItems({
         evidenceArtifacts: options.evidenceArtifacts,
-        hostEvidence: collected,
+        hostEvidence: [...collected, ...mutated],
       });
     }
     if (collected && typeof collected === "object") {
@@ -495,10 +549,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
             ...(dynamicArtifacts.artifacts || []),
           ],
         },
+        hostEvidence: mutated,
       });
     }
     return collectHostEvidenceItems({
       evidenceArtifacts: options.evidenceArtifacts,
+      hostEvidence: mutated,
     });
   };
 
@@ -694,7 +750,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
 
     const turnResult = await modelClient({
       messages,
-      tools: AGENT_TOOL_SCHEMAS,
+      tools: toolSchemas,
       sampling: options.sampling,
       model: options.model,
       signal: options.signal,
@@ -779,7 +835,20 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           message: `Running ${call.name}${targetPath ? ` (${targetPath})` : ""}`,
         });
 
-        const toolRes = executeAgentTool(options.worktreeRoot, call);
+        const toolRes = isHostAgentToolName(call.name)
+          ? await executeAgentHostTool(call, {
+              hostToolsEnabled,
+              hostToolExecutor: options.hostToolExecutor,
+            })
+          : executeAgentTool(options.worktreeRoot, call);
+        if (
+          toolRes.ok &&
+          isHostScope &&
+          (call.name === "host_write_file" || call.name === "host_replace_string") &&
+          targetPath
+        ) {
+          hostMutatedPaths.add(targetPath);
+        }
         messages.push({
           role: "tool",
           tool_call_id: call.id,

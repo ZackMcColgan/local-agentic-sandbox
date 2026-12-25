@@ -17,9 +17,11 @@ import {
 import {
   AGENT_TOOL_SCHEMAS,
   executeAgentTool,
+  HOST_AGENT_TOOL_NAMES,
   READ_FILE_CAP_CHARS,
   RUN_COMMAND_CAP_CHARS,
 } from "../lib/agent/tools";
+import { resetHostSettingsCache, setHostSettings } from "../lib/hostSettings";
 import {
   buildAgentSystemPrompt,
   compactAgentMessages,
@@ -2511,6 +2513,379 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
       fs.rmSync(tmpCheckpoints, { recursive: true, force: true });
+    }
+  });
+
+  it("HOST direct executor exposes host bridge tools and prompt guidance, routes host calls to bridge not container, and denies PROJECT/scheduled/subagent/disabled", async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-tools-wire-"));
+    const tmpSettings = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-tools-settings-"));
+    const tmpCheckpoints = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-tools-cp-"));
+    const tmpThreads = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-tools-threads-"));
+    const origSettingsDir = process.env.SETTINGS_DIR;
+
+    try {
+      process.env.SETTINGS_DIR = tmpSettings;
+      resetHostSettingsCache();
+      setHostSettings({ hostAccessEnabled: true });
+
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+
+      // 1. HOST + hostAccess:true + settings enabled -> tool list includes host bridge tools,
+      // system prompt states Windows host workspace path is real via host tools and container is not host,
+      // and host tool calls route to the host bridge executor rather than the container filesystem.
+      let seenHostToolNames: string[] = [];
+      let seenHostSystemPrompt = "";
+      const bridgeCalls: Array<{ tool: string; args: Record<string, unknown> }> = [];
+      const observedToolOutputs: string[] = [];
+      let hostTurn = 0;
+
+      const hostRun = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Inspect and update D:\\external-workspace\\candy-valley\\index.html",
+        scope: "HOST",
+        hostAccess: true,
+        hostToolExecutor: async (tool, args) => {
+          bridgeCalls.push({ tool, args });
+          if (tool === "host_list_dir") {
+            return {
+              success: true,
+              items: [{ name: "index.html", isDirectory: false, length: 42 }],
+            };
+          }
+          if (tool === "host_read_file") {
+            return { success: true, content: "<h1>Old Title</h1>" };
+          }
+          if (tool === "host_write_file") {
+            return {
+              success: true,
+              path: String(args.path),
+              preImageExists: true,
+              preImageContent: "<h1>Old Title</h1>",
+            };
+          }
+          if (tool === "host_run_powershell") {
+            return { success: true, exitCode: 0, output: "WINDOWS_HOST_OK" };
+          }
+          return { success: false, error: `unexpected tool ${tool}` };
+        },
+        modelClient: async (req) => {
+          hostTurn += 1;
+          if (hostTurn === 1) {
+            seenHostToolNames = req.tools.map((t) => t.function.name);
+            seenHostSystemPrompt =
+              req.messages[0]?.role === "system" ? req.messages[0].content : "";
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: "h1",
+                  name: "host_list_dir",
+                  rawArguments: JSON.stringify({ path: "D:\\external-workspace\\candy-valley" }),
+                  arguments: { path: "D:\\external-workspace\\candy-valley" },
+                },
+                {
+                  id: "h2",
+                  name: "host_read_file",
+                  rawArguments: JSON.stringify({
+                    path: "D:\\external-workspace\\candy-valley\\index.html",
+                  }),
+                  arguments: { path: "D:\\external-workspace\\candy-valley\\index.html" },
+                },
+                {
+                  id: "h3",
+                  name: "host_write_file",
+                  rawArguments: JSON.stringify({
+                    path: "D:\\external-workspace\\candy-valley\\index.html",
+                    content: "<h1>Candy Valley</h1>\n",
+                  }),
+                  arguments: {
+                    path: "D:\\external-workspace\\candy-valley\\index.html",
+                    content: "<h1>Candy Valley</h1>\n",
+                  },
+                },
+                {
+                  id: "h4",
+                  name: "host_run_powershell",
+                  rawArguments: JSON.stringify({ command: "Write-Output 'WINDOWS_HOST_OK'" }),
+                  arguments: { command: "Write-Output 'WINDOWS_HOST_OK'" },
+                },
+                {
+                  id: "h5",
+                  name: "host_delete_path",
+                  rawArguments: JSON.stringify({
+                    path: "D:\\external-workspace\\candy-valley\\index.html",
+                  }),
+                  arguments: { path: "D:\\external-workspace\\candy-valley\\index.html" },
+                },
+              ],
+              usage: { promptTokens: 80, completionTokens: 40, totalTokens: 120 },
+            };
+          }
+          for (const m of req.messages) {
+            if (m.role === "tool") observedToolOutputs.push(m.content);
+          }
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "h_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({
+                  summary: "Updated index.html on the Windows host via host bridge tools.",
+                }),
+                arguments: {
+                  summary: "Updated index.html on the Windows host via host bridge tools.",
+                },
+              },
+            ],
+            usage: { promptTokens: 90, completionTokens: 20, totalTokens: 110 },
+          };
+        },
+      });
+
+      assert.equal(hostRun.status, "finished");
+      for (const expectedHostTool of [
+        "host_run_powershell",
+        "host_read_file",
+        "host_write_file",
+        "host_replace_string",
+        "host_list_dir",
+      ]) {
+        assert.ok(
+          seenHostToolNames.includes(expectedHostTool),
+          `HOST direct executor tool list must include ${expectedHostTool}`
+        );
+      }
+      assert.match(seenHostSystemPrompt, /Windows host/i);
+      assert.match(seenHostSystemPrompt, /container filesystem.*NOT the Windows host/i);
+      assert.deepEqual(
+        bridgeCalls.map((c) => c.tool),
+        ["host_list_dir", "host_read_file", "host_write_file", "host_run_powershell"],
+        "Non-destructive host tool calls must route to host bridge; destructive host_delete_path must be blocked before bridge"
+      );
+      assert.equal(bridgeCalls[2].args.path, "D:\\external-workspace\\candy-valley\\index.html");
+      assert.ok(
+        observedToolOutputs.some((out) => out.includes("WINDOWS_HOST_OK")),
+        "Bridge stdout must be returned to the model"
+      );
+      assert.ok(
+        observedToolOutputs.some((out) => out.startsWith("BLOCKED by safety policy:")),
+        "Destructive host_delete_path must be blocked by safety policy"
+      );
+      assert.deepEqual(
+        fs.readdirSync(tmpRepo).filter((f) => f !== ".git"),
+        ["README.md"],
+        "Host tool calls must NOT write into the container worktree"
+      );
+      assert.ok(
+        hostRun.hostEvidence?.includes("D:\\external-workspace\\candy-valley\\index.html"),
+        "Successful host_write_file must record mutated path in hostEvidence"
+      );
+
+      // 2. PROJECT scope does NOT include host tools (even if hostAccess:true) and prompt is unchanged.
+      let seenProjectToolNames: string[] = [];
+      let seenProjectSystemPrompt = "";
+      let projectBridgeCalled = false;
+      const projectRun = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Inspect repo in PROJECT scope",
+        scope: "PROJECT",
+        hostAccess: true,
+        hostToolExecutor: async () => {
+          projectBridgeCalled = true;
+          return { success: true };
+        },
+        modelClient: async (req) => {
+          seenProjectToolNames = req.tools.map((t) => t.function.name);
+          seenProjectSystemPrompt =
+            req.messages[0]?.role === "system" ? req.messages[0].content : "";
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "p_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({
+                  summary: "No changes needed",
+                  no_changes_needed: true,
+                }),
+                arguments: { summary: "No changes needed", no_changes_needed: true },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 15, totalTokens: 65 },
+          };
+        },
+      });
+      assert.equal(projectRun.status, "finished");
+      assert.equal(projectBridgeCalled, false);
+      assert.equal(
+        seenProjectToolNames.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
+        false,
+        "PROJECT task tool list must NOT include host tools"
+      );
+      assert.equal(
+        seenProjectSystemPrompt,
+        buildAgentSystemPrompt(tmpRepo),
+        "PROJECT system prompt must remain unchanged"
+      );
+
+      // 3. Scheduled and subagent tasks are DENIED host tools even with scope:HOST + hostAccess:true + settings enabled.
+      for (const flag of ["isScheduled", "isSubagent"] as const) {
+        let seenDeniedTools: string[] = [];
+        let deniedBridgeCalled = false;
+        let deniedTurn = 0;
+        let deniedToolResponse = "";
+
+        const deniedRes = await runAgentLoop({
+          worktreeRoot: tmpRepo,
+          taskGoal: `Attempt host tool in ${flag} task`,
+          scope: "HOST",
+          hostAccess: true,
+          [flag]: true,
+          hostToolExecutor: async () => {
+            deniedBridgeCalled = true;
+            return { success: true };
+          },
+          modelClient: async (req) => {
+            deniedTurn += 1;
+            if (deniedTurn === 1) {
+              seenDeniedTools = req.tools.map((t) => t.function.name);
+              // Simulate a model attempting to invoke a host tool despite it not being advertised
+              return {
+                content: "",
+                toolCalls: [
+                  {
+                    id: `denied_${flag}`,
+                    name: "host_run_powershell",
+                    rawArguments: JSON.stringify({ command: "Get-Date" }),
+                    arguments: { command: "Get-Date" },
+                  },
+                ],
+                usage: { promptTokens: 50, completionTokens: 15, totalTokens: 65 },
+              };
+            }
+            const toolMsg = req.messages.find((m) => m.role === "tool");
+            deniedToolResponse = toolMsg && toolMsg.role === "tool" ? toolMsg.content : "";
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `denied_fin_${flag}`,
+                  name: "finish",
+                  rawArguments: JSON.stringify({ summary: "Denied", no_changes_needed: true }),
+                  arguments: { summary: "Denied", no_changes_needed: true },
+                },
+              ],
+              usage: { promptTokens: 50, completionTokens: 15, totalTokens: 65 },
+            };
+          },
+        });
+        assert.equal(deniedRes.status, "finished");
+        assert.equal(
+          seenDeniedTools.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
+          false,
+          `${flag} task must NOT receive host tools`
+        );
+        assert.equal(deniedBridgeCalled, false, `${flag} task must NEVER call host bridge`);
+        assert.match(deniedToolResponse, /host tools are disabled/i);
+      }
+
+      // 4. Supervisor thread-level scheduled check denies host tools even if manifest omits isScheduled.
+      const threadStore = new ThreadStore(tmpThreads);
+      const scheduledThread = threadStore.createThread({
+        title: "Scheduled thread",
+        isScheduled: true,
+      });
+      const supervisor = new OvernightSupervisor({
+        checkpointDirectory: tmpCheckpoints,
+        threadsDirectory: tmpThreads,
+      });
+      let supScheduledTools: string[] = [];
+      const supScheduledTask: TaskManifest = {
+        taskId: "task-scheduled-host-denied",
+        threadId: scheduledThread.id,
+        goal: "Scheduled host attempt",
+        toolchain: "node:22",
+        scope: "HOST",
+        hostAccess: true,
+        branchName: "feat/sched-denied",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        enableGitOps: false,
+      };
+      await supervisor.executeTaskWithRecovery(supScheduledTask, {
+        repoRoot: tmpRepo,
+        threadsDirectory: tmpThreads,
+        agentModelClient: async (req) => {
+          supScheduledTools = req.tools.map((t) => t.function.name);
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "sup_sched_fin",
+                name: "finish",
+                rawArguments: JSON.stringify({ summary: "Done", no_changes_needed: true }),
+                arguments: { summary: "Done", no_changes_needed: true },
+              },
+            ],
+            usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+          };
+        },
+      });
+      assert.equal(
+        supScheduledTools.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
+        false,
+        "Supervisor must deny host tools when backing thread isScheduled"
+      );
+
+      // 5. Settings disabled denies host tools even for HOST + hostAccess:true.
+      setHostSettings({ hostAccessEnabled: false });
+      let seenSettingsOffTools: string[] = [];
+      await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "HOST task with host settings disabled",
+        scope: "HOST",
+        hostAccess: true,
+        modelClient: async (req) => {
+          seenSettingsOffTools = req.tools.map((t) => t.function.name);
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "off_fin",
+                name: "finish",
+                rawArguments: JSON.stringify({ summary: "Done", no_changes_needed: true }),
+                arguments: { summary: "Done", no_changes_needed: true },
+              },
+            ],
+            usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+          };
+        },
+      });
+      assert.equal(
+        seenSettingsOffTools.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
+        false,
+        "HOST task must NOT receive host tools when hostAccessEnabled setting is false"
+      );
+    } finally {
+      resetHostSettingsCache();
+      if (origSettingsDir === undefined) delete process.env.SETTINGS_DIR;
+      else process.env.SETTINGS_DIR = origSettingsDir;
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+      fs.rmSync(tmpSettings, { recursive: true, force: true });
+      fs.rmSync(tmpCheckpoints, { recursive: true, force: true });
+      fs.rmSync(tmpThreads, { recursive: true, force: true });
     }
   });
 });
