@@ -23,8 +23,14 @@ import { getSharedRunLedger, RunLedgerStatus } from "../ledger/runLedger";
 import { FlywheelSkillsStore, extractSkillsFromCompletedTask } from "../flywheel/skillsStore";
 import { verifyJobCompletion } from "./finishVerificationGate";
 import { evaluateEvidenceCompletion, type EvidenceArtifacts } from "../evidenceCompletion";
-import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
+import { activeExecutionSet, touchActiveTurn, ThreadStore } from "../threads/threadStore";
 import { buildJobTokenRollup, sumRoundPromptTokens } from "../tokenEconomics";
+import {
+  loadAgentRecoveryState,
+  saveAgentRecoveryState,
+  type AgentRecoveryState,
+} from "../agent/recoveryState";
+import { MAX_CONSECUTIVE_UNPROGRESSED_RESUMES } from "../agent/watchdog";
 import {
   MAX_MILESTONE_ATTEMPTS,
   MAX_MILESTONE_BANK_COMMITS,
@@ -990,83 +996,152 @@ export class OvernightSupervisor {
         }
       }
 
-      const route = dispatchTaskExecutor(task, {
-        cwd: effectiveRepoRoot,
-        model: options?.model,
-        signal,
-        modelClient: options?.agentModelClient,
-        verifier: options?.agentVerifier,
-        agentOptions: {
-          tokenLogPath: path.join(this.checkpointDirectory, `${task.taskId}-tokens.jsonl`),
-          ...(options?.agentOptions || {}),
-          ...(threadIsScheduled ? { isScheduled: true } : {}),
-          ...(threadIsSubagent ? { isSubagent: true } : {}),
-          ...(chunkBudget?.maxRounds &&
-          chunkBudget.maxRounds > 0 &&
-          chunkBudget.marathonOptOut !== true
-            ? {
-                maxTurns: Math.min(
-                  options?.agentOptions?.maxTurns ?? chunkBudget.maxRounds,
-                  chunkBudget.maxRounds
-                ),
-              }
-            : {}),
-          ...(directBaseSha ? { baseSha: directBaseSha } : {}),
+      const existingRecoveryState =
+        options?.agentOptions?.resumeState ??
+        loadAgentRecoveryState(this.checkpointDirectory, task.taskId);
+      const effectiveIsScheduled = Boolean(threadIsScheduled || existingRecoveryState?.isScheduled);
+      const effectiveIsSubagent = Boolean(threadIsSubagent || existingRecoveryState?.isSubagent);
+      const hostAccessAllowed =
+        Boolean(task.hostAccess) &&
+        !effectiveIsScheduled &&
+        !effectiveIsSubagent &&
+        getHostSettings().hostAccessEnabled === true;
+
+      const route = dispatchTaskExecutor(
+        {
+          ...task,
+          hostAccess: hostAccessAllowed,
+          ...(effectiveIsScheduled ? { isScheduled: true } : {}),
+          ...(effectiveIsSubagent ? { isSubagent: true } : {}),
         },
-        threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
-        env: options?.env,
-        onUsage: (usage) => {
-          const p =
-            typeof usage.promptTokens === "number" &&
-            Number.isFinite(usage.promptTokens) &&
-            usage.promptTokens > 0
-              ? usage.promptTokens
-              : 0;
-          const o =
-            typeof usage.outputTokens === "number" &&
-            Number.isFinite(usage.outputTokens) &&
-            usage.outputTokens > 0
-              ? usage.outputTokens
-              : 0;
-          const c =
-            typeof usage.cachedTokens === "number" &&
-            Number.isFinite(usage.cachedTokens) &&
-            usage.cachedTokens > 0
-              ? usage.cachedTokens
-              : 0;
-          const r =
-            typeof usage.reasoningTokens === "number" &&
-            Number.isFinite(usage.reasoningTokens) &&
-            usage.reasoningTokens > 0
-              ? usage.reasoningTokens
-              : 0;
-          const k =
-            typeof usage.compactions === "number" &&
-            Number.isFinite(usage.compactions) &&
-            usage.compactions >= 0
-              ? usage.compactions
-              : jobCompactions;
-          if (p <= 0 && o <= 0 && k === jobCompactions) return;
-          if (p > 0 || o > 0) jobRounds += 1;
-          if (p > 0) jobRoundPromptTokens.push(p);
-          jobPromptTokens += p;
-          jobOutputTokens += o;
-          jobCachedTokens += c;
-          jobReasoningTokens += r;
-          jobCompactions = Math.max(jobCompactions, k);
-          persistLiveUsage();
-        },
-        onPersist: () => {
-          try {
-            this.saveCheckpoint(task);
-          } catch {
-            // Best-effort checkpoint during direct agent loop progress
-          }
-        },
-      });
+        {
+          cwd: effectiveRepoRoot,
+          model: options?.model,
+          signal,
+          modelClient: options?.agentModelClient,
+          verifier: options?.agentVerifier,
+          agentOptions: {
+            tokenLogPath: path.join(this.checkpointDirectory, `${task.taskId}-tokens.jsonl`),
+            checkpointDir: this.checkpointDirectory,
+            taskId: task.taskId,
+            ...(existingRecoveryState ? { resumeState: existingRecoveryState } : {}),
+            ...(options?.agentOptions || {}),
+            hostAccess: hostAccessAllowed,
+            ...(effectiveIsScheduled ? { isScheduled: true } : {}),
+            ...(effectiveIsSubagent ? { isSubagent: true } : {}),
+            ...(chunkBudget?.maxRounds &&
+            chunkBudget.maxRounds > 0 &&
+            chunkBudget.marathonOptOut !== true
+              ? {
+                  maxTurns: Math.min(
+                    options?.agentOptions?.maxTurns ?? chunkBudget.maxRounds,
+                    chunkBudget.maxRounds
+                  ),
+                }
+              : {}),
+            ...(directBaseSha ? { baseSha: directBaseSha } : {}),
+          },
+          threadsDirectory: options?.threadsDirectory || this.customThreadsDirectory,
+          env: options?.env,
+          onUsage: (usage) => {
+            const p =
+              typeof usage.promptTokens === "number" &&
+              Number.isFinite(usage.promptTokens) &&
+              usage.promptTokens > 0
+                ? usage.promptTokens
+                : 0;
+            const o =
+              typeof usage.outputTokens === "number" &&
+              Number.isFinite(usage.outputTokens) &&
+              usage.outputTokens > 0
+                ? usage.outputTokens
+                : 0;
+            const c =
+              typeof usage.cachedTokens === "number" &&
+              Number.isFinite(usage.cachedTokens) &&
+              usage.cachedTokens > 0
+                ? usage.cachedTokens
+                : 0;
+            const r =
+              typeof usage.reasoningTokens === "number" &&
+              Number.isFinite(usage.reasoningTokens) &&
+              usage.reasoningTokens > 0
+                ? usage.reasoningTokens
+                : 0;
+            const k =
+              typeof usage.compactions === "number" &&
+              Number.isFinite(usage.compactions) &&
+              usage.compactions >= 0
+                ? usage.compactions
+                : jobCompactions;
+            if (p <= 0 && o <= 0 && k === jobCompactions) return;
+            if (p > 0 || o > 0) jobRounds += 1;
+            if (p > 0) jobRoundPromptTokens.push(p);
+            jobPromptTokens += p;
+            jobOutputTokens += o;
+            jobCachedTokens += c;
+            jobReasoningTokens += r;
+            jobCompactions = Math.max(jobCompactions, k);
+            persistLiveUsage();
+          },
+          onPersist: () => {
+            try {
+              this.saveCheckpoint(task);
+            } catch {
+              // Best-effort checkpoint during direct agent loop progress
+            }
+          },
+        }
+      );
 
       console.log(`[task:${task.taskId}] phase=step mode=direct goal=${task.goal}`);
-      const directResult = await route.runDirect();
+      let directResult: Awaited<ReturnType<typeof route.runDirect>>;
+      try {
+        directResult = await route.runDirect();
+      } catch (loopErr: unknown) {
+        if (isPaused()) {
+          task.status = "paused";
+          this.saveCheckpoint(task);
+          return task;
+        }
+        if (isAbortedOrCancelled()) {
+          task.status = "cancelled";
+          this.saveCheckpoint(task);
+          return task;
+        }
+        const errMsg = loopErr instanceof Error ? loopErr.message : String(loopErr);
+        const latestState =
+          loadAgentRecoveryState(this.checkpointDirectory, task.taskId) ?? existingRecoveryState;
+        const unprogressed = latestState?.consecutiveResumesWithoutProgress ?? 0;
+        const nowIso = new Date().toISOString();
+        if (latestState) {
+          saveAgentRecoveryState(this.checkpointDirectory, {
+            ...latestState,
+            lastError: errMsg,
+            lastActivityAt: nowIso,
+          });
+        }
+        if (unprogressed >= MAX_CONSECUTIVE_UNPROGRESSED_RESUMES) {
+          task.status = "blocked";
+          task.autoResumeBlocked = true;
+          task.errorSummary = `Exceeded ${MAX_CONSECUTIVE_UNPROGRESSED_RESUMES} unprogressed recovery attempts: ${errMsg}`;
+          task.parkedReason = task.errorSummary;
+          task.completedAt = nowIso;
+        } else {
+          task.status = "crashed" as TaskStatus;
+          task.errorSummary = errMsg;
+          task.parkedReason = errMsg;
+        }
+        task.journal.push({
+          timestamp: nowIso,
+          role: "supervisor",
+          action: "direct:exception",
+          message: task.errorSummary || errMsg,
+        });
+        this.saveCheckpoint(task);
+        console.log(`[task:${task.taskId}] phase=exception status=${task.status} reason=${errMsg}`);
+        return task;
+      }
 
       if (isPaused()) {
         task.status = "paused";
@@ -1940,5 +2015,54 @@ export class OvernightSupervisor {
     };
     this.saveCheckpoint(restarted);
     return restarted;
+  }
+}
+
+export interface LaunchDirectTaskExecutionParams {
+  task: TaskManifest;
+  threadId?: string;
+  threadsDirectory?: string;
+  checkpointDirectory?: string;
+  repoRoot?: string;
+  model?: string;
+  recoveryState?: AgentRecoveryState;
+  agentModelClient?: AgentModelClient;
+  agentVerifier?: (
+    input: VerifyAgentWorkInput
+  ) => AgentVerificationResult | Promise<AgentVerificationResult>;
+}
+
+/**
+ * Canonical direct-task launch/resume helper shared by watchdog recovery,
+ * stall sweeps, and API resume handlers. Preserves scope/hostAccess/security
+ * flags and enforces monotonic scheduled/subagent denial.
+ */
+export async function launchDirectTaskExecution(
+  params: LaunchDirectTaskExecutionParams
+): Promise<TaskManifest> {
+  const supervisor = new OvernightSupervisor({
+    checkpointDirectory: params.checkpointDirectory,
+    threadsDirectory: params.threadsDirectory,
+  });
+  const effectiveThreadId = params.threadId ?? params.task.threadId;
+  const task: TaskManifest = {
+    ...params.task,
+    ...(effectiveThreadId ? { threadId: effectiveThreadId } : {}),
+  };
+  const lockKey = effectiveThreadId || task.taskId;
+  activeExecutionSet.add(task.taskId);
+  if (effectiveThreadId) activeExecutionSet.add(effectiveThreadId);
+  try {
+    return await supervisor.executeTaskWithRecovery(task, {
+      repoRoot: params.repoRoot,
+      threadsDirectory: params.threadsDirectory,
+      model: params.model,
+      agentModelClient: params.agentModelClient,
+      agentVerifier: params.agentVerifier,
+      agentOptions: params.recoveryState ? { resumeState: params.recoveryState } : undefined,
+    });
+  } finally {
+    activeExecutionSet.delete(task.taskId);
+    if (lockKey) activeExecutionSet.delete(lockKey);
   }
 }
