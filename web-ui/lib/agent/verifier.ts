@@ -215,6 +215,14 @@ export function hasNodeModulesSegment(filePath: string): boolean {
   return normalized.split("/").includes("node_modules");
 }
 
+function isRuntimeNoisePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  return (
+    normalized === ".scheduler-daemon-heartbeat" ||
+    normalized.endsWith("/.scheduler-daemon-heartbeat")
+  );
+}
+
 function getGitIgnoredPaths(repoRoot: string, candidates: readonly string[]): Set<string> {
   const ignored = new Set<string>();
   if (candidates.length === 0) return ignored;
@@ -283,7 +291,7 @@ export function filterCollectedChangedFiles(
     const normalized = raw.replace(/\\/g, "/").trim();
     if (!normalized || seen.has(normalized)) continue;
     seen.add(normalized);
-    if (hasNodeModulesSegment(normalized)) continue;
+    if (hasNodeModulesSegment(normalized) || isRuntimeNoisePath(normalized)) continue;
     candidates.push(normalized);
   }
 
@@ -528,6 +536,46 @@ export async function verifyAgentWork(
 async function verifyAgentWorkLocked(
   input: VerifyAgentWorkInput
 ): Promise<AgentVerificationResult> {
+  // HOST scope tasks execute against an external host workspace, not the shared
+  // repoRoot. Evaluate host evidence / noChangesNeeded directly before running
+  // collectChangedFiles or repo test:gate so stale unrelated files left in
+  // repoRoot never fail a HOST task with zero-coverage errors.
+  if (input.scope === "HOST") {
+    if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
+      return {
+        ok: true,
+        changedFiles: [],
+        summary: "No file changes required.",
+        output: "",
+        noChangesNeeded: true,
+      };
+    }
+    const hostEvidence = collectHostEvidenceItems({
+      evidenceArtifacts: input.evidenceArtifacts,
+      hostEvidence: input.hostEvidence,
+    });
+    if (input.evidenceRequired === true && hostEvidence.length === 0) {
+      return {
+        ok: false,
+        changedFiles: [],
+        summary:
+          "Verification failed: evidenceRequired is set, but no verified host file changes, commits, progress updates, or screenshots were found.",
+        output:
+          "EVIDENCE REQUIRED: No verified changed files, commits, progress file updates, or screenshots were found on disk. Verify your changes, update your progress file, capture/confirm concrete evidence paths, and call finish again.",
+      };
+    }
+    return {
+      ok: true,
+      changedFiles: [],
+      ...(hostEvidence.length > 0 ? { hostEvidence } : {}),
+      summary:
+        hostEvidence.length > 0
+          ? `Verified HOST task completion with ${hostEvidence.length} host evidence item(s) (no git worktree changes required).`
+          : "HOST scope task completed (no git worktree changes required).",
+      output: "",
+    };
+  }
+
   const changedFiles = collectChangedFiles(input.repoRoot, input.baseSha);
 
   if (changedFiles.length === 0) {
@@ -538,32 +586,6 @@ async function verifyAgentWorkLocked(
         summary: "No file changes required.",
         output: "",
         noChangesNeeded: true,
-      };
-    }
-    if (input.scope === "HOST") {
-      const hostEvidence = collectHostEvidenceItems({
-        evidenceArtifacts: input.evidenceArtifacts,
-        hostEvidence: input.hostEvidence,
-      });
-      if (input.evidenceRequired === true && hostEvidence.length === 0) {
-        return {
-          ok: false,
-          changedFiles: [],
-          summary:
-            "Verification failed: evidenceRequired is set, but no verified host file changes, commits, progress updates, or screenshots were found.",
-          output:
-            "EVIDENCE REQUIRED: No verified changed files, commits, progress file updates, or screenshots were found on disk. Verify your changes, update your progress file, capture/confirm concrete evidence paths, and call finish again.",
-        };
-      }
-      return {
-        ok: true,
-        changedFiles: [],
-        ...(hostEvidence.length > 0 ? { hostEvidence } : {}),
-        summary:
-          hostEvidence.length > 0
-            ? `Verified HOST task completion with ${hostEvidence.length} host evidence item(s) (no git worktree changes required).`
-            : "HOST scope task completed (no git worktree changes required).",
-        output: "",
       };
     }
     return {

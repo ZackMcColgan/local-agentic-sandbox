@@ -807,13 +807,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     precomputedFiles?: readonly string[],
     hostEvidence?: readonly string[]
   ): string => {
-    const worktreeHash = computeWorktreeSnapshotHash(
-      options.worktreeRoot,
-      baseSha,
-      precomputedFiles
-    );
     if (!isHostScope) {
-      return worktreeHash;
+      return computeWorktreeSnapshotHash(options.worktreeRoot, baseSha, precomputedFiles);
     }
     const items = hostEvidence ? [...hostEvidence].sort() : readCurrentHostEvidence().sort();
     const digests = Array.from(hostMutationDigests.entries()).sort(([a], [b]) =>
@@ -821,11 +816,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     );
     const snapHash = lastHostSnapshot?.snapshotHash || "";
     if (items.length === 0 && digests.length === 0 && !snapHash) {
-      return worktreeHash;
+      return "";
     }
     const hash = crypto.createHash("sha256");
-    hash.update(worktreeHash, "utf8");
-    hash.update("\0HOST\0");
+    hash.update("HOST\0", "utf8");
     for (const item of items) {
       hash.update(item, "utf8");
       hash.update("\0");
@@ -1033,7 +1027,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       return {
         status: "blocked",
         reason,
-        changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+        changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
         turns,
         usage,
       };
@@ -1047,7 +1041,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         return {
           status: "budget_exhausted",
           reason,
-          changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+          changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
           turns,
           usage,
         };
@@ -1060,7 +1054,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       return {
         status: "budget_exhausted",
         reason,
-        changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+        changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
         turns,
         usage,
       };
@@ -1123,7 +1117,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       return {
         status: "budget_exhausted",
         reason,
-        changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+        changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
         turns,
         usage,
       };
@@ -1276,7 +1270,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           return {
             status: "blocked",
             reason,
-            changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+            changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
             turns,
             usage,
           };
@@ -1302,7 +1296,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
               return {
                 status: "blocked",
                 reason,
-                changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+                changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
                 turns,
                 usage,
               };
@@ -1420,7 +1414,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         return {
           status: "blocked",
           reason: identicalErrorBlockedReason,
-          changedFiles: collectChangedFiles(options.worktreeRoot, baseSha),
+          changedFiles: isHostScope ? [] : collectChangedFiles(options.worktreeRoot, baseSha),
           turns,
           usage,
         };
@@ -1473,7 +1467,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         continue;
       }
 
-      const currentChangedFiles = collectChangedFiles(options.worktreeRoot, baseSha);
+      const currentChangedFiles = isHostScope
+        ? []
+        : collectChangedFiles(options.worktreeRoot, baseSha);
       let currentHostEvidence = isHostScope ? readCurrentHostEvidence() : [];
       let nextSnapshotHash = computeProgressSnapshotHash(currentChangedFiles, currentHostEvidence);
       const nextStaleCandidate = nextSnapshotHash === lastSnapshotHash ? staleTurns + 1 : 0;

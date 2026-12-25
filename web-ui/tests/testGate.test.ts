@@ -268,4 +268,17 @@ describe("Phase C — Test Gate & Tiering Suite", () => {
       "host-bridge test script must run the real host-bridge suites living in web-ui/tests"
     );
   });
+
+  it("ignores .scheduler-daemon-heartbeat runtime noise while still flagging uncovered code files", () => {
+    const result = resolveAffectedTests([
+      ".scheduler-daemon-heartbeat",
+      "workspace/.scheduler-daemon-heartbeat",
+      "src/step1.ts",
+    ]);
+    assert.deepEqual(result.ignoredFiles, [
+      ".scheduler-daemon-heartbeat",
+      "workspace/.scheduler-daemon-heartbeat",
+    ]);
+    assert.deepEqual(result.uncoveredFiles, ["src/step1.ts"]);
+  });
 });
