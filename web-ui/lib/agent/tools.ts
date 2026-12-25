@@ -39,7 +39,14 @@ export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "host_delete_path",
 ]);
 
+export const MINIMAL_HOST_AGENT_TOOL_NAMES: readonly string[] = [
+  "host_run_powershell",
+  "host_read_file",
+  "host_write_file",
+];
+
 let cachedHostAgentToolSchemas: AgentToolSchema[] | null = null;
+let cachedMinimalHostAgentToolSchemas: AgentToolSchema[] | null = null;
 
 export function getHostAgentToolSchemas(): AgentToolSchema[] {
   if (!cachedHostAgentToolSchemas) {
@@ -55,13 +62,26 @@ export function getHostAgentToolSchemas(): AgentToolSchema[] {
   return cachedHostAgentToolSchemas;
 }
 
+export function getMinimalHostAgentToolSchemas(): AgentToolSchema[] {
+  if (!cachedMinimalHostAgentToolSchemas) {
+    const allowed = new Set(MINIMAL_HOST_AGENT_TOOL_NAMES);
+    cachedMinimalHostAgentToolSchemas = getHostAgentToolSchemas().filter((schema) =>
+      allowed.has(schema.function.name)
+    );
+  }
+  return cachedMinimalHostAgentToolSchemas;
+}
+
 export function isHostAgentToolName(name: string): boolean {
   return HOST_AGENT_TOOL_NAMES.has(name);
 }
 
 export function getAgentToolSchemas(options?: { hostToolsEnabled?: boolean }): AgentToolSchema[] {
   if (options?.hostToolsEnabled === true) {
-    return [...AGENT_TOOL_SCHEMAS, ...getHostAgentToolSchemas()];
+    const finishSchema = AGENT_TOOL_SCHEMAS.find((schema) => schema.function.name === "finish");
+    return finishSchema
+      ? [...getMinimalHostAgentToolSchemas(), finishSchema]
+      : [...getMinimalHostAgentToolSchemas()];
   }
   return AGENT_TOOL_SCHEMAS;
 }

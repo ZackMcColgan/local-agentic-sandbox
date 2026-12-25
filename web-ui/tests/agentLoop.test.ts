@@ -16,8 +16,10 @@ import {
 } from "../lib/agent/modelClient";
 import {
   AGENT_TOOL_SCHEMAS,
+  executeAgentHostTool,
   executeAgentTool,
   HOST_AGENT_TOOL_NAMES,
+  MINIMAL_HOST_AGENT_TOOL_NAMES,
   READ_FILE_CAP_CHARS,
   RUN_COMMAND_CAP_CHARS,
 } from "../lib/agent/tools";
@@ -31,7 +33,7 @@ import {
 import {
   createAgentStreamEmitter,
   DEFAULT_AGENT_IDLE_BLOCK_TURNS,
-  DEFAULT_AGENT_MAX_TURNS,
+  DEFAULT_AGENT_MAX_DURATION_MS,
   runAgentLoop,
   type AgentLoopEvent,
 } from "../lib/agent/loop";
@@ -718,7 +720,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; maxTurns/maxCompletionTokens/turnBudgetTokens -> budget_exhausted", async () => {
+  it("7. Hard stops: 3 identical repeats -> blocked; 3 failed verifications -> blocked; explicit maxTurns/maxDurationMs/turnBudgetTokens -> budget_exhausted", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hard-stops-"));
     try {
       // (a) 3 identical consecutive call sets -> blocked
@@ -766,11 +768,11 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(verifyFailRes.turns, 3);
       assert.match(verifyFailRes.reason || "", /FINAL_FAILURE_DIAGNOSTIC_3/);
 
-      // (c) Exceeding maxTurns -> budget_exhausted
+      // (c) Explicit caller maxTurns opt-in -> budget_exhausted
       let turnIdx = 0;
       const maxTurnsRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Exceed maxTurns",
+        taskGoal: "Exceed explicit maxTurns",
         maxTurns: 2,
         modelClient: async () => {
           turnIdx += 1;
@@ -791,28 +793,31 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(maxTurnsRes.status, "budget_exhausted");
       assert.equal(maxTurnsRes.turns, 2);
 
-      // (d) Exceeding maxCompletionTokens -> budget_exhausted (cumulative completion tokens)
-      const maxCompletionRes = await runAgentLoop({
+      // (d) Hard time ceiling (maxDurationMs) -> budget_exhausted
+      assert.ok(DEFAULT_AGENT_MAX_DURATION_MS >= 60_000);
+      const timeCeilingRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Exceed maxCompletionTokens",
-        maxCompletionTokens: 100,
-        modelClient: async () => ({
-          content: "",
-          toolCalls: [
-            {
-              id: "tok_1",
-              name: "read_file",
-              rawArguments: '{"path":"a.txt"}',
-              arguments: { path: "a.txt" },
-            },
-          ],
-          usage: { promptTokens: 5000, completionTokens: 120, totalTokens: 5120 },
-        }),
+        taskGoal: "Exceed hard time ceiling",
+        maxDurationMs: 120,
+        modelClient: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 160));
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "tok_1",
+                name: "read_file",
+                rawArguments: '{"path":"a.txt"}',
+                arguments: { path: "a.txt" },
+              },
+            ],
+            usage: { promptTokens: 5000, completionTokens: 120, totalTokens: 5120 },
+          };
+        },
       });
-      assert.equal(maxCompletionRes.status, "budget_exhausted");
-      assert.equal(maxCompletionRes.turns, 1);
-      assert.equal(maxCompletionRes.usage.completionTokens, 120);
-      assert.match(maxCompletionRes.reason || "", /maxCompletionTokens/);
+      assert.equal(timeCeilingRes.status, "budget_exhausted");
+      assert.equal(timeCeilingRes.turns, 1);
+      assert.match(timeCeilingRes.reason || "", /hard time ceiling/i);
 
       // (e) Exceeding per-round turnBudgetTokens -> budget_exhausted
       const contextPressureRes = await runAgentLoop({
@@ -840,66 +845,85 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     }
   });
 
-  it("7b. Budget accounting: 30 turns with large cached prompt_tokens and small completion_tokens finishes; AGENT_MAX_COMPLETION_TOKENS env override trips budget", async () => {
+  it("7b. Minimal raw-loop caps: 55 progressing turns with >35k completion tokens and large cached prompt_tokens finishes without blunt cap kill", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-budget-cached-"));
     try {
+      git(tmpDir, ["init"]);
+      git(tmpDir, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpDir, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpDir, "README.md"), "# init\n", "utf8");
+      git(tmpDir, ["add", "-A"]);
+      git(tmpDir, ["commit", "-m", "init"]);
+
       let step = 0;
-      const manyTurnsRes = await runAgentLoop({
+      const longTaskRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Run 30 turns with large cached prompt tokens",
-        env: { AGENT_IDLE_BLOCK_TURNS: "40" },
+        taskGoal: "Complete a 55-turn progressing task without hitting old 40-turn or 32k caps",
         modelClient: async () => {
           step += 1;
-          if (step < 30) {
+          if (step < 55) {
             return {
               content: "",
               toolCalls: [
                 {
-                  id: `cached_${step}`,
-                  name: "read_file",
-                  rawArguments: JSON.stringify({ path: `missing_${step}.txt` }),
-                  arguments: { path: `missing_${step}.txt` },
+                  id: `prog_${step}`,
+                  name: "write_file",
+                  rawArguments: JSON.stringify({
+                    path: "progress.md",
+                    content: `# Progress\nStep ${step} completed.\n`,
+                  }),
+                  arguments: {
+                    path: "progress.md",
+                    content: `# Progress\nStep ${step} completed.\n`,
+                  },
                 },
               ],
-              // 15,000 prompt tokens/turn * 30 = 450,000 cumulative prompt tokens (> old 250k kill)
-              // while per-round context (15,000) << 100,000 and completion (3,000) << 32,000.
-              usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+              // 55 turns > old 40-turn cap; 55 * 700 = 38,500 completion tokens > old 32,000 cap;
+              // 55 * 15,000 = 825,000 cumulative prompt tokens.
+              usage: { promptTokens: 15_000, completionTokens: 700, totalTokens: 15_700 },
             };
           }
           return {
-            content: "Completed after 30 turns; no file changes required.",
-            toolCalls: [],
-            usage: { promptTokens: 15_000, completionTokens: 100, totalTokens: 15_100 },
+            content: "",
+            toolCalls: [
+              {
+                id: "prog_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({ summary: "Completed 55 progressing turns." }),
+                arguments: { summary: "Completed 55 progressing turns." },
+              },
+            ],
+            usage: { promptTokens: 15_000, completionTokens: 700, totalTokens: 15_700 },
           };
         },
         verifier: () => ({
           ok: true,
-          changedFiles: [],
+          changedFiles: ["progress.md"],
           summary: "verified",
           output: "",
-          noChangesNeeded: true,
         }),
       });
 
       assert.equal(
-        manyTurnsRes.status,
+        longTaskRes.status,
         "finished",
-        `Large cached prompt_tokens across many turns must NOT trip budget; got: ${manyTurnsRes.reason}`
+        `Progressing 55-turn run with >32k completion tokens must finish; got: ${longTaskRes.reason}`
       );
-      assert.equal(manyTurnsRes.turns, 30);
-      assert.equal(manyTurnsRes.usage.promptTokens, 450_000);
-      assert.equal(manyTurnsRes.usage.completionTokens, 3_000);
+      assert.equal(longTaskRes.turns, 55);
+      assert.equal(longTaskRes.usage.promptTokens, 825_000);
+      assert.equal(longTaskRes.usage.completionTokens, 38_500);
 
-      // AGENT_MAX_COMPLETION_TOKENS env override triggers budget_exhausted with event
+      // AGENT_MAX_DURATION_MS env override triggers budget_exhausted with event
       let envStep = 0;
       const envEvents: AgentLoopEvent[] = [];
       const envCapRes = await runAgentLoop({
         worktreeRoot: tmpDir,
-        taskGoal: "Trip AGENT_MAX_COMPLETION_TOKENS env cap",
-        env: { AGENT_MAX_COMPLETION_TOKENS: "500" },
+        taskGoal: "Trip AGENT_MAX_DURATION_MS env hard ceiling",
+        env: { AGENT_MAX_DURATION_MS: "30" },
         onEvent: (ev) => envEvents.push(ev),
         modelClient: async () => {
           envStep += 1;
+          await new Promise((resolve) => setTimeout(resolve, 40));
           return {
             content: "",
             toolCalls: [
@@ -916,11 +940,10 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       });
 
       assert.equal(envCapRes.status, "budget_exhausted");
-      assert.equal(envCapRes.turns, 3);
-      assert.equal(envCapRes.usage.completionTokens, 600);
+      assert.match(envCapRes.reason || "", /hard time ceiling/i);
       assert.ok(
         envEvents.some((e) => e.type === "budget_exhausted" && e.ok === false),
-        "budget_exhausted event must be emitted when completion cap trips"
+        "budget_exhausted event must be emitted when hard time ceiling trips"
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1940,10 +1963,6 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
 
       const commitsAfter = Number(git(fixture.worktreeRoot, ["rev-list", "--count", "HEAD"]));
       assert.equal(result.status, "blocked");
-      assert.ok(
-        result.turns < DEFAULT_AGENT_MAX_TURNS,
-        `expected early block well before maxTurns (${DEFAULT_AGENT_MAX_TURNS}), got ${result.turns}`
-      );
       assert.equal(result.turns, 16, "turn 1 write + 3 cycles x 5 stale turns = 16 turns");
       assert.equal(commitsAfter, commitsBefore, "agent loop must create ZERO git commits");
 
@@ -2451,6 +2470,15 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         repoRoot: tmpRepo,
         agentModelClient: async () => {
           supStep += 1;
+          if (supStep === 5) {
+            hostTask.evidenceArtifacts = {
+              ...hostTask.evidenceArtifacts,
+              files: [
+                ...(hostTask.evidenceArtifacts?.files || []),
+                "D:/external-workspace/game-project/progress.md",
+              ],
+            };
+          }
           if (supStep <= DEFAULT_AGENT_IDLE_BLOCK_TURNS + 1) {
             return {
               content: "",
@@ -2649,25 +2677,41 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       });
 
       assert.equal(hostRun.status, "finished");
-      for (const expectedHostTool of [
-        "host_run_powershell",
-        "host_read_file",
-        "host_write_file",
-        "host_replace_string",
-        "host_list_dir",
-      ]) {
-        assert.ok(
-          seenHostToolNames.includes(expectedHostTool),
-          `HOST direct executor tool list must include ${expectedHostTool}`
-        );
-      }
+      assert.deepEqual(
+        seenHostToolNames,
+        [...MINIMAL_HOST_AGENT_TOOL_NAMES, "finish"],
+        "HOST direct executor must expose minimal host powershell/read/write + finish tool surface only"
+      );
+      assert.equal(
+        seenHostToolNames.some((n) =>
+          ["read_file", "edit_file", "write_file", "search_files", "run_command"].includes(n)
+        ),
+        false,
+        "HOST direct executor must NOT mix container tools into the HOST tool surface"
+      );
       assert.match(seenHostSystemPrompt, /Windows host/i);
       assert.match(seenHostSystemPrompt, /container filesystem.*NOT the Windows host/i);
+      assert.match(seenHostSystemPrompt, /progress file/i);
+      assert.match(seenHostSystemPrompt, /evidence/i);
       assert.deepEqual(
         bridgeCalls.map((c) => c.tool),
         ["host_list_dir", "host_read_file", "host_write_file", "host_run_powershell"],
         "Non-destructive host tool calls must route to host bridge; destructive host_delete_path must be blocked before bridge"
       );
+      // Also verify direct executeAgentHostTool safety block on destructive host_delete_path
+      const directDeleteBlocked = await executeAgentHostTool(
+        {
+          id: "del_check",
+          name: "host_delete_path",
+          rawArguments: JSON.stringify({
+            path: "D:\\external-workspace\\candy-valley\\index.html",
+          }),
+          arguments: { path: "D:\\external-workspace\\candy-valley\\index.html" },
+        },
+        { hostToolsEnabled: true }
+      );
+      assert.equal(directDeleteBlocked.blocked, true);
+      assert.match(directDeleteBlocked.output, /^BLOCKED by safety policy:/);
       assert.equal(bridgeCalls[2].args.path, "D:\\external-workspace\\candy-valley\\index.html");
       assert.ok(
         observedToolOutputs.some((out) => out.includes("WINDOWS_HOST_OK")),
@@ -2877,6 +2921,142 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         seenSettingsOffTools.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
         false,
         "HOST task must NOT receive host tools when hostAccessEnabled setting is false"
+      );
+
+      // 6. HOST behavioral: 55-turn task progressing via host_write_file on progress.md is NOT killed (>40 turns & >32k completion tokens).
+      setHostSettings({ hostAccessEnabled: true });
+      let longHostStep = 0;
+      const longHostRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Long 55-turn HOST bridge fix updating progress-minimal.md",
+        scope: "HOST",
+        hostAccess: true,
+        progressFile: "progress-minimal.md",
+        hostToolExecutor: async (tool, args) => ({
+          success: true,
+          path: String(args.path ?? ""),
+          exitCode: 0,
+          output: `${tool} ok`,
+        }),
+        modelClient: async (req) => {
+          longHostStep += 1;
+          if (longHostStep === 1) {
+            const sys = req.messages[0]?.role === "system" ? req.messages[0].content : "";
+            assert.match(sys, /progress-minimal\.md/);
+          }
+          if (longHostStep < 55) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `lh_${longHostStep}`,
+                  name: "host_write_file",
+                  rawArguments: JSON.stringify({
+                    path: "D:\\external-workspace\\bridge\\progress-minimal.md",
+                    content: `Turn ${longHostStep} completed.\n`,
+                  }),
+                  arguments: {
+                    path: "D:\\external-workspace\\bridge\\progress-minimal.md",
+                    content: `Turn ${longHostStep} completed.\n`,
+                  },
+                },
+              ],
+              usage: { promptTokens: 200, completionTokens: 700, totalTokens: 900 },
+            };
+          }
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "lh_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({
+                  summary: "Bridge fix verified at turn 55 with screenshots.",
+                }),
+                arguments: {
+                  summary: "Bridge fix verified at turn 55 with screenshots.",
+                },
+              },
+            ],
+            usage: { promptTokens: 200, completionTokens: 700, totalTokens: 900 },
+          };
+        },
+      });
+      assert.equal(longHostRes.status, "finished");
+      assert.equal(longHostRes.turns, 55);
+      assert.equal(longHostRes.usage.completionTokens, 38_500);
+
+      // 7. HOST behavioral: non-repeating no-progress spinning IS killed at idleBlockTurns.
+      let spinHostStep = 0;
+      const spinHostRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "HOST task spinning without progress or host edits",
+        scope: "HOST",
+        hostAccess: true,
+        hostToolExecutor: async () => ({ success: true, exitCode: 0, output: "noop" }),
+        modelClient: async () => {
+          spinHostStep += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `spin_h_${spinHostStep}`,
+                name: "host_run_powershell",
+                rawArguments: JSON.stringify({ command: `Write-Output 'spin_${spinHostStep}'` }),
+                arguments: { command: `Write-Output 'spin_${spinHostStep}'` },
+              },
+            ],
+            usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+          };
+        },
+      });
+      assert.equal(spinHostRes.status, "blocked");
+      assert.equal(spinHostRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
+      assert.match(spinHostRes.reason || "", /no progress or host evidence/i);
+
+      // 8. HOST supervisor skips implicit GitOps worktree/branch overhead even when repoRoot has .git.
+      const hostNoGitOpsTask: TaskManifest = {
+        taskId: "task-host-no-gitops",
+        goal: "HOST task without implicit GitOps",
+        toolchain: "node:22",
+        scope: "HOST",
+        hostAccess: true,
+        evidenceRequired: true,
+        evidenceArtifacts: {
+          screenshots: ["D:/external-workspace/bridge/proof.png"],
+        },
+        branchName: "feat/should-not-create",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const hostNoGitOpsResult = await supervisor.executeTaskWithRecovery(hostNoGitOpsTask, {
+        repoRoot: tmpRepo,
+        threadsDirectory: tmpThreads,
+        agentModelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "ng_fin",
+              name: "finish",
+              rawArguments: JSON.stringify({ summary: "Completed on host with proof screenshot." }),
+              arguments: { summary: "Completed on host with proof screenshot." },
+            },
+          ],
+          usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+        }),
+      });
+      assert.equal(hostNoGitOpsResult.status, "completed");
+      assert.equal(hostNoGitOpsResult.gitOpsBranchCreated, undefined);
+      assert.equal(
+        hostNoGitOpsResult.journal.some((j) => j.role === "gitops"),
+        false,
+        "HOST task must skip implicit GitOps overhead"
       );
     } finally {
       resetHostSettingsCache();

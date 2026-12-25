@@ -775,9 +775,11 @@ export class OvernightSupervisor {
         repoDir: explicitRepoRoot || !isTestEnv ? effectiveRepoRoot : undefined,
       });
 
+    const isHostTask = task.scope === "HOST";
     const shouldRunGitOps =
       options?.gitOps !== undefined ||
-      (!isTestEnv &&
+      (!isHostTask &&
+        !isTestEnv &&
         process.env.DISABLE_GITOPS !== "true" &&
         (task.enableGitOps === true ||
           (task.enableGitOps !== false &&
@@ -912,10 +914,11 @@ export class OvernightSupervisor {
       }
     };
 
-    const chunkBudget = getHostSettings().jobChunkingEnabled
-      ? (options?.chunkBudget ??
-        resolveThreadChunkBudget(task as Parameters<typeof resolveThreadChunkBudget>[0]))
-      : undefined;
+    const chunkBudget =
+      !isHostTask && getHostSettings().jobChunkingEnabled
+        ? (options?.chunkBudget ??
+          resolveThreadChunkBudget(task as Parameters<typeof resolveThreadChunkBudget>[0]))
+        : undefined;
     const runStartTime = Date.now();
     const directChangedFiles: string[] = [];
     const directHostEvidence: string[] = [];
@@ -939,7 +942,9 @@ export class OvernightSupervisor {
         return task;
       }
 
-      const directBaseSha = options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot);
+      const directBaseSha = isHostTask
+        ? options?.agentOptions?.baseSha
+        : (options?.agentOptions?.baseSha ?? getGitHeadSha(effectiveRepoRoot));
       directBaseShaRef = directBaseSha;
 
       let threadIsScheduled = Boolean(task.isScheduled);

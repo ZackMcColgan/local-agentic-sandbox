@@ -50,8 +50,7 @@ import {
   type VerifyAgentWorkInput,
 } from "./verifier";
 
-export const DEFAULT_AGENT_MAX_TURNS = 40;
-export const DEFAULT_AGENT_MAX_COMPLETION_TOKENS = 32_000;
+export const DEFAULT_AGENT_MAX_DURATION_MS = 30 * 60 * 1000;
 export const DEFAULT_AGENT_TURN_BUDGET_TOKENS = CHAT_CONTEXT_BUDGET_TOKENS;
 export const DEFAULT_MAX_IDENTICAL_REPEATS = 3;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
@@ -146,9 +145,12 @@ export interface AgentLoopOptions {
   signal?: AbortSignal;
   /** Optional environment overrides for budgets/sampling. */
   env?: Record<string, string | undefined>;
-  /** Budget overrides (defaults: 40 turns, 32k completion tokens, 100k per-round context tokens, 3 repeats, 3 verify failures). */
+  /** Required progress file path passed into the system prompt (default: progress.md). */
+  progressFile?: string;
+  /** Optional explicit turn cap (no blunt default cap; runs until finished, no-progress/repetition kill, or hard time ceiling). */
   maxTurns?: number;
-  maxCompletionTokens?: number;
+  /** Hard wall-clock time ceiling in ms (default: 30 minutes). */
+  maxDurationMs?: number;
   turnBudgetTokens?: number;
   maxIdenticalRepeats?: number;
   maxVerifyFailures?: number;
@@ -465,10 +467,15 @@ export function isDirectHostToolsEnabled(options: {
 export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunResult> {
   const env = options.env ?? process.env;
   const maxTurns =
-    options.maxTurns ?? parsePositiveIntEnv(env.AGENT_MAX_TURNS, DEFAULT_AGENT_MAX_TURNS);
-  const maxCompletionTokens =
-    options.maxCompletionTokens ??
-    parsePositiveIntEnv(env.AGENT_MAX_COMPLETION_TOKENS, DEFAULT_AGENT_MAX_COMPLETION_TOKENS);
+    options.maxTurns !== undefined && Number.isInteger(options.maxTurns) && options.maxTurns > 0
+      ? options.maxTurns
+      : undefined;
+  const maxDurationMs =
+    options.maxDurationMs !== undefined &&
+    Number.isFinite(options.maxDurationMs) &&
+    options.maxDurationMs > 0
+      ? options.maxDurationMs
+      : parsePositiveIntEnv(env.AGENT_MAX_DURATION_MS, DEFAULT_AGENT_MAX_DURATION_MS);
   const turnBudgetTokens =
     options.turnBudgetTokens ??
     parsePositiveIntEnv(
@@ -487,6 +494,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     options.compactionKeepRecentTurns ?? COMPACTION_KEEP_RECENT_TURNS;
   const compactionRearmDeltaChars =
     options.compactionRearmDeltaChars ?? COMPACTION_REARM_DELTA_CHARS;
+  const loopStartedAt = Date.now();
 
   const modelClient =
     options.modelClient ??
@@ -508,6 +516,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const systemPrompt = buildAgentSystemPrompt(options.worktreeRoot, {
     repoInstructions: options.repoInstructions,
     hostToolsEnabled,
+    progressFile: options.progressFile,
   });
 
   let messages: AgentMessage[] = [
@@ -525,6 +534,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
 
   const isHostScope = options.scope === "HOST";
   const hostMutatedPaths = new Set<string>();
+  const hostMutationDigests = new Map<string, string>();
 
   const readCurrentHostEvidence = (): string[] => {
     const mutated = Array.from(hostMutatedPaths);
@@ -571,7 +581,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       return worktreeHash;
     }
     const items = hostEvidence ? [...hostEvidence].sort() : readCurrentHostEvidence().sort();
-    if (items.length === 0) {
+    const digests = Array.from(hostMutationDigests.entries()).sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
+    if (items.length === 0 && digests.length === 0) {
       return worktreeHash;
     }
     const hash = crypto.createHash("sha256");
@@ -579,6 +592,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     hash.update("\0HOST\0");
     for (const item of items) {
       hash.update(item, "utf8");
+      hash.update("\0");
+    }
+    hash.update("\0MUT\0");
+    for (const [mutPath, mutDigest] of digests) {
+      hash.update(mutPath, "utf8");
+      hash.update("=");
+      hash.update(mutDigest, "utf8");
       hash.update("\0");
     }
     return hash.digest("hex");
@@ -684,8 +704,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       };
     }
 
-    if (turns >= maxTurns) {
-      const reason = `Exceeded maxTurns budget (${maxTurns}).`;
+    const elapsedMs = Date.now() - loopStartedAt;
+    if (elapsedMs >= maxDurationMs) {
+      const reason = `Exceeded hard time ceiling (${elapsedMs}ms/${maxDurationMs}ms).`;
       options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
       return {
         status: "budget_exhausted",
@@ -696,8 +717,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       };
     }
 
-    if (usage.completionTokens >= maxCompletionTokens) {
-      const reason = `Exceeded maxCompletionTokens budget (${usage.completionTokens}/${maxCompletionTokens}).`;
+    if (maxTurns !== undefined && turns >= maxTurns) {
+      const reason = `Exceeded maxTurns budget (${maxTurns}).`;
       options.onEvent?.({ type: "budget_exhausted", turn: turns, message: reason, ok: false });
       return {
         status: "budget_exhausted",
@@ -745,7 +766,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     options.onEvent?.({
       type: "turn_start",
       turn: nextTurn,
-      message: `Turn ${nextTurn}/${maxTurns}: calling model`,
+      message:
+        maxTurns !== undefined
+          ? `Turn ${nextTurn}/${maxTurns}: calling model`
+          : `Turn ${nextTurn}: calling model`,
     });
 
     const turnResult = await modelClient({
@@ -848,6 +872,11 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           targetPath
         ) {
           hostMutatedPaths.add(targetPath);
+          const payloadDigest = crypto
+            .createHash("sha256")
+            .update(normalizedCallArgsSignature(call), "utf8")
+            .digest("hex");
+          hostMutationDigests.set(targetPath, payloadDigest);
         }
         messages.push({
           role: "tool",
@@ -926,7 +955,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         staleTurns += 1;
       }
 
-      if (currentChangedFiles.length > 0 && staleTurns >= staleTurnsThreshold) {
+      if (!isHostScope && currentChangedFiles.length > 0 && staleTurns >= staleTurnsThreshold) {
         const outcome = await runVerification(turnResult.content);
         if ("done" in outcome) {
           return outcome.done;
@@ -936,13 +965,16 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           role: "user",
           content: `AUTO-VERIFICATION FAILED (no file edits for ${staleTurnsThreshold} turns; attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the failing check above or call finish.`,
         });
-      } else if (!isHostScope && currentChangedFiles.length === 0 && staleTurns >= idleBlockTurns) {
-        const reason = `No worktree changes produced after ${idleBlockTurns} consecutive turns.`;
+      } else if (staleTurns >= idleBlockTurns) {
+        const reason = isHostScope
+          ? `No progress or host evidence produced after ${idleBlockTurns} consecutive turns.`
+          : `No worktree changes produced after ${idleBlockTurns} consecutive turns.`;
         options.onEvent?.({ type: "blocked", turn: turns, ok: false, message: reason });
         return {
           status: "blocked",
           reason,
-          changedFiles: [],
+          changedFiles: currentChangedFiles,
+          ...(currentHostEvidence.length > 0 ? { hostEvidence: currentHostEvidence } : {}),
           turns,
           usage,
         };
