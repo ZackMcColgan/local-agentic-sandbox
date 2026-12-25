@@ -578,6 +578,12 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // 5. Action: Toggle Host Access
     if (body.action === "setHostAccess") {
       const freshThread = (await getThreadStore().getThread(id)) || thread;
+      if (Boolean(body.hostAccess) && (freshThread.isScheduled || freshThread.isSubagent)) {
+        return NextResponse.json(
+          { error: "Host access is denied for scheduled or subagent threads." },
+          { status: 403 }
+        );
+      }
       freshThread.hostAccess = Boolean(body.hostAccess);
       getThreadStore().saveThread(freshThread);
       return NextResponse.json({ thread: freshThread });

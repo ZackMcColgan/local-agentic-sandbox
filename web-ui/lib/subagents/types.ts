@@ -4,7 +4,7 @@
 
 export type ToolchainType = "node:22" | "python:3.12" | "go" | "rust";
 
-export type TaskScope = "SNIPPET" | "SCRIPT" | "PROJECT";
+export type TaskScope = "SNIPPET" | "SCRIPT" | "PROJECT" | "HOST";
 
 export type TaskComplexity = "SINGLE_ARTIFACT" | "SIMPLE_SCRIPT" | "PROJECT";
 
@@ -170,6 +170,7 @@ export interface TaskManifest {
   goal: string;
   toolchain: ToolchainType;
   scope?: TaskScope;
+  hostAccess?: boolean;
   complexity?: TaskComplexity;
   branchName: string;
   branch?: string;

@@ -1774,8 +1774,12 @@ export class ThreadStore {
     const threadId = params.id || `thread-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     deletedThreadIds.delete(threadId);
     const title = params.title || deriveThreadTitle(params.initialPrompt);
-    const hostAccess =
-      params.hostAccess !== undefined ? params.hostAccess : getHostSettings().hostAccessEnabled;
+    const isProhibitedHostContext = Boolean(params.isSubagent || params.isScheduled);
+    const hostAccess = isProhibitedHostContext
+      ? false
+      : params.hostAccess !== undefined
+        ? params.hostAccess
+        : getHostSettings().hostAccessEnabled;
     const thread: Thread = {
       id: threadId,
       title,

@@ -582,12 +582,20 @@ export async function runChatTurn(
       } catch {}
     }
 
-    // Prohibited contexts: scheduled/subagent threads (flags are type-only and
-    // never assigned today) and task threads — taskId IS assigned on task threads,
-    // so it is the reliable signal for the standing host-tool prohibition.
-    const isProhibitedContext = Boolean(
-      threadData?.isSubagent || threadData?.isScheduled || threadData?.taskId
+    // Prohibited contexts: scheduled/subagent threads are ALWAYS denied host tools.
+    // Task threads default to hostAccess: false and are denied unless explicitly
+    // launched by the owner in the host-task lane with host settings enabled.
+    const hostSettings = getHostSettings();
+    const isScheduledOrSubagent = Boolean(threadData?.isSubagent || threadData?.isScheduled);
+    const isExplicitHostTaskThread = Boolean(
+      threadData?.taskId &&
+      threadData?.hostAccess === true &&
+      threadData?.scope === "HOST" &&
+      hostSettings.hostAccessEnabled &&
+      !isScheduledOrSubagent
     );
+    const isProhibitedContext =
+      isScheduledOrSubagent || (Boolean(threadData?.taskId) && !isExplicitHostTaskThread);
     const hostStatus = await determineHostRunnerState(threadHostAccess);
 
     const includeHostTools =
@@ -606,7 +614,6 @@ export async function runChatTurn(
     }
 
     // Unattended Git Tool Admission: requires Key (a) Settings ON + explicit capability + READY runner
-    const hostSettings = getHostSettings();
     const threadGitCapability = threadData?.gitCapability;
     const includeUnattendedGit = shouldAdvertiseUnattendedGitTools(
       hostSettings.allowUnattendedHostGit,

@@ -12,6 +12,7 @@ import { TaskManifest, ToolchainType, TaskScope } from "@/lib/subagents/types";
 import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
 import type { ChunkBudgetConfig } from "@/lib/jobChunking";
 import { parseJsonBody } from "@/lib/apiJson";
+import { getHostSettings } from "@/lib/hostSettings";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -50,7 +51,33 @@ export async function POST(req: Request) {
       }
 
       const toolchain: ToolchainType = body.toolchain || "node:22";
-      const scope: TaskScope = body.scope || "PROJECT";
+      const requestedHostAccess = body.hostAccess === true;
+      const existingThread = body.threadId ? await threadStore.getThread(body.threadId) : null;
+      const isScheduledOrSubagent = Boolean(
+        body.isScheduled ||
+        body.isSubagent ||
+        existingThread?.isScheduled ||
+        existingThread?.isSubagent
+      );
+
+      if (requestedHostAccess) {
+        if (isScheduledOrSubagent) {
+          return NextResponse.json(
+            { error: "Host access is denied for scheduled or subagent threads." },
+            { status: 403 }
+          );
+        }
+        const hostSettings = getHostSettings();
+        if (!hostSettings.hostAccessEnabled) {
+          return NextResponse.json(
+            { error: "Host access is disabled in host settings." },
+            { status: 403 }
+          );
+        }
+      }
+
+      const effectiveHostAccess = requestedHostAccess && !isScheduledOrSubagent;
+      const scope: TaskScope = body.scope || (effectiveHostAccess ? "HOST" : "PROJECT");
       const taskId = `task-${Date.now()}`;
       const branchName = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
       const enableGitOps = body.enableGitOps !== false;
@@ -73,6 +100,7 @@ export async function POST(req: Request) {
         autoDeployOnGreen,
         toolchain,
         scope,
+        hostAccess: effectiveHostAccess,
         status: "active",
         milestones: [],
         currentMilestoneIndex: 0,
@@ -95,11 +123,12 @@ export async function POST(req: Request) {
       // Create new durable thread or attach to existing
       let thread: Thread;
       if (body.threadId) {
-        const existing = await threadStore.getThread(body.threadId);
+        const existing = existingThread;
         if (existing) {
           thread = existing;
           thread.taskId = taskId;
           thread.scope = scope;
+          thread.hostAccess = effectiveHostAccess;
           thread.status = "active";
           if (chunkBudget !== undefined) {
             thread.chunkBudget = chunkBudget;
@@ -140,7 +169,9 @@ export async function POST(req: Request) {
             attachments: body.attachments,
             taskId,
             scope,
-            hostAccess: false,
+            hostAccess: effectiveHostAccess,
+            ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
+            ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
             ...(chunkBudget !== undefined ? { chunkBudget } : {}),
           });
         }
@@ -152,7 +183,9 @@ export async function POST(req: Request) {
           attachments: body.attachments,
           taskId,
           scope,
-          hostAccess: false,
+          hostAccess: effectiveHostAccess,
+          ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
+          ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
           ...(chunkBudget !== undefined ? { chunkBudget } : {}),
         });
         thread.messages.push({
