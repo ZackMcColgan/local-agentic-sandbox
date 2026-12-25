@@ -3076,4 +3076,183 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       fs.rmSync(tmpThreads, { recursive: true, force: true });
     }
   });
+
+  it("ignores stale unrelated repoRoot files during HOST verifier/loop checks while keeping PROJECT zero-coverage strict", async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-stale-scope-"));
+    try {
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+
+      // Seed the exact stale unrelated dirty/untracked files seen in production.
+      fs.mkdirSync(path.join(tmpRepo, "src"), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, "web-ui", "lib"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpRepo, ".scheduler-daemon-heartbeat"),
+        "2026-12-25T21:00:00Z\n",
+        "utf8"
+      );
+      fs.writeFileSync(path.join(tmpRepo, "src", "step1.ts"), "export const a = 1;\n", "utf8");
+      fs.writeFileSync(path.join(tmpRepo, "src", "step2.ts"), "export const b = 2;\n", "utf8");
+      fs.writeFileSync(path.join(tmpRepo, "surfing-game.html"), "<h1>surf</h1>\n", "utf8");
+      fs.writeFileSync(
+        path.join(tmpRepo, "zoes-watermelon-catch.html"),
+        "<h1>watermelon</h1>\n",
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(tmpRepo, "web-ui", "lib", "logParser.ts"),
+        "export const parse = () => ({});\n",
+        "utf8"
+      );
+
+      // 1. collectChangedFiles excludes runtime daemon heartbeat noise.
+      const collected = collectChangedFiles(tmpRepo);
+      assert.ok(
+        !collected.includes(".scheduler-daemon-heartbeat"),
+        "runtime heartbeat must be excluded from collected changed files"
+      );
+      assert.ok(
+        collected.includes("src/step1.ts"),
+        "real code files must remain visible for PROJECT scope"
+      );
+
+      // 2. HOST verifyAgentWork ignores stale repoRoot files and never invokes the repo test gate.
+      let gateCalledForHost = false;
+      const hostOk = await verifyAgentWork({
+        repoRoot: tmpRepo,
+        scope: "HOST",
+        hostAccess: true,
+        evidenceRequired: true,
+        hostEvidence: ["D:/zoes-candy-unicorn-valley/index.html"],
+        finalMessage: "Updated candy unicorn valley game.",
+        testGateRunner: () => {
+          gateCalledForHost = true;
+          throw new Error("testGateRunner must not run for HOST scope");
+        },
+      });
+      assert.equal(gateCalledForHost, false);
+      assert.equal(hostOk.ok, true);
+      assert.deepEqual(hostOk.changedFiles, []);
+      assert.deepEqual(hostOk.hostEvidence, ["D:/zoes-candy-unicorn-valley/index.html"]);
+
+      // 3. HOST with evidenceRequired:true and no host evidence fails on EVIDENCE REQUIRED (not zero-coverage).
+      const hostMissingEvidence = await verifyAgentWork({
+        repoRoot: tmpRepo,
+        scope: "HOST",
+        hostAccess: true,
+        evidenceRequired: true,
+        finalMessage: "Done without evidence.",
+      });
+      assert.equal(hostMissingEvidence.ok, false);
+      assert.deepEqual(hostMissingEvidence.changedFiles, []);
+      assert.match(hostMissingEvidence.output, /EVIDENCE REQUIRED/);
+      assert.doesNotMatch(hostMissingEvidence.output, /Zero test coverage/i);
+
+      // 4. HOST with noChangesNeeded:true passes despite stale unrelated repoRoot files.
+      const hostNoChanges = await verifyAgentWork({
+        repoRoot: tmpRepo,
+        scope: "HOST",
+        hostAccess: true,
+        noChangesNeeded: true,
+        finalMessage: "No file changes required.",
+      });
+      assert.equal(hostNoChanges.ok, true);
+      assert.equal(hostNoChanges.noChangesNeeded, true);
+      assert.deepEqual(hostNoChanges.changedFiles, []);
+
+      // 5. PROJECT scope on the same dirty repoRoot still enforces zero-coverage on stale code files.
+      let projectGateSawFiles: string[] = [];
+      const projectRes = await verifyAgentWork({
+        repoRoot: tmpRepo,
+        scope: "PROJECT",
+        finalMessage: "Edited repo files.",
+        testGateRunner: (opts) => {
+          projectGateSawFiles = opts.changedFiles ?? [];
+          return {
+            status: "failed",
+            exitCode: 1,
+            passed: 0,
+            failed: 1,
+            durationSeconds: 0,
+            budgetSeconds: 90,
+            testsRan: [],
+            changedFiles: projectGateSawFiles,
+            uncoveredFiles: ["src/step1.ts"],
+            error: "Zero test coverage detected for changed files: [src/step1.ts].",
+          };
+        },
+      });
+      assert.equal(projectRes.ok, false);
+      assert.ok(projectGateSawFiles.includes("src/step1.ts"));
+      assert.ok(!projectGateSawFiles.includes(".scheduler-daemon-heartbeat"));
+      assert.match(projectRes.summary, /Zero test coverage detected/i);
+
+      // 6. runAgentLoop HOST task finishes cleanly on dirty repoRoot with zero changedFiles reported.
+      const loopHostRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Finish HOST game task despite dirty sandbox repo",
+        scope: "HOST",
+        hostAccess: true,
+        evidenceRequired: true,
+        evidenceArtifacts: {
+          files: ["D:/zoes-candy-unicorn-valley/game.js"],
+        },
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "host_stale_fin",
+              name: "finish",
+              rawArguments: JSON.stringify({ summary: "Verified game.js on host." }),
+              arguments: { summary: "Verified game.js on host." },
+            },
+          ],
+          usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+        }),
+      });
+      assert.equal(loopHostRes.status, "finished", `got: ${loopHostRes.reason}`);
+      assert.deepEqual(loopHostRes.changedFiles, []);
+      assert.ok(loopHostRes.hostEvidence?.includes("D:/zoes-candy-unicorn-valley/game.js"));
+
+      // 7. Unrelated edits inside repoRoot do not reset staleTurns on a spinning HOST task.
+      let spinTurn = 0;
+      const spinHostRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "Spinning HOST task with noisy repoRoot",
+        scope: "HOST",
+        hostAccess: true,
+        idleBlockTurns: 4,
+        modelClient: async () => {
+          spinTurn += 1;
+          fs.writeFileSync(
+            path.join(tmpRepo, "src", "step1.ts"),
+            `export const a = ${spinTurn};\n`,
+            "utf8"
+          );
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `spin_stale_${spinTurn}`,
+                name: "run_command",
+                rawArguments: JSON.stringify({ command: `echo spin_${spinTurn}` }),
+                arguments: { command: `echo spin_${spinTurn}` },
+              },
+            ],
+            usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+          };
+        },
+      });
+      assert.equal(spinHostRes.status, "blocked");
+      assert.equal(spinHostRes.turns, 4);
+      assert.deepEqual(spinHostRes.changedFiles, []);
+      assert.match(spinHostRes.reason || "", /no progress or host evidence/i);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
 });

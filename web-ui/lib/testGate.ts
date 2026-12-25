@@ -2194,6 +2194,8 @@ const MAPPING_RULES: MappingRule[] = [
 function isIgnoredFile(normalizedPath: string): boolean {
   if (
     normalizedPath.startsWith(".git") ||
+    normalizedPath === ".scheduler-daemon-heartbeat" ||
+    normalizedPath.endsWith("/.scheduler-daemon-heartbeat") ||
     normalizedPath.endsWith(".md") ||
     normalizedPath.endsWith(".txt") ||
     normalizedPath.endsWith(".png") ||
