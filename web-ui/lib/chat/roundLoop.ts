@@ -76,6 +76,7 @@ import {
   type ElisionMeta,
 } from "@/lib/microElision";
 import { evaluateMarkupRound, evaluateZeroTraceTripwire } from "@/lib/toolCallIntegrity";
+import { createChatLoopGuard, type ChatLoopGuardReason } from "@/lib/chat/loopGuard";
 import { verifyEvidenceLinkedSummary } from "@/lib/evidenceLinkedSummaries";
 import { buildVerificationAdapters } from "@/lib/subagents/supervisor";
 import { ReadDedupRegistry, isMultiReadResult, type ReadDedupMeta } from "@/lib/readDedup";
@@ -383,6 +384,10 @@ export interface RunChatTurnDeps {
   heartbeatIntervalMs?: number;
   /** Optional override for TOOL_ROUND_BACKSTOP (defaults to TOOL_ROUND_BACKSTOP). */
   roundBackstop?: number;
+  /** Optional override for the chat loop guard hard round cap (defaults to 40). */
+  hardRoundCap?: number;
+  /** Optional override for the chat loop guard repetition threshold (defaults to 3). */
+  repeatThreshold?: number;
   /** Optional seam to override runtime engine context-budget resolution (#140). */
   resolveContextBudget?: () => Promise<DerivedContextBudget>;
 
@@ -895,6 +900,11 @@ export async function runChatTurn(
     // TOOL_ROUND_BACKSTOP is only the runaway guard.
     let toolLoopStopReason: ToolLoopStopReason | undefined = undefined;
     let budgetExhaustedAtTokens = 0;
+    const chatLoopGuard = createChatLoopGuard({
+      hardRoundCap: deps.hardRoundCap,
+      repeatThreshold: deps.repeatThreshold,
+    });
+    let loopGuardBlocked: { reason: ChatLoopGuardReason; marker: string } | null = null;
     let groundingDirectivePending = false;
     let consecutiveFailures = 0;
     let consecutiveMarkupFailures = 0;
@@ -1236,6 +1246,13 @@ export async function runChatTurn(
       if (!continuation.canContinue) {
         toolLoopStopReason = continuation.stopReason;
         budgetExhaustedAtTokens = postFitEffectiveTokens;
+        break;
+      }
+      const capCheck = chatLoopGuard.checkHardRoundCap(round);
+      if (capCheck.blocked && capCheck.reason && capCheck.marker) {
+        loopGuardBlocked = { reason: capCheck.reason, marker: capCheck.marker };
+        toolLoopStopReason = "loop-guard";
+        await sendEvent({ type: "status", status: capCheck.marker });
         break;
       }
       groundingDirectivePending = false;
@@ -1631,6 +1648,19 @@ export async function runChatTurn(
       if (isFinalRound && toolCalls && toolCalls.length > 0) {
         // R9 guard: even if an engine ignores tool_choice: "none" on the final
         // round, never execute tools. Break so synthesis/completion runs.
+        break;
+      }
+
+      // CHAT-LOOP-GUARD: abort immediately when identical assistant text or
+      // tool-call signature repeats consecutively past the threshold.
+      const repeatCheck = chatLoopGuard.recordRound({
+        text: fullRoundContent,
+        toolCalls,
+      });
+      if (repeatCheck.blocked && repeatCheck.reason && repeatCheck.marker) {
+        loopGuardBlocked = { reason: repeatCheck.reason, marker: repeatCheck.marker };
+        toolLoopStopReason = "loop-guard";
+        await sendEvent({ type: "status", status: repeatCheck.marker });
         break;
       }
 
@@ -2695,6 +2725,7 @@ export async function runChatTurn(
     const shouldSynthesize =
       !turnAbortController.signal.aborted &&
       !honestEndMarker &&
+      !loopGuardBlocked &&
       hasOutputHeadroomForSynthesis &&
       (pendingLateSteers.length > 0 ||
         shouldRunPostToolSynthesis({
@@ -2920,7 +2951,8 @@ export async function runChatTurn(
     // Clean residual tool tags (also used for the per-segment TURN SIZE LIMIT check below).
     const finalSegmentContent = cleanResidualToolTags(currentAssistantMessage.content || "");
     let cleanedContent = finalSegmentContent;
-    let turnStatus: "completed" | "incomplete" | undefined = undefined;
+    let turnStatus: "completed" | "incomplete" | "blocked" | "needs-evidence" | undefined =
+      undefined;
 
     // CHAT-7 honest pause markers keyed on the loop's stop reason.
     const loopPaused =
@@ -2977,6 +3009,17 @@ export async function runChatTurn(
           : honestEndMarker;
       }
     }
+    // CHAT-LOOP-GUARD: blocked turns must persist clear blocked status on both
+    // the assistant message and thread, never a silent "completed".
+    if (loopGuardBlocked) {
+      turnStatus = "blocked";
+      if (!cleanedContent.includes(loopGuardBlocked.marker)) {
+        cleanedContent = cleanedContent.trim()
+          ? `${cleanedContent}\n\n${loopGuardBlocked.marker}`
+          : loopGuardBlocked.marker;
+      }
+    }
+
     // Gather turn attachments using exact write tracking
     const turnAttachments = collectTurnAttachments(activeThreadId, threadsDir, turnCreatedFiles);
     const turnWorkspaceDiffs = collectTurnModifiedFileDiffs(turnPreImages);
@@ -3107,6 +3150,17 @@ export async function runChatTurn(
         }),
       };
       threadStore.addMessage(activeThreadId, assistantMsgToSave);
+      if (loopGuardBlocked) {
+        try {
+          const latestThread = await threadStore.getThread(activeThreadId);
+          if (latestThread) {
+            latestThread.status = "blocked";
+            latestThread.parkedReason = loopGuardBlocked.marker;
+            latestThread.needsAttention = true;
+            threadStore.saveThread(latestThread);
+          }
+        } catch {}
+      }
       turnState.assistantPersisted = true;
       if (sseWriter.isClientDisconnected() || deps.reqSignal.aborted) {
         console.log(
@@ -3121,6 +3175,12 @@ export async function runChatTurn(
     await sendEvent({
       type: "done",
       status: turnStatus,
+      ...(loopGuardBlocked
+        ? {
+            blockedReason: loopGuardBlocked.marker,
+            loopGuardReason: loopGuardBlocked.reason,
+          }
+        : {}),
       roundPromptTokens,
       roundGenerationMs: roundGenerationMs.length > 0 ? roundGenerationMs : undefined,
       outputTokens: finalOutputTokens,

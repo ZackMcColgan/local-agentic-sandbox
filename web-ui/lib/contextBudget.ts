@@ -91,7 +91,7 @@ export const ROUND_TIMEOUT_DIRECTIVE = `[ROUND DEADLINE]: The previous round was
 export const MAX_STREAMED_CONTENT_CHARS = 64_000;
 
 export type ToolLoopStopReason =
-  "completed" | "budget" | "backstop" | "web-research-cap" | "round-timeout";
+  "completed" | "budget" | "backstop" | "web-research-cap" | "round-timeout" | "loop-guard";
 
 export interface ToolLoopDecision {
   canContinue: boolean;

@@ -90,7 +90,7 @@ export interface ThreadMessage {
   tokensAfterCompaction?: number;
   compactionActions?: string[];
   selectedModel?: string;
-  status?: "completed" | "incomplete" | "error" | "streaming";
+  status?: "completed" | "incomplete" | "error" | "streaming" | "blocked" | "needs-evidence";
   finish_reason?: string;
   outputTokens?: number;
   /** TOKEN ECONOMICS (a): prompt tokens recorded per model round in this turn. */
