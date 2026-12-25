@@ -65,282 +65,366 @@ async function withHostBridge(fn: (executor: HostToolExecutor) => Promise<void>)
 }
 
 describe("Unattended never-stop system behavioral suite", () => {
-  it("Scenario A: 65-turn game feature run survives exploration nudge, PS edit probe, timeout, mid-run crash, compaction rollover, and evidence gate", async () => {
-    const prevHostSettings = getHostSettings();
-    setHostSettings({ ...prevHostSettings, hostAccessEnabled: true });
+  it(
+    "Scenario A: 65-turn game feature run survives exploration nudge, PS edit probe, timeout, mid-run crash, compaction rollover, and evidence gate",
+    {
+      skip: process.platform !== "win32" ? "Windows PowerShell test" : false,
+    },
+    async () => {
+      const prevHostSettings = getHostSettings();
+      setHostSettings({ ...prevHostSettings, hostAccessEnabled: true });
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "unattended-e2e-"));
-    const gameDir = path.join(tmpRoot, "game");
-    const cpDir = path.join(tmpRoot, "checkpoints");
-    const threadsDir = path.join(tmpRoot, "threads");
-    fs.mkdirSync(gameDir, { recursive: true });
-    fs.mkdirSync(cpDir, { recursive: true });
-    fs.mkdirSync(threadsDir, { recursive: true });
-    fs.writeFileSync(path.join(gameDir, "index.html"), "<html><body>v0</body></html>\n", "utf8");
-    const tokenLogPath = path.join(cpDir, "task-e2e-tokens.jsonl");
-    const progressFile = "docs/progress-feature.md";
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "unattended-e2e-"));
+      const gameDir = path.join(tmpRoot, "game");
+      const cpDir = path.join(tmpRoot, "checkpoints");
+      const threadsDir = path.join(tmpRoot, "threads");
+      fs.mkdirSync(gameDir, { recursive: true });
+      fs.mkdirSync(cpDir, { recursive: true });
+      fs.mkdirSync(threadsDir, { recursive: true });
+      fs.writeFileSync(path.join(gameDir, "index.html"), "<html><body>v0</body></html>\n", "utf8");
+      const tokenLogPath = path.join(cpDir, "task-e2e-tokens.jsonl");
+      const progressFile = "docs/progress-feature.md";
 
-    try {
-      await withHostBridge(async (hostToolExecutor) => {
-        const taskId = "task-e2e-game";
-        let sawNudge = false;
-        let sawTimeout = false;
-        let sawEvidenceFeedback = false;
-        let firstRunTurn = 0;
+      try {
+        await withHostBridge(async (hostToolExecutor) => {
+          const taskId = "task-e2e-game";
+          let sawNudge = false;
+          let sawTimeout = false;
+          let sawEvidenceFeedback = false;
+          let firstRunTurn = 0;
 
-        // Part 1 (Turns 1..22): explore past 12 (nudge, no kill), PS edit + UTF-8, hanging verify, then simulated crash.
-        const firstRunGoal = `Workspace ${gameDir} build interactive candy brick feature.`;
-        const taskManifest: TaskManifest = {
-          taskId,
-          goal: firstRunGoal,
-          toolchain: "node:22",
-          branchName: "feat/candy-bricks",
-          scope: "HOST",
-          hostAccess: true,
-          evidenceRequired: true,
-          status: "active",
-          milestones: [],
-          currentMilestoneIndex: 0,
-          checkpoints: [],
-          ambiguityFlags: [],
-          journal: [],
-          startedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        fs.writeFileSync(
-          path.join(cpDir, `${taskId}-checkpoint.json`),
-          JSON.stringify(taskManifest),
-          "utf8"
-        );
+          // Part 1 (Turns 1..22): explore past 12 (nudge, no kill), PS edit + UTF-8, hanging verify, then simulated crash.
+          const firstRunGoal = `Workspace ${gameDir} build interactive candy brick feature.`;
+          const taskManifest: TaskManifest = {
+            taskId,
+            goal: firstRunGoal,
+            toolchain: "node:22",
+            branchName: "feat/candy-bricks",
+            scope: "HOST",
+            hostAccess: true,
+            evidenceRequired: true,
+            status: "active",
+            milestones: [],
+            currentMilestoneIndex: 0,
+            checkpoints: [],
+            ambiguityFlags: [],
+            journal: [],
+            startedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          fs.writeFileSync(
+            path.join(cpDir, `${taskId}-checkpoint.json`),
+            JSON.stringify(taskManifest),
+            "utf8"
+          );
 
-        await assert.rejects(
-          () =>
-            runAgentLoop({
-              worktreeRoot: tmpRoot,
-              taskGoal: firstRunGoal,
-              scope: "HOST",
-              hostAccess: true,
-              evidenceRequired: true,
-              hostWorkspaceRoot: gameDir,
-              progressFile,
-              taskId,
-              checkpointDir: cpDir,
-              tokenLogPath,
-              hostToolExecutor,
-              compactionThresholdChars: 2500,
-              compactionKeepRecentTurns: 3,
-              retryBackoffMs: [],
-              modelClient: async (req) => {
-                firstRunTurn += 1;
-                if (
-                  req.messages.some(
-                    (m) => m.role === "user" && m.content.includes("[PROGRESS CHECK]:")
-                  )
-                ) {
-                  sawNudge = true;
-                }
-                if (
-                  req.messages.some(
-                    (m) =>
-                      m.role === "tool" &&
-                      m.content.includes("TIMEOUT after 2s") &&
-                      m.content.includes("CASE_1_PASS")
-                  )
-                ) {
-                  sawTimeout = true;
-                }
+          await assert.rejects(
+            () =>
+              runAgentLoop({
+                worktreeRoot: tmpRoot,
+                taskGoal: firstRunGoal,
+                scope: "HOST",
+                hostAccess: true,
+                evidenceRequired: true,
+                hostWorkspaceRoot: gameDir,
+                progressFile,
+                taskId,
+                checkpointDir: cpDir,
+                tokenLogPath,
+                hostToolExecutor,
+                compactionThresholdChars: 2500,
+                compactionKeepRecentTurns: 3,
+                retryBackoffMs: [],
+                modelClient: async (req) => {
+                  firstRunTurn += 1;
+                  if (
+                    req.messages.some(
+                      (m) => m.role === "user" && m.content.includes("[PROGRESS CHECK]:")
+                    )
+                  ) {
+                    sawNudge = true;
+                  }
+                  if (
+                    req.messages.some(
+                      (m) =>
+                        m.role === "tool" &&
+                        m.content.includes("TIMEOUT after 2s") &&
+                        m.content.includes("CASE_1_PASS")
+                    )
+                  ) {
+                    sawTimeout = true;
+                  }
 
-                // Turns 1-14: exploration with UTF-8 output (em-dash + emoji).
-                if (firstRunTurn <= 14) {
-                  return {
-                    content: "",
-                    toolCalls: [
-                      {
-                        id: `exp_${firstRunTurn}`,
-                        name: "host_run_powershell",
-                        rawArguments: JSON.stringify({
-                          command: `Write-Output "explore_${firstRunTurn} — \u{1F984}"`,
-                          cwd: gameDir,
-                        }),
-                        arguments: {
-                          command: `Write-Output "explore_${firstRunTurn} — \u{1F984}"`,
-                          cwd: gameDir,
+                  // Turns 1-14: exploration with UTF-8 output (em-dash + emoji).
+                  if (firstRunTurn <= 14) {
+                    return {
+                      content: "",
+                      toolCalls: [
+                        {
+                          id: `exp_${firstRunTurn}`,
+                          name: "host_run_powershell",
+                          rawArguments: JSON.stringify({
+                            command: `Write-Output "explore_${firstRunTurn} — \u{1F984}"`,
+                            cwd: gameDir,
+                          }),
+                          arguments: {
+                            command: `Write-Output "explore_${firstRunTurn} — \u{1F984}"`,
+                            cwd: gameDir,
+                          },
                         },
+                      ],
+                      usage: {
+                        promptTokens: 4000,
+                        cachedTokens: 3800,
+                        completionTokens: 40,
+                        reasoningTokens: 8,
+                        totalTokens: 4040,
                       },
-                    ],
-                    usage: {
-                      promptTokens: 4000,
-                      cachedTokens: 3800,
-                      completionTokens: 40,
-                      reasoningTokens: 8,
-                      totalTokens: 4040,
-                    },
-                  };
-                }
+                    };
+                  }
 
-                // Turn 15: edit game file + create progress file via PowerShell (not host_write_file).
-                if (firstRunTurn === 15) {
-                  const progPath = path.join(gameDir, progressFile).replace(/'/g, "''");
-                  const htmlPath = path.join(gameDir, "index.html").replace(/'/g, "''");
-                  return {
-                    content: "",
-                    toolCalls: [
-                      {
-                        id: "ps_edit_15",
-                        name: "host_run_powershell",
-                        rawArguments: JSON.stringify({
-                          command: `New-Item -ItemType Directory -Force -Path (Split-Path '${progPath}') | Out-Null; [IO.File]::WriteAllText('${progPath}', '## Progress t15', [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText('${htmlPath}', '<html><body>v1 candy bricks</body></html>', [Text.UTF8Encoding]::new($false))`,
-                          cwd: gameDir,
-                        }),
-                        arguments: {
-                          command: `New-Item -ItemType Directory -Force -Path (Split-Path '${progPath}') | Out-Null; [IO.File]::WriteAllText('${progPath}', '## Progress t15', [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText('${htmlPath}', '<html><body>v1 candy bricks</body></html>', [Text.UTF8Encoding]::new($false))`,
-                          cwd: gameDir,
+                  // Turn 15: edit game file + create progress file via PowerShell (not host_write_file).
+                  if (firstRunTurn === 15) {
+                    const progPath = path.join(gameDir, progressFile).replace(/'/g, "''");
+                    const htmlPath = path.join(gameDir, "index.html").replace(/'/g, "''");
+                    return {
+                      content: "",
+                      toolCalls: [
+                        {
+                          id: "ps_edit_15",
+                          name: "host_run_powershell",
+                          rawArguments: JSON.stringify({
+                            command: `New-Item -ItemType Directory -Force -Path (Split-Path '${progPath}') | Out-Null; [IO.File]::WriteAllText('${progPath}', '## Progress t15', [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText('${htmlPath}', '<html><body>v1 candy bricks</body></html>', [Text.UTF8Encoding]::new($false))`,
+                            cwd: gameDir,
+                          }),
+                          arguments: {
+                            command: `New-Item -ItemType Directory -Force -Path (Split-Path '${progPath}') | Out-Null; [IO.File]::WriteAllText('${progPath}', '## Progress t15', [Text.UTF8Encoding]::new($false)); [IO.File]::WriteAllText('${htmlPath}', '<html><body>v1 candy bricks</body></html>', [Text.UTF8Encoding]::new($false))`,
+                            cwd: gameDir,
+                          },
                         },
+                      ],
+                      usage: {
+                        promptTokens: 4500,
+                        cachedTokens: 4200,
+                        completionTokens: 50,
+                        reasoningTokens: 10,
+                        totalTokens: 4550,
                       },
-                    ],
-                    usage: {
-                      promptTokens: 4500,
-                      cachedTokens: 4200,
-                      completionTokens: 50,
-                      reasoningTokens: 10,
-                      totalTokens: 4550,
-                    },
-                  };
-                }
+                    };
+                  }
 
-                // Turn 18: deliberately hanging verify script with leaked stdout handle.
-                if (firstRunTurn === 18) {
+                  // Turn 18: deliberately hanging verify script with leaked stdout handle.
+                  if (firstRunTurn === 18) {
+                    return {
+                      content: "",
+                      toolCalls: [
+                        {
+                          id: "hang_18",
+                          name: "host_run_powershell",
+                          rawArguments: JSON.stringify({
+                            command:
+                              'Write-Output "CASE_1_PASS"; [Console]::Out.Flush(); Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null; Start-Sleep -Seconds 60',
+                            cwd: gameDir,
+                            timeoutSeconds: 2,
+                          }),
+                          arguments: {
+                            command:
+                              'Write-Output "CASE_1_PASS"; [Console]::Out.Flush(); Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null; Start-Sleep -Seconds 60',
+                            cwd: gameDir,
+                            timeoutSeconds: 2,
+                          },
+                        },
+                      ],
+                      usage: {
+                        promptTokens: 4600,
+                        cachedTokens: 4400,
+                        completionTokens: 45,
+                        reasoningTokens: 6,
+                        totalTokens: 4645,
+                      },
+                    };
+                  }
+
+                  // Turn 22: simulate unrecoverable process crash -> caught by watchdog recovery.
+                  if (firstRunTurn === 22) {
+                    throw new Error("SIMULATED_POD_CRASH");
+                  }
+
                   return {
                     content: "",
                     toolCalls: [
                       {
-                        id: "hang_18",
+                        id: `p1_${firstRunTurn}`,
                         name: "host_run_powershell",
                         rawArguments: JSON.stringify({
-                          command:
-                            'Write-Output "CASE_1_PASS"; [Console]::Out.Flush(); Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null; Start-Sleep -Seconds 60',
+                          command: `Write-Output "build_${firstRunTurn}_${"z".repeat(400)}"`,
                           cwd: gameDir,
-                          timeoutSeconds: 2,
                         }),
                         arguments: {
-                          command:
-                            'Write-Output "CASE_1_PASS"; [Console]::Out.Flush(); Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null; Start-Sleep -Seconds 60',
+                          command: `Write-Output "build_${firstRunTurn}_${"z".repeat(400)}"`,
                           cwd: gameDir,
-                          timeoutSeconds: 2,
                         },
                       },
                     ],
                     usage: {
                       promptTokens: 4600,
                       cachedTokens: 4400,
-                      completionTokens: 45,
-                      reasoningTokens: 6,
-                      totalTokens: 4645,
+                      completionTokens: 35,
+                      reasoningTokens: 5,
+                      totalTokens: 4635,
                     },
                   };
-                }
+                },
+              }),
+            /SIMULATED_POD_CRASH/
+          );
 
-                // Turn 22: simulate unrecoverable process crash -> caught by watchdog recovery.
-                if (firstRunTurn === 22) {
-                  throw new Error("SIMULATED_POD_CRASH");
-                }
+          assert.equal(sawNudge, true, "turn 12 progress nudge must fire without killing the run");
+          assert.equal(sawTimeout, true, "hanging verify script must return TIMEOUT + CASE_1_PASS");
 
-                return {
-                  content: "",
-                  toolCalls: [
-                    {
-                      id: `p1_${firstRunTurn}`,
-                      name: "host_run_powershell",
-                      rawArguments: JSON.stringify({
-                        command: `Write-Output "build_${firstRunTurn}_${"z".repeat(400)}"`,
-                        cwd: gameDir,
-                      }),
-                      arguments: {
-                        command: `Write-Output "build_${firstRunTurn}_${"z".repeat(400)}"`,
-                        cwd: gameDir,
-                      },
-                    },
-                  ],
-                  usage: {
-                    promptTokens: 4600,
-                    cachedTokens: 4400,
-                    completionTokens: 35,
-                    reasoningTokens: 5,
-                    totalTokens: 4635,
-                  },
-                };
-              },
-            }),
-          /SIMULATED_POD_CRASH/
-        );
-
-        assert.equal(sawNudge, true, "turn 12 progress nudge must fire without killing the run");
-        assert.equal(sawTimeout, true, "hanging verify script must return TIMEOUT + CASE_1_PASS");
-
-        // Part 2: DirectTaskWatchdog.recoverInterruptedOnBoot() picks up persisted state & resumes to turn 65!
-        let resumedResult: Awaited<ReturnType<typeof runAgentLoop>> | undefined;
-        let resumedGen = 0;
-        const watchdog = new DirectTaskWatchdog({
-          checkpointDir: cpDir,
-          threadsDir,
-          isTaskActive: () => false,
-          getHostSettingsEnabled: () => true,
-          launchDirectResume: async (req) => {
-            resumedGen = req.recoveryState.resumeGeneration;
-            let turn = req.recoveryState.turn;
-            // Remove evidence files right before turn 63 premature finish to prove feedback loop.
-            const reportPath = path.join(gameDir, "docs", "report.json");
-            const shotPath = path.join(gameDir, "docs", "phone_light.png");
-            resumedResult = await runAgentLoop({
-              worktreeRoot: tmpRoot,
-              taskGoal: firstRunGoal,
-              scope: "HOST",
-              hostAccess: true,
-              evidenceRequired: true,
-              hostWorkspaceRoot: gameDir,
-              progressFile,
-              taskId,
-              checkpointDir: cpDir,
-              tokenLogPath,
-              resumeState: req.recoveryState,
-              hostToolExecutor,
-              compactionThresholdChars: 2500,
-              compactionKeepRecentTurns: 3,
-              modelClient: async (modelReq) => {
-                turn += 1;
-                if (
-                  modelReq.messages.some(
-                    (m) => m.role === "tool" && m.content.includes("EVIDENCE REQUIRED")
-                  )
-                ) {
-                  sawEvidenceFeedback = true;
-                }
-                if (turn < 63) {
-                  // Periodically touch progress file every 10 turns so staleTurns stays well below 24.
-                  if (turn % 10 === 0) {
-                    const p = path.join(gameDir, progressFile).replace(/'/g, "''");
+          // Part 2: DirectTaskWatchdog.recoverInterruptedOnBoot() picks up persisted state & resumes to turn 65!
+          let resumedResult: Awaited<ReturnType<typeof runAgentLoop>> | undefined;
+          let resumedGen = 0;
+          const watchdog = new DirectTaskWatchdog({
+            checkpointDir: cpDir,
+            threadsDir,
+            isTaskActive: () => false,
+            getHostSettingsEnabled: () => true,
+            launchDirectResume: async (req) => {
+              resumedGen = req.recoveryState.resumeGeneration;
+              let turn = req.recoveryState.turn;
+              // Remove evidence files right before turn 63 premature finish to prove feedback loop.
+              const reportPath = path.join(gameDir, "docs", "report.json");
+              const shotPath = path.join(gameDir, "docs", "phone_light.png");
+              resumedResult = await runAgentLoop({
+                worktreeRoot: tmpRoot,
+                taskGoal: firstRunGoal,
+                scope: "HOST",
+                hostAccess: true,
+                evidenceRequired: true,
+                hostWorkspaceRoot: gameDir,
+                progressFile,
+                taskId,
+                checkpointDir: cpDir,
+                tokenLogPath,
+                resumeState: req.recoveryState,
+                hostToolExecutor,
+                compactionThresholdChars: 2500,
+                compactionKeepRecentTurns: 3,
+                modelClient: async (modelReq) => {
+                  turn += 1;
+                  if (
+                    modelReq.messages.some(
+                      (m) => m.role === "tool" && m.content.includes("EVIDENCE REQUIRED")
+                    )
+                  ) {
+                    sawEvidenceFeedback = true;
+                  }
+                  if (turn < 63) {
+                    // Periodically touch progress file every 10 turns so staleTurns stays well below 24.
+                    if (turn % 10 === 0) {
+                      const p = path.join(gameDir, progressFile).replace(/'/g, "''");
+                      return {
+                        content: "",
+                        toolCalls: [
+                          {
+                            id: `prog_${turn}`,
+                            name: "host_run_powershell",
+                            rawArguments: JSON.stringify({
+                              command: `[IO.File]::WriteAllText('${p}', '## Progress t${turn}', [Text.UTF8Encoding]::new($false))`,
+                              cwd: gameDir,
+                            }),
+                            arguments: {
+                              command: `[IO.File]::WriteAllText('${p}', '## Progress t${turn}', [Text.UTF8Encoding]::new($false))`,
+                              cwd: gameDir,
+                            },
+                          },
+                        ],
+                        usage: {
+                          promptTokens: 5000,
+                          cachedTokens: 4800,
+                          completionTokens: 30,
+                          reasoningTokens: 7,
+                          totalTokens: 5030,
+                        },
+                      };
+                    }
                     return {
                       content: "",
                       toolCalls: [
                         {
-                          id: `prog_${turn}`,
+                          id: `p2_${turn}`,
                           name: "host_run_powershell",
                           rawArguments: JSON.stringify({
-                            command: `[IO.File]::WriteAllText('${p}', '## Progress t${turn}', [Text.UTF8Encoding]::new($false))`,
+                            command: `Write-Output "step_${turn}_${"q".repeat(450)}"`,
                             cwd: gameDir,
                           }),
                           arguments: {
-                            command: `[IO.File]::WriteAllText('${p}', '## Progress t${turn}', [Text.UTF8Encoding]::new($false))`,
+                            command: `Write-Output "step_${turn}_${"q".repeat(450)}"`,
                             cwd: gameDir,
                           },
                         },
                       ],
                       usage: {
-                        promptTokens: 5000,
-                        cachedTokens: 4800,
+                        promptTokens: 5200,
+                        cachedTokens: 4950,
                         completionTokens: 30,
-                        reasoningTokens: 7,
-                        totalTokens: 5030,
+                        reasoningTokens: 6,
+                        totalTokens: 5230,
+                      },
+                    };
+                  }
+                  if (turn === 63) {
+                    // Simulate premature finish with missing progressFile to trigger EVIDENCE REQUIRED feedback.
+                    fs.rmSync(path.join(gameDir, progressFile), { force: true });
+                    return {
+                      content: "",
+                      toolCalls: [
+                        {
+                          id: "fin_premature",
+                          name: "finish",
+                          rawArguments: JSON.stringify({ summary: "Done early" }),
+                          arguments: { summary: "Done early" },
+                        },
+                      ],
+                      usage: {
+                        promptTokens: 5300,
+                        cachedTokens: 5100,
+                        completionTokens: 20,
+                        reasoningTokens: 4,
+                        totalTokens: 5320,
+                      },
+                    };
+                  }
+                  if (turn === 64) {
+                    return {
+                      content: "",
+                      toolCalls: [
+                        {
+                          id: "write_report",
+                          name: "host_write_file",
+                          rawArguments: JSON.stringify({
+                            path: reportPath,
+                            content: JSON.stringify({ PASS: true }),
+                          }),
+                          arguments: { path: reportPath, content: JSON.stringify({ PASS: true }) },
+                        },
+                        {
+                          id: "write_shot",
+                          name: "host_write_file",
+                          rawArguments: JSON.stringify({
+                            path: shotPath,
+                            content: "PNG_PLACEHOLDER",
+                          }),
+                          arguments: { path: shotPath, content: "PNG_PLACEHOLDER" },
+                        },
+                      ],
+                      usage: {
+                        promptTokens: 5400,
+                        cachedTokens: 5150,
+                        completionTokens: 40,
+                        reasoningTokens: 8,
+                        totalTokens: 5440,
                       },
                     };
                   }
@@ -348,132 +432,54 @@ describe("Unattended never-stop system behavioral suite", () => {
                     content: "",
                     toolCalls: [
                       {
-                        id: `p2_${turn}`,
-                        name: "host_run_powershell",
-                        rawArguments: JSON.stringify({
-                          command: `Write-Output "step_${turn}_${"q".repeat(450)}"`,
-                          cwd: gameDir,
-                        }),
-                        arguments: {
-                          command: `Write-Output "step_${turn}_${"q".repeat(450)}"`,
-                          cwd: gameDir,
-                        },
-                      },
-                    ],
-                    usage: {
-                      promptTokens: 5200,
-                      cachedTokens: 4950,
-                      completionTokens: 30,
-                      reasoningTokens: 6,
-                      totalTokens: 5230,
-                    },
-                  };
-                }
-                if (turn === 63) {
-                  // Simulate premature finish with missing progressFile to trigger EVIDENCE REQUIRED feedback.
-                  fs.rmSync(path.join(gameDir, progressFile), { force: true });
-                  return {
-                    content: "",
-                    toolCalls: [
-                      {
-                        id: "fin_premature",
+                        id: "fin_verified",
                         name: "finish",
-                        rawArguments: JSON.stringify({ summary: "Done early" }),
-                        arguments: { summary: "Done early" },
+                        rawArguments: JSON.stringify({
+                          summary: `Verified complete: ${reportPath} and ${shotPath}`,
+                        }),
+                        arguments: { summary: `Verified complete: ${reportPath} and ${shotPath}` },
                       },
                     ],
                     usage: {
-                      promptTokens: 5300,
-                      cachedTokens: 5100,
-                      completionTokens: 20,
-                      reasoningTokens: 4,
-                      totalTokens: 5320,
+                      promptTokens: 5450,
+                      cachedTokens: 5200,
+                      completionTokens: 25,
+                      reasoningTokens: 5,
+                      totalTokens: 5475,
                     },
                   };
-                }
-                if (turn === 64) {
-                  return {
-                    content: "",
-                    toolCalls: [
-                      {
-                        id: "write_report",
-                        name: "host_write_file",
-                        rawArguments: JSON.stringify({
-                          path: reportPath,
-                          content: JSON.stringify({ PASS: true }),
-                        }),
-                        arguments: { path: reportPath, content: JSON.stringify({ PASS: true }) },
-                      },
-                      {
-                        id: "write_shot",
-                        name: "host_write_file",
-                        rawArguments: JSON.stringify({
-                          path: shotPath,
-                          content: "PNG_PLACEHOLDER",
-                        }),
-                        arguments: { path: shotPath, content: "PNG_PLACEHOLDER" },
-                      },
-                    ],
-                    usage: {
-                      promptTokens: 5400,
-                      cachedTokens: 5150,
-                      completionTokens: 40,
-                      reasoningTokens: 8,
-                      totalTokens: 5440,
-                    },
-                  };
-                }
-                return {
-                  content: "",
-                  toolCalls: [
-                    {
-                      id: "fin_verified",
-                      name: "finish",
-                      rawArguments: JSON.stringify({
-                        summary: `Verified complete: ${reportPath} and ${shotPath}`,
-                      }),
-                      arguments: { summary: `Verified complete: ${reportPath} and ${shotPath}` },
-                    },
-                  ],
-                  usage: {
-                    promptTokens: 5450,
-                    cachedTokens: 5200,
-                    completionTokens: 25,
-                    reasoningTokens: 5,
-                    totalTokens: 5475,
-                  },
-                };
-              },
-            });
-          },
+                },
+              });
+            },
+          });
+
+          const recovered = await watchdog.recoverInterruptedOnBoot();
+          assert.equal(recovered, 1);
+          assert.equal(resumedGen, 1);
+          assert.ok(resumedResult);
+          assert.equal(resumedResult.status, "finished", `got: ${resumedResult.reason}`);
+          assert.equal(sawEvidenceFeedback, true);
+          assert.ok(resumedResult.turns >= 65);
+          assert.ok(resumedResult.usage.compactions >= 1);
+          assert.ok((resumedResult.hostEvidence || []).length >= 2);
+
+          const state = loadAgentRecoveryState(cpDir, taskId);
+          assert.ok(state);
+          assert.equal(state.consecutiveResumesWithoutProgress, 0);
+
+          const logLines = fs.readFileSync(tokenLogPath, "utf8").trim().split(/\r?\n/);
+          assert.ok(logLines.length >= 60);
+          const lastLog = JSON.parse(logLines[logLines.length - 1]) as Record<string, unknown>;
+          assert.ok(Number(lastLog.cachedTokens) > 0);
+          assert.ok(Number(lastLog.reasoningTokens) > 0);
+          assert.ok(Number(lastLog.compactionsTotal) >= 1);
         });
-
-        const recovered = await watchdog.recoverInterruptedOnBoot();
-        assert.equal(recovered, 1);
-        assert.equal(resumedGen, 1);
-        assert.ok(resumedResult);
-        assert.equal(resumedResult.status, "finished", `got: ${resumedResult.reason}`);
-        assert.equal(sawEvidenceFeedback, true);
-        assert.ok(resumedResult.turns >= 65);
-        assert.ok(resumedResult.usage.compactions >= 1);
-        assert.ok((resumedResult.hostEvidence || []).length >= 2);
-
-        const state = loadAgentRecoveryState(cpDir, taskId);
-        assert.ok(state);
-        assert.equal(state.consecutiveResumesWithoutProgress, 0);
-
-        const logLines = fs.readFileSync(tokenLogPath, "utf8").trim().split(/\r?\n/);
-        assert.ok(logLines.length >= 60);
-        const lastLog = JSON.parse(logLines[logLines.length - 1]) as Record<string, unknown>;
-        assert.ok(Number(lastLog.cachedTokens) > 0);
-        assert.ok(Number(lastLog.reasoningTokens) > 0);
-        assert.ok(Number(lastLog.compactionsTotal) >= 1);
-      });
-    } finally {
-      setHostSettings(prevHostSettings);
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } finally {
+        setHostSettings(prevHostSettings);
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
     }
-  });
+  );
 
   it("Scenario B: kills genuine zero-mutation spin at 24 turns and A/B ping-pong cycle immediately", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "unattended-spin-"));
