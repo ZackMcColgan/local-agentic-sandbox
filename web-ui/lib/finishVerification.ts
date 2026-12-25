@@ -1,4 +1,4 @@
-export type CompletionStamp = "completed" | "completed-unverified";
+export type CompletionStamp = "completed" | "completed-unverified" | "needs-evidence";
 
 export interface VerificationGap {
   kind: "commit" | "branch" | "file" | "pr" | "gate" | "fallback_file";

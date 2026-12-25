@@ -13,6 +13,7 @@ import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
 import type { ChunkBudgetConfig } from "@/lib/jobChunking";
 import { parseJsonBody } from "@/lib/apiJson";
 import { getHostSettings } from "@/lib/hostSettings";
+import { sanitizeEvidenceArtifacts } from "@/lib/evidenceCompletion";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -77,6 +78,8 @@ export async function POST(req: Request) {
       }
 
       const effectiveHostAccess = requestedHostAccess && !isScheduledOrSubagent;
+      const evidenceRequired = body.evidenceRequired === true;
+      const evidenceArtifacts = sanitizeEvidenceArtifacts(body.evidenceArtifacts);
       const scope: TaskScope = body.scope || (effectiveHostAccess ? "HOST" : "PROJECT");
       const taskId = `task-${Date.now()}`;
       const branchName = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
@@ -101,6 +104,8 @@ export async function POST(req: Request) {
         toolchain,
         scope,
         hostAccess: effectiveHostAccess,
+        ...(evidenceRequired ? { evidenceRequired: true } : {}),
+        ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
         status: "active",
         milestones: [],
         currentMilestoneIndex: 0,
@@ -129,6 +134,12 @@ export async function POST(req: Request) {
           thread.taskId = taskId;
           thread.scope = scope;
           thread.hostAccess = effectiveHostAccess;
+          if (evidenceRequired) {
+            thread.evidenceRequired = true;
+          }
+          if (evidenceArtifacts) {
+            thread.evidenceArtifacts = evidenceArtifacts;
+          }
           thread.status = "active";
           if (chunkBudget !== undefined) {
             thread.chunkBudget = chunkBudget;
@@ -170,6 +181,8 @@ export async function POST(req: Request) {
             taskId,
             scope,
             hostAccess: effectiveHostAccess,
+            ...(evidenceRequired ? { evidenceRequired: true } : {}),
+            ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
             ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
             ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
             ...(chunkBudget !== undefined ? { chunkBudget } : {}),
@@ -184,6 +197,8 @@ export async function POST(req: Request) {
           taskId,
           scope,
           hostAccess: effectiveHostAccess,
+          ...(evidenceRequired ? { evidenceRequired: true } : {}),
+          ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
           ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
           ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
           ...(chunkBudget !== undefined ? { chunkBudget } : {}),
@@ -317,14 +332,21 @@ export async function POST(req: Request) {
               currentThread.status =
                 result.status === "blocked"
                   ? "blocked"
-                  : result.status === "failed" || (result.status as string) === "crashed"
-                    ? "failed"
-                    : result.status === "paused"
-                      ? "paused"
-                      : "stopped";
+                  : result.status === "needs-evidence"
+                    ? "needs-evidence"
+                    : result.status === "failed" || (result.status as string) === "crashed"
+                      ? "failed"
+                      : result.status === "paused"
+                        ? "paused"
+                        : "stopped";
               if (result.status === "blocked") {
                 currentThread.autoResumeBlocked = true;
                 currentThread.needsAttention = true;
+                currentThread.liveness = "settled";
+              }
+              if (result.status === "needs-evidence") {
+                currentThread.needsAttention = true;
+                currentThread.parkedReason = result.parkedReason;
                 currentThread.liveness = "settled";
               }
               const lastJournalReason =
@@ -346,6 +368,9 @@ export async function POST(req: Request) {
                 content: `Task ${result.status}: ${reason}`,
                 taskId,
                 timestamp: new Date().toISOString(),
+                ...(result.status === "needs-evidence"
+                  ? { status: "needs-evidence" as const }
+                  : {}),
                 ...(result.completionStamp ? { completionStamp: result.completionStamp } : {}),
                 ...(Array.isArray(result.verificationGaps)
                   ? { verificationGaps: result.verificationGaps }

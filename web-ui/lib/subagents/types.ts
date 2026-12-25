@@ -120,6 +120,7 @@ export interface AmbiguityFlag {
 }
 
 import type { CompletionStamp, VerificationGap } from "../finishVerification";
+import type { EvidenceArtifacts } from "../evidenceCompletion";
 import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivity";
 import type { ResumeStateCapsule } from "../threads/types";
 import type { JobTokenRollup } from "../tokenEconomics";
@@ -145,6 +146,7 @@ export type TaskStatus =
   | "queued"
   | "active"
   | "completed"
+  | "needs-evidence"
   | "parked"
   | "blocked"
   | "failed"
@@ -171,6 +173,8 @@ export interface TaskManifest {
   toolchain: ToolchainType;
   scope?: TaskScope;
   hostAccess?: boolean;
+  evidenceRequired?: boolean;
+  evidenceArtifacts?: EvidenceArtifacts;
   complexity?: TaskComplexity;
   branchName: string;
   branch?: string;

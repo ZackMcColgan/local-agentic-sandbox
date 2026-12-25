@@ -36,6 +36,7 @@ import { JobQueue } from "@/lib/jobQueue";
 import { serializeTurn } from "@/lib/chatTurnGate";
 import { getSharedSlotScheduler, SlotPriority } from "@/lib/slotScheduler";
 import { getHostSettings } from "@/lib/hostSettings";
+import { sanitizeEvidenceArtifacts } from "@/lib/evidenceCompletion";
 import { getLLMProvider } from "@/lib/llm/provider";
 import {
   createSseEventWriter,
@@ -139,6 +140,8 @@ export async function POST(req: NextRequest) {
       userMessageId: requestedUserMessageId,
       assistantMessageId: requestedAssistantMessageId,
       dispatchSource: requestedDispatchSource,
+      evidenceRequired: requestedEvidenceRequired,
+      evidenceArtifacts: requestedEvidenceArtifacts,
     } = await req.json();
 
     if (!messages || !Array.isArray(messages)) {
@@ -495,6 +498,10 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
       toolClientMap,
       tracer,
       rootSpan,
+      ...(requestedEvidenceRequired === true ? { evidenceRequired: true } : {}),
+      ...(sanitizeEvidenceArtifacts(requestedEvidenceArtifacts)
+        ? { evidenceArtifacts: sanitizeEvidenceArtifacts(requestedEvidenceArtifacts) }
+        : {}),
     };
 
     // job-queue-isolation: serialize this job turn through the single in-app

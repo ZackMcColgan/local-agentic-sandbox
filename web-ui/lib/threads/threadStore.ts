@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { TaskManifest, TaskScope } from "../subagents/types";
+import type { EvidenceArtifacts } from "../evidenceCompletion";
 import { OvernightSupervisor, cancelTask } from "../subagents/supervisor";
 import {
   clearBuilderActivity,
@@ -1769,6 +1770,8 @@ export class ThreadStore {
     /** In-app supervisor: fresh thread ID created when this stalled thread was auto-resumed. */
     resumedToThreadId?: string;
     hostAccess?: boolean;
+    evidenceRequired?: boolean;
+    evidenceArtifacts?: EvidenceArtifacts;
     chunkBudget?: ChunkBudgetConfig | null;
   }): Thread {
     const threadId = params.id || `thread-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1789,6 +1792,10 @@ export class ThreadStore {
       model: params.model || DEFAULT_PRIMARY_MODEL,
       reasoningEffort: params.reasoningEffort || "xhigh",
       hostAccess,
+      ...(params.evidenceRequired === true ? { evidenceRequired: true } : {}),
+      ...(params.evidenceArtifacts !== undefined
+        ? { evidenceArtifacts: params.evidenceArtifacts }
+        : {}),
       taskId: params.taskId,
       ...(params.boardItemId !== undefined ? { boardItemId: params.boardItemId } : {}),
       scope: params.scope,

@@ -14,6 +14,7 @@ import type { ReadDedupMeta } from "../readDedup";
 import type { ChunkBudgetConfig } from "../jobChunking";
 import type { RoundNarrationSegment, ThinkingSegment } from "../activityTimeline";
 import type { ReasoningEffort } from "../../config/models";
+import type { EvidenceArtifacts } from "../evidenceCompletion";
 
 /** Result of turn-start conversation preparation (thread view + compaction report). */
 export interface TurnConversationPreparation {
@@ -199,6 +200,7 @@ export interface Thread {
     | "paused"
     | "stopped"
     | "completed"
+    | "needs-evidence"
     | "failed"
     | "needs_input"
     | "blocked";
@@ -210,6 +212,8 @@ export interface Thread {
   messages: ThreadMessage[];
   compaction?: ThreadCompactionBoundary;
   hostAccess?: boolean;
+  evidenceRequired?: boolean;
+  evidenceArtifacts?: EvidenceArtifacts;
   taskId?: string;
   /** Board item ID when this thread is owned by the board drain (never supervised by inAppSupervisor). */
   boardItemId?: string;

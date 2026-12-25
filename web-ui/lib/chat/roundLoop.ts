@@ -78,6 +78,12 @@ import {
 import { evaluateMarkupRound, evaluateZeroTraceTripwire } from "@/lib/toolCallIntegrity";
 import { createChatLoopGuard, type ChatLoopGuardReason } from "@/lib/chat/loopGuard";
 import { verifyEvidenceLinkedSummary } from "@/lib/evidenceLinkedSummaries";
+import {
+  evaluateEvidenceCompletion,
+  hasFinalCompletionClaim,
+  NEEDS_EVIDENCE_MARKER,
+  type EvidenceArtifacts,
+} from "@/lib/evidenceCompletion";
 import { buildVerificationAdapters } from "@/lib/subagents/supervisor";
 import { ReadDedupRegistry, isMultiReadResult, type ReadDedupMeta } from "@/lib/readDedup";
 import {
@@ -388,6 +394,10 @@ export interface RunChatTurnDeps {
   hardRoundCap?: number;
   /** Optional override for the chat loop guard repetition threshold (defaults to 3). */
   repeatThreshold?: number;
+  /** Opt-in evidence completion gate (backward-compatible default off). */
+  evidenceRequired?: boolean;
+  /** Optional structured evidence artifact fields supplied for this turn. */
+  evidenceArtifacts?: EvidenceArtifacts;
   /** Optional seam to override runtime engine context-budget resolution (#140). */
   resolveContextBudget?: () => Promise<DerivedContextBudget>;
 
@@ -3088,11 +3098,48 @@ export async function runChatTurn(
           )
         : { flagged: false, completionStamp: undefined, gaps: [] };
 
-    const finalCompletionStamp =
+    let finalCompletionStamp =
       zeroTraceResult.completionStamp === "completed-unverified"
         ? "completed-unverified"
         : (evidenceResult.completionStamp ?? zeroTraceResult.completionStamp);
     const finalVerificationGaps = [...zeroTraceResult.gaps, ...evidenceResult.gaps];
+
+    const effectiveEvidenceRequired = Boolean(
+      deps.evidenceRequired || threadData?.evidenceRequired
+    );
+    let needsEvidenceBlocked = false;
+    if (
+      effectiveEvidenceRequired &&
+      !loopGuardBlocked &&
+      cleanedContent &&
+      hasFinalCompletionClaim(cleanedContent)
+    ) {
+      const turnChangedFiles = [...turnDiffs.map((d) => d.path), ...Array.from(turnCreatedFiles)];
+      const turnScreenshots = turnAttachments
+        .filter((a) => a.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(a.name))
+        .map((a) => a.name);
+      const evidenceCheck = evaluateEvidenceCompletion({
+        evidenceRequired: true,
+        claimText: cleanedContent,
+        changedFiles: turnChangedFiles,
+        screenshots: turnScreenshots,
+        evidenceArtifacts: deps.evidenceArtifacts ?? threadData?.evidenceArtifacts,
+      });
+      if (!evidenceCheck.satisfied) {
+        needsEvidenceBlocked = true;
+        turnStatus = "needs-evidence";
+        finalCompletionStamp = "needs-evidence";
+        finalVerificationGaps.push({
+          kind: "gate",
+          claim: "FINAL/completion claim",
+          checked: "evidenceRequired artifact/file-change/screenshot list",
+          found: "no evidence artifacts, changed files, or screenshots recorded",
+        });
+        if (!cleanedContent.includes(NEEDS_EVIDENCE_MARKER)) {
+          cleanedContent = `${cleanedContent}\n\n${NEEDS_EVIDENCE_MARKER}`;
+        }
+      }
+    }
 
     if (activeThreadId && !turnState.assistantPersisted) {
       const assistantMsgToSave = {
@@ -3150,13 +3197,19 @@ export async function runChatTurn(
         }),
       };
       threadStore.addMessage(activeThreadId, assistantMsgToSave);
-      if (loopGuardBlocked) {
+      if (loopGuardBlocked || needsEvidenceBlocked) {
         try {
           const latestThread = await threadStore.getThread(activeThreadId);
           if (latestThread) {
-            latestThread.status = "blocked";
-            latestThread.parkedReason = loopGuardBlocked.marker;
-            latestThread.needsAttention = true;
+            if (loopGuardBlocked) {
+              latestThread.status = "blocked";
+              latestThread.parkedReason = loopGuardBlocked.marker;
+              latestThread.needsAttention = true;
+            } else if (needsEvidenceBlocked) {
+              latestThread.status = "needs-evidence";
+              latestThread.parkedReason = NEEDS_EVIDENCE_MARKER;
+              latestThread.needsAttention = true;
+            }
             threadStore.saveThread(latestThread);
           }
         } catch {}
@@ -3181,6 +3234,7 @@ export async function runChatTurn(
             loopGuardReason: loopGuardBlocked.reason,
           }
         : {}),
+      ...(finalCompletionStamp ? { completionStamp: finalCompletionStamp } : {}),
       roundPromptTokens,
       roundGenerationMs: roundGenerationMs.length > 0 ? roundGenerationMs : undefined,
       outputTokens: finalOutputTokens,
