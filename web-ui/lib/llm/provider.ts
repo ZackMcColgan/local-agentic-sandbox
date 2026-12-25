@@ -53,6 +53,10 @@ export interface LLMStreamChunk {
   outputTokens?: number;
   /** TOKEN ECONOMICS (a): prompt tokens from usage.prompt_tokens on the finish chunk. */
   promptTokens?: number;
+  /** KV prefix-cache hit tokens from prompt_tokens_details.cached_tokens or timings.cache_n. */
+  cachedTokens?: number;
+  /** Reasoning tokens from completion_tokens_details.reasoning_tokens. */
+  reasoningTokens?: number;
   eval_count?: number;
   prompt_eval_count?: number;
   /** Progress heartbeat yielded while streaming delta.tool_calls fragments before EOF. */
@@ -803,8 +807,13 @@ export class LlamaCppProvider implements LLMProvider {
           let parsed: {
             model?: string;
             finish_reason?: string;
-            usage?: { completion_tokens?: number; prompt_tokens?: number };
-            timings?: { prompt_n?: number; predicted_n?: number };
+            usage?: {
+              completion_tokens?: number;
+              prompt_tokens?: number;
+              prompt_tokens_details?: { cached_tokens?: number };
+              completion_tokens_details?: { reasoning_tokens?: number };
+            };
+            timings?: { prompt_n?: number; predicted_n?: number; cache_n?: number };
             choices?: Array<{
               finish_reason?: string;
               delta?: {
@@ -853,15 +862,37 @@ export class LlamaCppProvider implements LLMProvider {
               : typeof parsed.timings?.prompt_n === "number"
                 ? parsed.timings.prompt_n
                 : undefined;
+          const usageCachedTokens =
+            typeof parsed.usage?.prompt_tokens_details?.cached_tokens === "number"
+              ? parsed.usage.prompt_tokens_details.cached_tokens
+              : typeof parsed.timings?.cache_n === "number"
+                ? parsed.timings.cache_n
+                : undefined;
+          const usageReasoningTokens =
+            typeof parsed.usage?.completion_tokens_details?.reasoning_tokens === "number"
+              ? parsed.usage.completion_tokens_details.reasoning_tokens
+              : undefined;
+          const usageFields = {
+            outputTokens: usageOutputTokens,
+            promptTokens: usagePromptTokens,
+            ...(typeof usageCachedTokens === "number" ? { cachedTokens: usageCachedTokens } : {}),
+            ...(typeof usageReasoningTokens === "number"
+              ? { reasoningTokens: usageReasoningTokens }
+              : {}),
+          };
 
           if (!choice) {
             // Standalone pre-EOF usage chunk (choices: [], usage: { prompt_tokens, completion_tokens })
-            if (typeof usageOutputTokens === "number" || typeof usagePromptTokens === "number") {
+            if (
+              typeof usageOutputTokens === "number" ||
+              typeof usagePromptTokens === "number" ||
+              typeof usageCachedTokens === "number" ||
+              typeof usageReasoningTokens === "number"
+            ) {
               yield {
                 ...(parsedModel ? { model: parsedModel } : {}),
                 finish_reason: parsed.finish_reason || undefined,
-                outputTokens: usageOutputTokens,
-                promptTokens: usagePromptTokens,
+                ...usageFields,
               };
             }
             continue;
@@ -876,8 +907,7 @@ export class LlamaCppProvider implements LLMProvider {
               ...(parsedModel ? { model: parsedModel } : {}),
               message: { thinking: reasoning },
               finish_reason: finishReason || undefined,
-              outputTokens: usageOutputTokens,
-              promptTokens: usagePromptTokens,
+              ...usageFields,
             };
           }
 
@@ -908,8 +938,7 @@ export class LlamaCppProvider implements LLMProvider {
                       ? {}
                       : {
                           finish_reason: finishReason || undefined,
-                          outputTokens: usageOutputTokens,
-                          promptTokens: usagePromptTokens,
+                          ...usageFields,
                         }),
                   };
                 }
@@ -919,8 +948,7 @@ export class LlamaCppProvider implements LLMProvider {
                     ...(parsedModel ? { model: parsedModel } : {}),
                     message: { content: after },
                     finish_reason: finishReason || undefined,
-                    outputTokens: usageOutputTokens,
-                    promptTokens: usagePromptTokens,
+                    ...usageFields,
                   };
                 }
               } else if (content) {
@@ -928,8 +956,7 @@ export class LlamaCppProvider implements LLMProvider {
                   ...(parsedModel ? { model: parsedModel } : {}),
                   message: { thinking: content },
                   finish_reason: finishReason || undefined,
-                  outputTokens: usageOutputTokens,
-                  promptTokens: usagePromptTokens,
+                  ...usageFields,
                 };
               }
             } else if (content) {
@@ -937,20 +964,21 @@ export class LlamaCppProvider implements LLMProvider {
                 ...(parsedModel ? { model: parsedModel } : {}),
                 message: { content },
                 finish_reason: finishReason || undefined,
-                outputTokens: usageOutputTokens,
-                promptTokens: usagePromptTokens,
+                ...usageFields,
               };
             }
           } else if (
             finishReason ||
             (!reasoning &&
-              (typeof usageOutputTokens === "number" || typeof usagePromptTokens === "number"))
+              (typeof usageOutputTokens === "number" ||
+                typeof usagePromptTokens === "number" ||
+                typeof usageCachedTokens === "number" ||
+                typeof usageReasoningTokens === "number"))
           ) {
             yield {
               ...(parsedModel ? { model: parsedModel } : {}),
               finish_reason: finishReason || undefined,
-              outputTokens: usageOutputTokens,
-              promptTokens: usagePromptTokens,
+              ...usageFields,
             };
           }
 

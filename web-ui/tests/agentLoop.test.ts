@@ -1028,6 +1028,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       const result = await runAgentLoop({
         worktreeRoot: tmpDir,
         taskGoal: "Inspect 10 turns of large command output.",
+        compactionThresholdChars: COMPACTION_THRESHOLD_CHARS,
         modelClient,
       });
 
@@ -1348,11 +1349,13 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     assert.equal(turn.toolCalls.length, 2);
     assert.deepEqual(turn.toolCalls[0].arguments, { path: "README.md" });
     assert.ok(turn.toolCalls[1].parseError, "malformed tool call JSON must populate parseError");
-    assert.deepEqual(turn.usage, {
-      promptTokens: 111,
-      completionTokens: 22,
-      totalTokens: 133,
-    });
+    assert.equal(turn.usage.promptTokens, 111);
+    assert.equal(turn.usage.completionTokens, 22);
+    assert.equal(turn.usage.totalTokens, 133);
+    assert.equal(turn.usage.cachedTokens, 0);
+    assert.equal(turn.usage.reasoningTokens, 0);
+    assert.equal(typeof turn.usage.durationMs, "number");
+    assert.ok((turn.usage.durationMs ?? -1) >= 0);
 
     // Env overrides (DIRECT_SAMPLING_* + AGENT_MAX_OUTPUT_TOKENS) and finish_reason === "length" parseError annotation
     let truncatedBody: Record<string, unknown> = {};
@@ -1386,11 +1389,13 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
     assert.equal(truncatedBody.temperature, 0.7);
     assert.equal(truncatedBody.top_k, 40);
     assert.equal(truncatedTurn.finishReason, "length");
-    assert.deepEqual(truncatedTurn.usage, {
-      promptTokens: 100,
-      completionTokens: 4096,
-      totalTokens: 4196,
-    });
+    assert.equal(truncatedTurn.usage.promptTokens, 100);
+    assert.equal(truncatedTurn.usage.completionTokens, 4096);
+    assert.equal(truncatedTurn.usage.totalTokens, 4196);
+    assert.equal(truncatedTurn.usage.cachedTokens, 0);
+    assert.equal(truncatedTurn.usage.reasoningTokens, 0);
+    assert.equal(typeof truncatedTurn.usage.durationMs, "number");
+    assert.ok((truncatedTurn.usage.durationMs ?? -1) >= 0);
     assert.match(
       truncatedTurn.toolCalls[0].parseError || "",
       /finish_reason="length".*max_tokens=4096/,
@@ -2196,7 +2201,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(noChangesRes.noChangesNeeded, true);
       assert.deepEqual(noChangesRes.changedFiles, []);
 
-      // (d) Trigger B: 12 consecutive idle turns with 0 changed files blocks early
+      // (d) Trigger B: idleBlockTurns (24) consecutive idle turns with 0 changed files blocks early
       let idleStep = 0;
       const idleBlockRes = await runAgentLoop({
         worktreeRoot: tmpRepo,
@@ -2219,7 +2224,10 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       });
       assert.equal(idleBlockRes.status, "blocked");
       assert.equal(idleBlockRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
-      assert.equal(idleBlockRes.reason, "No worktree changes produced after 12 consecutive turns.");
+      assert.equal(
+        idleBlockRes.reason,
+        `No worktree changes produced after ${DEFAULT_AGENT_IDLE_BLOCK_TURNS} consecutive turns.`
+      );
       assert.deepEqual(idleBlockRes.changedFiles, []);
 
       // (e) Shared maxVerifyFailures (3) across staleness + finish + zero-tool-call
@@ -2428,7 +2436,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(projectIdleRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
       assert.equal(
         projectIdleRes.reason,
-        "No worktree changes produced after 12 consecutive turns."
+        `No worktree changes produced after ${DEFAULT_AGENT_IDLE_BLOCK_TURNS} consecutive turns.`
       );
 
       // 4. PROJECT scope finish on clean worktree without no_changes_needed still fails verifyAgentWork.
