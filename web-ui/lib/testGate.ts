@@ -53,6 +53,7 @@ export const HOST_BRIDGE_SUITES = [
   "tests/approvalTokenBinding.test.ts",
   "tests/engineSlotReleaseDuringToolWait.test.ts",
   "tests/hostAsyncJobs.test.ts",
+  "tests/hostBridgeEncodingTimeout.test.ts",
   "tests/hostDaemon.test.ts",
   "tests/hostFourState.test.ts",
   "tests/hostGitSafetyBattery.test.ts",
@@ -121,8 +122,11 @@ interface MappingRule {
 const MAPPING_RULES: MappingRule[] = [
   // Clean-sheet direct agent executor
   {
-    match: (p) => p.includes("lib/agent/") || p.includes("agentLoop.test.ts"),
-    tests: ["tests/agentLoop.test.ts"],
+    match: (p) =>
+      p.includes("lib/agent/") ||
+      p.includes("agentLoop.test.ts") ||
+      p.includes("hostBridgeEncodingTimeout.test.ts"),
+    tests: ["tests/agentLoop.test.ts", "tests/hostBridgeEncodingTimeout.test.ts"],
   },
   // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {

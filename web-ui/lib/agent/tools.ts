@@ -1,10 +1,67 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { isDestructiveHostAction } from "../../../host-bridge/classifier";
 import { executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
 import type { AgentToolCall, AgentToolSchema } from "./modelClient";
+
+export const POST_KILL_GRACE_MS = 3_000;
+
+/**
+ * Strips NUL bytes and replaces unpaired UTF-16 surrogates with U+FFFD so tool
+ * output is always safe for UTF-8 logs, transcripts, and Strata JSON payloads.
+ */
+export function sanitizeUtf8Text(input: string): string {
+  if (!input) return "";
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 0) continue;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i] + input[i + 1];
+        i++;
+      } else {
+        out += "\uFFFD";
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      out += "\uFFFD";
+      continue;
+    }
+    out += input[i];
+  }
+  return out;
+}
+
+function killSpawnedProcessTree(proc: ChildProcess): void {
+  const pid = proc.pid;
+  if (pid) {
+    if (process.platform === "win32") {
+      try {
+        execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore", timeout: 2000 });
+      } catch {}
+    } else {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+  }
+  try {
+    proc.kill("SIGKILL");
+  } catch {}
+}
+
+function formatTimeoutHeader(timeoutSec: number): string {
+  return `TIMEOUT after ${timeoutSec}s (command terminated; partial output below).`;
+}
 
 export const READ_FILE_CAP_CHARS = 6_000;
 export const READ_FILE_HEAD_CHARS = 4_500;
@@ -571,19 +628,23 @@ function execRunCommand(
     maxBuffer: RUN_COMMAND_MAX_BUFFER_BYTES,
   });
 
-  const exitCode = res.status ?? (res.error ? 1 : 0);
-  let combined = `${res.stdout || ""}${res.stderr || ""}`.trimEnd();
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+  const timeoutSec = Math.max(1, Math.round(RUN_COMMAND_TIMEOUT_MS / 1000));
+  const exitCode = res.status ?? (res.error ? (timedOut ? -1 : 1) : 0);
+  let combined = sanitizeUtf8Text(`${res.stdout || ""}${res.stderr || ""}`.trimEnd());
 
   if (exitCode !== 0 && combined.trim().length === 0) {
     const errMsg = res.error?.message || `command exited with status ${exitCode}`;
     combined = `spawn error: ${errMsg}`;
-  } else if (res.error && !combined.includes(res.error.message)) {
+  } else if (res.error && !timedOut && !combined.includes(res.error.message)) {
     combined = combined
       ? `${combined}\nspawn error: ${res.error.message}`
       : `spawn error: ${res.error.message}`;
   }
 
-  let formatted = `exit=${exitCode}\n${combined}`;
+  let formatted = timedOut
+    ? `${formatTimeoutHeader(timeoutSec)}\nexit=${exitCode}\n${combined}`
+    : `exit=${exitCode}\n${combined}`;
   if (formatted.length > RUN_COMMAND_CAP_CHARS) {
     const omitted = formatted.length - RUN_COMMAND_CAP_CHARS;
     const head = formatted.slice(0, RUN_COMMAND_HEAD_CHARS);
@@ -596,6 +657,176 @@ function execRunCommand(
     blocked: false,
     output: formatted,
   };
+}
+
+async function execRunCommandAsync(
+  worktreeRoot: string,
+  args: Record<string, unknown>,
+  options?: {
+    timeoutMs?: number;
+    onHeartbeat?: (elapsedMs: number) => void;
+    heartbeatIntervalMs?: number;
+  }
+): Promise<AgentToolExecutionResult> {
+  const command = args.command;
+  if (typeof command !== "string" || command.trim().length === 0) {
+    return invalidToolCall('run_command requires non-empty string "command"');
+  }
+
+  const safety = isDestructiveHostAction("host_run_powershell", { command });
+  if (safety.isDestructive) {
+    const rawReason = (safety.reason || "destructive command").replace(/\.+$/, "");
+    return {
+      ok: false,
+      blocked: true,
+      output: `BLOCKED by safety policy: ${rawReason}.`,
+    };
+  }
+
+  const timeoutMs =
+    options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : RUN_COMMAND_TIMEOUT_MS;
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const proc = spawn(command, {
+      cwd: worktreeRoot,
+      shell: true,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdoutDecoder = new TextDecoder("utf-8", { fatal: false });
+    const stderrDecoder = new TextDecoder("utf-8", { fatal: false });
+
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    let graceTimer: NodeJS.Timeout | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+    if (options?.onHeartbeat) {
+      const intervalMs = Math.max(10, options.heartbeatIntervalMs ?? 30_000);
+      heartbeatTimer = setInterval(() => {
+        try {
+          options.onHeartbeat?.(Date.now() - startedAt);
+        } catch {}
+      }, intervalMs);
+      if (typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+    }
+
+    const settle = (code: number | null, errMessage?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      stdout += sanitizeUtf8Text(stdoutDecoder.decode());
+      stderr += sanitizeUtf8Text(stderrDecoder.decode());
+      try {
+        proc.stdout?.destroy();
+      } catch {}
+      try {
+        proc.stderr?.destroy();
+      } catch {}
+
+      const exitCode = code ?? (timedOut || errMessage ? -1 : 0);
+      let combined = sanitizeUtf8Text(`${stdout}${stderr}`.trimEnd());
+      if (!timedOut && exitCode !== 0 && combined.trim().length === 0) {
+        combined = `spawn error: ${errMessage || `command exited with status ${exitCode}`}`;
+      } else if (!timedOut && errMessage && !combined.includes(errMessage)) {
+        combined = combined
+          ? `${combined}\nspawn error: ${errMessage}`
+          : `spawn error: ${errMessage}`;
+      }
+
+      const rawOutput = timedOut
+        ? `${formatTimeoutHeader(timeoutSec)}\nexit=${exitCode}\n${combined}`
+        : `exit=${exitCode}\n${combined}`;
+      const formatted = capHostOutput(
+        rawOutput,
+        RUN_COMMAND_CAP_CHARS,
+        RUN_COMMAND_HEAD_CHARS,
+        RUN_COMMAND_TAIL_CHARS
+      );
+
+      resolve({
+        ok: exitCode === 0 && !timedOut && !errMessage,
+        blocked: false,
+        output: formatted,
+      });
+    };
+
+    const armGrace = (exitCode: number | null) => {
+      if (settled || graceTimer) return;
+      graceTimer = setTimeout(() => {
+        killSpawnedProcessTree(proc);
+        settle(exitCode);
+      }, POST_KILL_GRACE_MS);
+      if (typeof graceTimer.unref === "function") graceTimer.unref();
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killSpawnedProcessTree(proc);
+      armGrace(-1);
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+
+    proc.stdout?.on("data", (d: Buffer) => {
+      if (settled || stdout.length >= RUN_COMMAND_MAX_BUFFER_BYTES) return;
+      stdout += sanitizeUtf8Text(stdoutDecoder.decode(d, { stream: true }));
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      if (settled || stderr.length >= RUN_COMMAND_MAX_BUFFER_BYTES) return;
+      stderr += sanitizeUtf8Text(stderrDecoder.decode(d, { stream: true }));
+    });
+    proc.on("exit", (code) => {
+      armGrace(code ?? -1);
+    });
+    proc.on("close", (code) => {
+      settle(code);
+    });
+    proc.on("error", (err) => {
+      settle(-1, err.message);
+    });
+  });
+}
+
+/**
+ * Async companion to executeAgentTool used by runAgentLoop so run_command
+ * supports non-blocking execution, process-tree timeout teardown, and heartbeats.
+ */
+export async function executeAgentToolAsync(
+  worktreeRoot: string,
+  call: AgentToolCall,
+  options?: {
+    timeoutMs?: number;
+    onHeartbeat?: (elapsedMs: number) => void;
+    heartbeatIntervalMs?: number;
+  }
+): Promise<AgentToolExecutionResult> {
+  if (call.parseError) {
+    return invalidToolCall(call.parseError);
+  }
+  const args = call.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return invalidToolCall("missing arguments object");
+  }
+  if (call.name === "run_command") {
+    return execRunCommandAsync(worktreeRoot, args, options);
+  }
+  return executeAgentTool(worktreeRoot, call);
 }
 
 /**
@@ -662,26 +893,38 @@ function formatHostToolResult(
   const ok = !explicitFail && (!hasErrorText || res.ok === true || res.success === true);
 
   if (toolName === "host_run_powershell") {
-    const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : 1;
-    const rawBody =
+    const timedOut = res.timedOut === true;
+    const timeoutSec =
+      typeof res.timeoutSeconds === "number" && Number.isFinite(res.timeoutSeconds)
+        ? Math.max(1, Math.round(res.timeoutSeconds))
+        : typeof args.timeoutSeconds === "number" && Number.isFinite(args.timeoutSeconds)
+          ? Math.max(1, Math.round(args.timeoutSeconds))
+          : 120;
+    const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : timedOut ? -1 : 1;
+    const rawBody = sanitizeUtf8Text(
       typeof res.output === "string"
         ? res.output
-        : `${typeof res.stdout === "string" ? res.stdout : ""}${typeof res.stderr === "string" ? res.stderr : ""}`;
-    const errSuffix = hasErrorText && !rawBody.includes(String(res.error)) ? String(res.error) : "";
+        : `${typeof res.stdout === "string" ? res.stdout : ""}${typeof res.stderr === "string" ? res.stderr : ""}`
+    );
+    const errText = hasErrorText ? sanitizeUtf8Text(String(res.error)) : "";
+    const errSuffix = errText && !rawBody.includes(errText) ? errText : "";
     const combined = [rawBody.trimEnd(), errSuffix].filter(Boolean).join("\n");
+    const header = timedOut
+      ? `${formatTimeoutHeader(timeoutSec)}\nexit=${exitCode}`
+      : `exit=${exitCode}`;
     const formatted = capHostOutput(
-      `exit=${exitCode}\n${combined}`,
+      combined ? `${header}\n${combined}` : header,
       RUN_COMMAND_CAP_CHARS,
       RUN_COMMAND_HEAD_CHARS,
       RUN_COMMAND_TAIL_CHARS
     );
-    return { ok, blocked: false, output: formatted };
+    return { ok: ok && !timedOut, blocked: false, output: sanitizeUtf8Text(formatted) };
   }
 
   if (!ok) {
-    const detail = hasErrorText
-      ? String(res.error).trim()
-      : JSON.stringify(stripPreImageFields(res));
+    const detail = sanitizeUtf8Text(
+      hasErrorText ? String(res.error).trim() : JSON.stringify(stripPreImageFields(res))
+    );
     return {
       ok: false,
       blocked: false,
@@ -729,7 +972,7 @@ function formatHostToolResult(
       ok: true,
       blocked: false,
       output: capHostOutput(
-        res.content,
+        sanitizeUtf8Text(res.content),
         READ_FILE_CAP_CHARS,
         READ_FILE_HEAD_CHARS,
         READ_FILE_TAIL_CHARS
@@ -737,7 +980,7 @@ function formatHostToolResult(
     };
   }
 
-  const serialized = JSON.stringify(stripPreImageFields(res));
+  const serialized = sanitizeUtf8Text(JSON.stringify(stripPreImageFields(res)));
   return {
     ok: true,
     blocked: false,
@@ -760,6 +1003,8 @@ export async function executeAgentHostTool(
   options: {
     hostToolsEnabled: boolean;
     hostToolExecutor?: HostToolExecutor;
+    onHeartbeat?: (elapsedMs: number) => void;
+    heartbeatIntervalMs?: number;
   }
 ): Promise<AgentToolExecutionResult> {
   if (!options.hostToolsEnabled) {
@@ -791,7 +1036,12 @@ export async function executeAgentHostTool(
   }
 
   const executor: HostToolExecutor =
-    options.hostToolExecutor ?? ((tool, toolArgs) => executeHostTool(tool, toolArgs));
+    options.hostToolExecutor ??
+    ((tool, toolArgs) =>
+      executeHostTool(tool, toolArgs, undefined, undefined, undefined, {
+        onHeartbeat: options.onHeartbeat,
+        heartbeatIntervalMs: options.heartbeatIntervalMs,
+      }));
   try {
     const result = await executor(call.name, args);
     return formatHostToolResult(call.name, args, result ?? {});
@@ -799,7 +1049,7 @@ export async function executeAgentHostTool(
     return {
       ok: false,
       blocked: false,
-      output: `ERROR: ${err instanceof Error ? err.message : String(err)}`,
+      output: `ERROR: ${sanitizeUtf8Text(err instanceof Error ? err.message : String(err))}`,
     };
   }
 }
