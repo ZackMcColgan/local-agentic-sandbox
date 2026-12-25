@@ -118,76 +118,88 @@ describe("host-bridge encoding, timeout returns, and verifier bounds", () => {
     }
   });
 
-  it("handles UTF-8 em-dash, arrow, emoji, invalid bytes, and NUL in host_run_powershell", async () => {
-    await withBridgeServer(async (port) => {
-      const cmd = [
-        "$bytes = [byte[]](0x61, 0x00, 0xE2, 0x80, 0x94, 0x20, 0xE2, 0x86, 0x92, 0x20, 0xF0, 0x9F, 0xA6, 0x84, 0xFF, 0x0A)",
-        "$s = [System.Console]::OpenStandardOutput()",
-        "$s.Write($bytes, 0, $bytes.Length)",
-        "$s.Flush()",
-      ].join("; ");
-      const res = await postExecute(port, "host_run_powershell", {
-        command: cmd,
-        timeoutSeconds: 15,
-      });
-      assert.equal(res.status, 200);
-      assert.equal(res.body.success, true);
-      const output = String(res.body.output || "");
-      assert.ok(!output.includes("\0"), "output must not contain NUL bytes");
-      assert.ok(output.includes("\u2014"), "output must preserve UTF-8 em-dash");
-      assert.ok(output.includes("\u2192"), "output must preserve UTF-8 arrow");
-      assert.ok(output.includes("\u{1F984}"), "output must preserve UTF-8 emoji");
-      assert.ok(output.includes("\uFFFD"), "invalid raw byte must decode as U+FFFD");
-
-      // Check Python UTF-8 env wiring if python is available.
-      const pyRes = await postExecute(port, "host_run_powershell", {
-        command:
-          'if (Get-Command python -ErrorAction SilentlyContinue) { python -c "print(\'PY_\u2014_\u2192_\u{1F984}\')" } else { Write-Output "PY_SKIP" }',
-        timeoutSeconds: 15,
-      });
-      assert.equal(pyRes.status, 200);
-      assert.equal(pyRes.body.success, true);
-      const pyOut = String(pyRes.body.output || "");
-      assert.ok(
-        pyOut.includes("PY_SKIP") || (pyOut.includes("\u2014") && pyOut.includes("\u{1F984}")),
-        `expected clean UTF-8 Python output, got: ${pyOut}`
-      );
-    });
-  });
-
-  it("terminates timed-out PowerShell commands promptly and returns partial output", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hb-timeout-"));
-    try {
+  it(
+    "handles UTF-8 em-dash, arrow, emoji, invalid bytes, and NUL in host_run_powershell",
+    {
+      skip: process.platform !== "win32" ? "Windows PowerShell test" : false,
+    },
+    async () => {
       await withBridgeServer(async (port) => {
-        const start = Date.now();
-        // Print STEP_1_DONE, launch a child holding stdout open, then sleep past timeout.
         const cmd = [
-          'Write-Output "STEP_1_DONE"',
-          "[Console]::Out.Flush()",
-          'Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null',
-          "Start-Sleep -Seconds 60",
+          "$bytes = [byte[]](0x61, 0x00, 0xE2, 0x80, 0x94, 0x20, 0xE2, 0x86, 0x92, 0x20, 0xF0, 0x9F, 0xA6, 0x84, 0xFF, 0x0A)",
+          "$s = [System.Console]::OpenStandardOutput()",
+          "$s.Write($bytes, 0, $bytes.Length)",
+          "$s.Flush()",
         ].join("; ");
         const res = await postExecute(port, "host_run_powershell", {
           command: cmd,
-          cwd: tmpDir,
-          timeoutSeconds: 2,
+          timeoutSeconds: 15,
         });
-        const elapsedMs = Date.now() - start;
         assert.equal(res.status, 200);
-        assert.equal(res.body.success, false);
-        assert.equal(res.body.timedOut, true);
-        assert.equal(res.body.timeoutSeconds, 2);
-        assert.match(String(res.body.error || ""), /timed out/i);
+        assert.equal(res.body.success, true);
+        const output = String(res.body.output || "");
+        assert.ok(!output.includes("\0"), "output must not contain NUL bytes");
+        assert.ok(output.includes("\u2014"), "output must preserve UTF-8 em-dash");
+        assert.ok(output.includes("\u2192"), "output must preserve UTF-8 arrow");
+        assert.ok(output.includes("\u{1F984}"), "output must preserve UTF-8 emoji");
+        assert.ok(output.includes("\uFFFD"), "invalid raw byte must decode as U+FFFD");
+
+        // Check Python UTF-8 env wiring if python is available.
+        const pyRes = await postExecute(port, "host_run_powershell", {
+          command:
+            'if (Get-Command python -ErrorAction SilentlyContinue) { python -c "print(\'PY_\u2014_\u2192_\u{1F984}\')" } else { Write-Output "PY_SKIP" }',
+          timeoutSeconds: 15,
+        });
+        assert.equal(pyRes.status, 200);
+        assert.equal(pyRes.body.success, true);
+        const pyOut = String(pyRes.body.output || "");
         assert.ok(
-          String(res.body.output || "").includes("STEP_1_DONE"),
-          `expected partial output STEP_1_DONE, got: ${res.body.output}`
+          pyOut.includes("PY_SKIP") || (pyOut.includes("\u2014") && pyOut.includes("\u{1F984}")),
+          `expected clean UTF-8 Python output, got: ${pyOut}`
         );
-        assert.ok(elapsedMs < 10_000, `expected timeout return < 10s, took ${elapsedMs}ms`);
       });
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  );
+
+  it(
+    "terminates timed-out PowerShell commands promptly and returns partial output",
+    {
+      skip: process.platform !== "win32" ? "Windows PowerShell test" : false,
+    },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hb-timeout-"));
+      try {
+        await withBridgeServer(async (port) => {
+          const start = Date.now();
+          // Print STEP_1_DONE, launch a child holding stdout open, then sleep past timeout.
+          const cmd = [
+            'Write-Output "STEP_1_DONE"',
+            "[Console]::Out.Flush()",
+            'Start-Process -FilePath "node" -ArgumentList "-e","setTimeout(()=>{},60000)" -NoNewWindow | Out-Null',
+            "Start-Sleep -Seconds 60",
+          ].join("; ");
+          const res = await postExecute(port, "host_run_powershell", {
+            command: cmd,
+            cwd: tmpDir,
+            timeoutSeconds: 2,
+          });
+          const elapsedMs = Date.now() - start;
+          assert.equal(res.status, 200);
+          assert.equal(res.body.success, false);
+          assert.equal(res.body.timedOut, true);
+          assert.equal(res.body.timeoutSeconds, 2);
+          assert.match(String(res.body.error || ""), /timed out/i);
+          assert.ok(
+            String(res.body.output || "").includes("STEP_1_DONE"),
+            `expected partial output STEP_1_DONE, got: ${res.body.output}`
+          );
+          assert.ok(elapsedMs < 10_000, `expected timeout return < 10s, took ${elapsedMs}ms`);
+        });
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
 
   it("formats timedOut host tool results with explicit header and sanitizes UTF-8", async () => {
     const formatted = await executeAgentHostTool(
