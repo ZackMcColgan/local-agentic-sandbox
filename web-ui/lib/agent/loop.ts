@@ -51,6 +51,13 @@ import {
   type HostWorkspaceSnapshot,
 } from "./hostProgress";
 import {
+  buildColdRecoveryCapsule,
+  repairCrashedMessageTail,
+  saveAgentRecoveryState,
+  type AgentRecoveryAction,
+  type AgentRecoveryState,
+} from "./recoveryState";
+import {
   collectChangedFiles,
   collectHostEvidenceItems,
   computeWorktreeSnapshotHash,
@@ -70,6 +77,44 @@ export const DEFAULT_MAX_VERIFY_FAILURES = 3;
 export const DEFAULT_AGENT_STALE_TURNS = 5;
 export const DEFAULT_AGENT_PROGRESS_NUDGE_TURNS = 12;
 export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 24;
+export const DEFAULT_TRANSIENT_RETRY_BACKOFF_MS: readonly number[] = [
+  2_000, 5_000, 15_000, 30_000, 60_000,
+];
+
+function isTransientModelError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    /\bHTTP\s+4(?:00|01|03|04|22)\b/i.test(msg) ||
+    /\bstatus[:\s]+4(?:00|01|03|04|22)\b/i.test(msg)
+  ) {
+    return false;
+  }
+  if (/invalid\s+schema|json\s+schema|bad\s+request/i.test(msg)) {
+    return false;
+  }
+  return (
+    /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET|fetch failed|network error|socket hang up|aborted due to timeout|restarting|loading model/i.test(
+      msg
+    ) || /\bHTTP\s+5(?:00|02|03|04)\b/i.test(msg)
+  );
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (typeof t.unref === "function") t.unref();
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export interface AgentRunUsage extends AgentUsage {
   roundPromptTokens: number[];
@@ -153,6 +198,16 @@ export interface AgentLoopOptions {
   tokenLogPath?: string;
   /** Optional physical context window tokens for scaling KV-aware compaction threshold. */
   contextWindowTokens?: number;
+  /** Optional durable crash recovery state to hydrate and resume from. */
+  resumeState?: AgentRecoveryState;
+  /** Optional checkpoint directory for atomic `<taskId>-agent-state.json` persistence. */
+  checkpointDir?: string;
+  /** Optional task ID associated with recovery state persistence. */
+  taskId?: string;
+  /** Optional transient LLM retry backoff schedule (ms). */
+  retryBackoffMs?: readonly number[];
+  /** Optional callback fired whenever forward progress advances (resets recovery cap). */
+  onProgress?: () => void;
   /** Model client override (defaults to OpenAI-compatible POST /v1/chat/completions client). */
   modelClient?: AgentModelClient;
   /** Model name override. */
@@ -610,11 +665,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const verify = options.verifier ?? verifyAgentWork;
   const baseSha = options.baseSha ?? getGitHeadSha(options.worktreeRoot);
 
+  const resumeState = options.resumeState;
+  const recoveryCheckpointDir = options.checkpointDir;
+  const recoveryTaskId = options.taskId ?? resumeState?.taskId;
+  const fastTestMode =
+    process.env.FAST_GRAPH_TEST === "1" || process.env.FAST_GRAPH_TEST === "true";
+  const retryBackoffMs =
+    options.retryBackoffMs ?? (fastTestMode ? [] : DEFAULT_TRANSIENT_RETRY_BACKOFF_MS);
   const hostToolsEnabled = isDirectHostToolsEnabled({
     scope: options.scope,
     hostAccess: options.hostAccess,
-    isScheduled: options.isScheduled,
-    isSubagent: options.isSubagent,
+    isScheduled: Boolean(options.isScheduled || resumeState?.isScheduled),
+    isSubagent: Boolean(options.isSubagent || resumeState?.isSubagent),
   });
   const toolSchemas = getAgentToolSchemas({ hostToolsEnabled });
 
@@ -624,29 +686,56 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     progressFile: options.progressFile,
   });
 
-  let messages: AgentMessage[] = [
-    { role: "system", content: systemPrompt },
-    { role: "user", content: options.taskGoal },
-  ];
+  const repairedWarmMessages = resumeState ? repairCrashedMessageTail(resumeState.messages) : null;
+  let messages: AgentMessage[] = repairedWarmMessages
+    ? [
+        ...repairedWarmMessages,
+        {
+          role: "user",
+          content: `[CRASH RECOVERY RESUME #${resumeState!.resumeGeneration}]: Process restarted at turn ${resumeState!.turn}.${resumeState!.lastError ? ` Last error: ${resumeState!.lastError}.` : ""} Inspect ${progressFile} and continue from current state without redoing finished work.`,
+        },
+      ]
+    : resumeState
+      ? [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: options.taskGoal },
+          { role: "user", content: buildColdRecoveryCapsule(resumeState) },
+        ]
+      : [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: options.taskGoal },
+        ];
 
   const usage: AgentRunUsage = {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-    cachedTokens: 0,
-    reasoningTokens: 0,
-    compactions: 0,
-    roundPromptTokens: [],
-    model: options.model,
+    promptTokens: resumeState?.usage.promptTokens ?? 0,
+    completionTokens: resumeState?.usage.completionTokens ?? 0,
+    totalTokens: resumeState?.usage.totalTokens ?? 0,
+    cachedTokens: resumeState?.usage.cachedTokens ?? 0,
+    reasoningTokens: resumeState?.usage.reasoningTokens ?? 0,
+    compactions: resumeState?.compactions ?? 0,
+    roundPromptTokens: resumeState ? [...resumeState.usage.roundPromptTokens] : [],
+    model: options.model ?? resumeState?.model,
   };
 
   const isHostScope = options.scope === "HOST";
-  const hostMutatedPaths = new Set<string>();
-  const hostMutationDigests = new Map<string, string>();
-  const hostEvidenceCandidates = new Set<string>();
-  let observedHostCwd = options.hostWorkspaceRoot || inferHostWorkspaceRoot(options.taskGoal);
+  const hostMutatedPaths = new Set<string>(resumeState?.hostMutatedPaths ?? []);
+  const hostMutationDigests = new Map<string, string>(
+    Object.entries(resumeState?.hostMutationDigests ?? {})
+  );
+  const hostEvidenceCandidates = new Set<string>(resumeState?.hostEvidence ?? []);
+  const recentRecoveryActions: AgentRecoveryAction[] = resumeState
+    ? [...resumeState.recentActions]
+    : [];
+  let consecutiveResumesWithoutProgress = resumeState?.consecutiveResumesWithoutProgress ?? 0;
+  let lastProgressAt = resumeState?.lastProgressAt;
+  let lastProgressTurn = resumeState?.lastProgressTurn ?? 0;
+  let lastRecoveryError = resumeState?.lastError;
+  let observedHostCwd =
+    options.hostWorkspaceRoot ||
+    resumeState?.hostWorkspaceRoot ||
+    inferHostWorkspaceRoot(options.taskGoal);
   let lastHostSnapshot: HostWorkspaceSnapshot | null = null;
-  let hostBaseSha: string | undefined;
+  let hostBaseSha: string | undefined = resumeState?.hostBaseSha;
 
   const canProbeHost = (): boolean =>
     isHostScope &&
@@ -755,18 +844,73 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     return hash.digest("hex");
   };
 
-  let turns = 0;
+  let turns = resumeState?.turn ?? 0;
   let verifyFailures = 0;
   let lastCallSignature: string | null = null;
   let identicalRepeatCount = 0;
   const recentCallSignatures: string[] = [];
   let lastErrorSignature: string | null = null;
   let identicalErrorCount = 0;
-  let nudgeSentForIdleWindow = false;
+  let nudgeSentForIdleWindow = resumeState?.nudgeSentForCurrentIdleWindow ?? false;
   let lastMeasuredPromptTokens: number | undefined;
-  let compactionRearmFloorChars = 0;
-  let lastSnapshotHash = computeProgressSnapshotHash();
-  let staleTurns = 0;
+  let compactionRearmFloorChars = resumeState?.compactionRearmFloorChars ?? 0;
+  let lastSnapshotHash = resumeState?.lastSnapshotHash || computeProgressSnapshotHash();
+  let staleTurns = resumeState?.staleTurns ?? 0;
+
+  const persistRecoveryState = (extraError?: string) => {
+    if (!recoveryCheckpointDir || !recoveryTaskId) return;
+    if (extraError !== undefined) {
+      lastRecoveryError = extraError;
+    }
+    try {
+      saveAgentRecoveryState(recoveryCheckpointDir, {
+        schemaVersion: 1,
+        taskId: recoveryTaskId,
+        goal: options.taskGoal,
+        scope: options.scope,
+        hostAccess: options.hostAccess,
+        isScheduled: Boolean(options.isScheduled || resumeState?.isScheduled) || undefined,
+        isSubagent: Boolean(options.isSubagent || resumeState?.isSubagent) || undefined,
+        evidenceRequired: options.evidenceRequired,
+        model: usage.model,
+        worktreeRoot: options.worktreeRoot,
+        hostWorkspaceRoot: observedHostCwd,
+        baseSha,
+        hostBaseSha,
+        progressFile,
+        turn: turns,
+        resumeGeneration: resumeState?.resumeGeneration ?? 0,
+        consecutiveResumesWithoutProgress,
+        startedAt: resumeState?.startedAt ?? new Date(loopStartedAt).toISOString(),
+        lastActivityAt: new Date().toISOString(),
+        lastProgressAt,
+        lastProgressTurn,
+        lastSnapshotHash,
+        staleTurns,
+        nudgeSentForCurrentIdleWindow: nudgeSentForIdleWindow,
+        hostMutatedPaths: Array.from(hostMutatedPaths),
+        hostMutationDigests: Object.fromEntries(hostMutationDigests.entries()),
+        hostEvidence: Array.from(hostEvidenceCandidates).slice(-50),
+        recentActions: recentRecoveryActions,
+        lastError: lastRecoveryError,
+        compactionRearmFloorChars,
+        compactions: usage.compactions,
+        usage: {
+          promptTokens: usage.promptTokens,
+          cachedTokens: usage.cachedTokens,
+          completionTokens: usage.completionTokens,
+          reasoningTokens: usage.reasoningTokens,
+          totalTokens: usage.totalTokens,
+          roundPromptTokens: usage.roundPromptTokens,
+        },
+        messages,
+      });
+    } catch {
+      // Non-fatal recovery state persistence error
+    }
+  };
+
+  persistRecoveryState();
 
   const runVerification = async (
     finalMessage: string,
@@ -996,13 +1140,43 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     });
 
     const callStartedMs = Date.now();
-    const turnResult = await modelClient({
-      messages,
-      tools: toolSchemas,
-      sampling: options.sampling,
-      model: options.model,
-      signal: options.signal,
-    });
+    let turnResult: Awaited<ReturnType<AgentModelClient>> | undefined;
+    for (let attempt = 0; attempt <= retryBackoffMs.length; attempt++) {
+      try {
+        turnResult = await modelClient({
+          messages,
+          tools: toolSchemas,
+          sampling: options.sampling,
+          model: options.model,
+          signal: options.signal,
+        });
+        break;
+      } catch (err: unknown) {
+        if (
+          options.signal?.aborted ||
+          !isTransientModelError(err) ||
+          attempt >= retryBackoffMs.length
+        ) {
+          persistRecoveryState(err instanceof Error ? err.message : String(err));
+          throw err;
+        }
+        const waitMs = retryBackoffMs[attempt];
+        options.onHeartbeat?.("model_retry", Date.now() - callStartedMs);
+        options.onEvent?.({
+          type: "turn_start",
+          turn: nextTurn,
+          message: `Transient LLM error (${err instanceof Error ? err.message.slice(0, 80) : "retry"}); retrying in ${waitMs}ms (attempt ${attempt + 1}/${retryBackoffMs.length})`,
+        });
+        await sleepWithAbort(waitMs, options.signal);
+        if (options.signal?.aborted) {
+          persistRecoveryState("Agent loop aborted during transient LLM retry.");
+          throw err;
+        }
+      }
+    }
+    if (!turnResult) {
+      throw new Error("Model client failed to return a turn result.");
+    }
     const turnDurationMs = Math.max(0, turnResult.usage?.durationMs ?? Date.now() - callStartedMs);
 
     turns = nextTurn;
@@ -1219,6 +1393,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           ok: toolRes.ok,
           message: formatToolResultSummary(toolRes.output),
         });
+        recentRecoveryActions.push({
+          turn: turns,
+          tool: call.name,
+          targetPath,
+          commandPreview,
+          ok: toolRes.ok,
+          timedOut: toolRes.output.startsWith("TIMEOUT after "),
+          summary: formatToolResultSummary(toolRes.output),
+          at: new Date().toISOString(),
+        });
+        if (recentRecoveryActions.length > 20) {
+          recentRecoveryActions.shift();
+        }
 
         if (identicalErrorBlockedReason) break;
       }
@@ -1307,9 +1494,14 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         lastSnapshotHash = nextSnapshotHash;
         staleTurns = 0;
         nudgeSentForIdleWindow = false;
+        consecutiveResumesWithoutProgress = 0;
+        lastProgressAt = new Date().toISOString();
+        lastProgressTurn = turns;
+        options.onProgress?.();
       } else {
         staleTurns += 1;
       }
+      persistRecoveryState();
 
       if (!isHostScope && currentChangedFiles.length > 0 && staleTurns >= staleTurnsThreshold) {
         const outcome = await runVerification(turnResult.content);

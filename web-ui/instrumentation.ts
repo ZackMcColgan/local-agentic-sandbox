@@ -1,4 +1,5 @@
 import { startDaemon } from "./lib/subagents/schedulerDaemon";
+import { startDirectTaskWatchdog } from "./lib/agent/watchdog";
 
 const GLOBAL_KEY = "__schedulerDaemonStarted";
 
@@ -7,8 +8,8 @@ type GlobalWithScheduler = typeof globalThis & {
 };
 
 /**
- * Next.js instrumentation hook. Starts the in-process scheduler daemon once
- * in the Node.js runtime when SCHEDULER_DAEMON_ENABLED === "true".
+ * Next.js instrumentation hook. Starts the in-process scheduler daemon (when enabled)
+ * and the DirectTaskWatchdog once in the Node.js runtime.
  */
 export async function register(
   startFn: () => Promise<void> = () => startDaemon()
@@ -16,6 +17,7 @@ export async function register(
   if (process.env.NEXT_RUNTIME && process.env.NEXT_RUNTIME !== "nodejs") {
     return false;
   }
+  startDirectTaskWatchdog();
   if (process.env.SCHEDULER_DAEMON_ENABLED !== "true") {
     return false;
   }

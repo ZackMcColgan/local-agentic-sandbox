@@ -795,6 +795,33 @@ export class ThreadStore {
       if (thread.boardItemId || drainOwnedThreadIds.has(thread.id) || thread.resumedToThreadId) {
         continue;
       }
+      // For direct tasks (tasks with -agent-state.json or no legacy milestones),
+      // delegate stall recovery to direct task resume preserving scope/hostAccess/
+      // isScheduled/isSubagent/model/evidenceRequired instead of POST /api/chat.
+      if (s.taskId && !this.supervisorDispatchTurn) {
+        const directTask = this.readTaskCheckpointSync(s.taskId);
+        const statePath = path.join(
+          this.supervisor.checkpointDirectory,
+          `${s.taskId.replace(/[^a-zA-Z0-9._-]/g, "_")}-agent-state.json`
+        );
+        const isDirectTask =
+          directTask &&
+          (fs.existsSync(statePath) ||
+            !Array.isArray(directTask.milestones) ||
+            directTask.milestones.length === 0);
+        if (isDirectTask && directTask) {
+          const { DirectTaskWatchdog } = await import("../agent/watchdog");
+          const watchdog = new DirectTaskWatchdog({
+            checkpointDir: this.supervisor.checkpointDirectory,
+            threadsDir: this.threadsDir,
+            stallWindowMs: TURN_STALL_WINDOW_MS,
+            now: () => now,
+          });
+          const count = await watchdog.sweepStalledTasks();
+          acted += count;
+          continue;
+        }
+      }
       const outcome = superviseStalledThread(thread, {
         now,
         lastActivityAtMs: Number.isFinite(latestActivityMs) ? latestActivityMs : undefined,
@@ -920,6 +947,7 @@ export class ThreadStore {
     // S2: Reconcile active/running status against live activeExecutionSet / activeTurnRegistry
     if ((thread.status === "active" || thread.status === "running") && !isLive) {
       let isTaskPaused = false;
+      let isTaskRecoverableDirect = false;
       if (thread.taskId) {
         try {
           const checkpointFile = this.supervisor.getCheckpointFilePath(thread.taskId);
@@ -927,9 +955,28 @@ export class ThreadStore {
             const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
             if (data && data.status === "paused") {
               isTaskPaused = true;
+            } else if (
+              data &&
+              (data.status === "crashed" ||
+                ((data.status === "active" || data.status === "running") &&
+                  !data.autoResumeBlocked &&
+                  !thread.boardItemId &&
+                  fs.existsSync(
+                    path.join(
+                      this.supervisor.checkpointDirectory,
+                      `${thread.taskId.replace(/[^a-zA-Z0-9._-]/g, "_")}-agent-state.json`
+                    )
+                  )))
+            ) {
+              isTaskRecoverableDirect = true;
             }
           }
         } catch {}
+      }
+
+      if (isTaskRecoverableDirect) {
+        // Leave recoverable direct task intact so DirectTaskWatchdog can resume it on boot/sweep.
+        return changed;
       }
 
       if (isTaskPaused) {

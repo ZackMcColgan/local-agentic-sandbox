@@ -126,10 +126,12 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("lib/agent/") ||
       p.includes("agentLoop.test.ts") ||
       p.includes("agentProgressTokensCompaction.test.ts") ||
+      p.includes("agentRecoveryWatchdog.test.ts") ||
       p.includes("hostBridgeEncodingTimeout.test.ts"),
     tests: [
       "tests/agentLoop.test.ts",
       "tests/agentProgressTokensCompaction.test.ts",
+      "tests/agentRecoveryWatchdog.test.ts",
       "tests/hostBridgeEncodingTimeout.test.ts",
     ],
   },

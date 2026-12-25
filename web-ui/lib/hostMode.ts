@@ -864,3 +864,32 @@ export function shouldAdvertiseUnattendedGitTools(
   if (runnerHealthy === true || runnerHealthy === "READY") return true;
   return false;
 }
+
+/**
+ * Best-effort cancellation of all in-flight host-bridge async jobs owned by ownerKey.
+ * Uses a 5s timeout and never throws so watchdog/stop flows remain resilient.
+ */
+export async function cancelHostBridgeOwnerJobs(ownerKey: string): Promise<number> {
+  const trimmed = ownerKey.trim();
+  if (!trimmed) return 0;
+  const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
+  try {
+    const res = await fetch(`${getHostRunnerBaseUrl()}/jobs/cancel-owner`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Host-Runner-Secret": secret,
+      },
+      body: JSON.stringify({ ownerKey: trimmed }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return 0;
+    const data = (await res.json()) as { count?: number; cancelled?: unknown[] };
+    if (typeof data.count === "number" && Number.isFinite(data.count)) {
+      return Math.max(0, Math.floor(data.count));
+    }
+    return Array.isArray(data.cancelled) ? data.cancelled.length : 0;
+  } catch {
+    return 0;
+  }
+}
