@@ -194,6 +194,7 @@ interface ChatStreamProps {
     | "paused"
     | "stopped"
     | "completed"
+    | "needs-evidence"
     | "failed"
     | "needs_input"
     | "blocked";

@@ -62,7 +62,7 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
                       type: "function",
                       function: {
                         name: "workspace_read_file",
-                        arguments: { path: "package.json" },
+                        arguments: { path: `package-${chatCallCount}.json` },
                       },
                     },
                   ],

@@ -12,6 +12,8 @@ import { TaskManifest, ToolchainType, TaskScope } from "@/lib/subagents/types";
 import { DEFAULT_PRIMARY_MODEL } from "@/config/models";
 import type { ChunkBudgetConfig } from "@/lib/jobChunking";
 import { parseJsonBody } from "@/lib/apiJson";
+import { getHostSettings } from "@/lib/hostSettings";
+import { sanitizeEvidenceArtifacts } from "@/lib/evidenceCompletion";
 
 const getThreadStore = () => new ThreadStore(resolveThreadsDir());
 const getSupervisor = () => new OvernightSupervisor();
@@ -50,7 +52,35 @@ export async function POST(req: Request) {
       }
 
       const toolchain: ToolchainType = body.toolchain || "node:22";
-      const scope: TaskScope = body.scope || "PROJECT";
+      const requestedHostAccess = body.hostAccess === true;
+      const existingThread = body.threadId ? await threadStore.getThread(body.threadId) : null;
+      const isScheduledOrSubagent = Boolean(
+        body.isScheduled ||
+        body.isSubagent ||
+        existingThread?.isScheduled ||
+        existingThread?.isSubagent
+      );
+
+      if (requestedHostAccess) {
+        if (isScheduledOrSubagent) {
+          return NextResponse.json(
+            { error: "Host access is denied for scheduled or subagent threads." },
+            { status: 403 }
+          );
+        }
+        const hostSettings = getHostSettings();
+        if (!hostSettings.hostAccessEnabled) {
+          return NextResponse.json(
+            { error: "Host access is disabled in host settings." },
+            { status: 403 }
+          );
+        }
+      }
+
+      const effectiveHostAccess = requestedHostAccess && !isScheduledOrSubagent;
+      const evidenceRequired = body.evidenceRequired === true;
+      const evidenceArtifacts = sanitizeEvidenceArtifacts(body.evidenceArtifacts);
+      const scope: TaskScope = body.scope || (effectiveHostAccess ? "HOST" : "PROJECT");
       const taskId = `task-${Date.now()}`;
       const branchName = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
       const enableGitOps = body.enableGitOps !== false;
@@ -73,6 +103,9 @@ export async function POST(req: Request) {
         autoDeployOnGreen,
         toolchain,
         scope,
+        hostAccess: effectiveHostAccess,
+        ...(evidenceRequired ? { evidenceRequired: true } : {}),
+        ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
         status: "active",
         milestones: [],
         currentMilestoneIndex: 0,
@@ -95,11 +128,18 @@ export async function POST(req: Request) {
       // Create new durable thread or attach to existing
       let thread: Thread;
       if (body.threadId) {
-        const existing = await threadStore.getThread(body.threadId);
+        const existing = existingThread;
         if (existing) {
           thread = existing;
           thread.taskId = taskId;
           thread.scope = scope;
+          thread.hostAccess = effectiveHostAccess;
+          if (evidenceRequired) {
+            thread.evidenceRequired = true;
+          }
+          if (evidenceArtifacts) {
+            thread.evidenceArtifacts = evidenceArtifacts;
+          }
           thread.status = "active";
           if (chunkBudget !== undefined) {
             thread.chunkBudget = chunkBudget;
@@ -140,7 +180,11 @@ export async function POST(req: Request) {
             attachments: body.attachments,
             taskId,
             scope,
-            hostAccess: false,
+            hostAccess: effectiveHostAccess,
+            ...(evidenceRequired ? { evidenceRequired: true } : {}),
+            ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
+            ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
+            ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
             ...(chunkBudget !== undefined ? { chunkBudget } : {}),
           });
         }
@@ -152,7 +196,11 @@ export async function POST(req: Request) {
           attachments: body.attachments,
           taskId,
           scope,
-          hostAccess: false,
+          hostAccess: effectiveHostAccess,
+          ...(evidenceRequired ? { evidenceRequired: true } : {}),
+          ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
+          ...(body.isSubagent !== undefined ? { isSubagent: Boolean(body.isSubagent) } : {}),
+          ...(body.isScheduled !== undefined ? { isScheduled: Boolean(body.isScheduled) } : {}),
           ...(chunkBudget !== undefined ? { chunkBudget } : {}),
         });
         thread.messages.push({
@@ -284,14 +332,21 @@ export async function POST(req: Request) {
               currentThread.status =
                 result.status === "blocked"
                   ? "blocked"
-                  : result.status === "failed" || (result.status as string) === "crashed"
-                    ? "failed"
-                    : result.status === "paused"
-                      ? "paused"
-                      : "stopped";
+                  : result.status === "needs-evidence"
+                    ? "needs-evidence"
+                    : result.status === "failed" || (result.status as string) === "crashed"
+                      ? "failed"
+                      : result.status === "paused"
+                        ? "paused"
+                        : "stopped";
               if (result.status === "blocked") {
                 currentThread.autoResumeBlocked = true;
                 currentThread.needsAttention = true;
+                currentThread.liveness = "settled";
+              }
+              if (result.status === "needs-evidence") {
+                currentThread.needsAttention = true;
+                currentThread.parkedReason = result.parkedReason;
                 currentThread.liveness = "settled";
               }
               const lastJournalReason =
@@ -313,6 +368,9 @@ export async function POST(req: Request) {
                 content: `Task ${result.status}: ${reason}`,
                 taskId,
                 timestamp: new Date().toISOString(),
+                ...(result.status === "needs-evidence"
+                  ? { status: "needs-evidence" as const }
+                  : {}),
                 ...(result.completionStamp ? { completionStamp: result.completionStamp } : {}),
                 ...(Array.isArray(result.verificationGaps)
                   ? { verificationGaps: result.verificationGaps }

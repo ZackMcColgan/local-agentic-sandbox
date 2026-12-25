@@ -22,6 +22,7 @@ export {
 import { getSharedRunLedger, RunLedgerStatus } from "../ledger/runLedger";
 import { FlywheelSkillsStore, extractSkillsFromCompletedTask } from "../flywheel/skillsStore";
 import { verifyJobCompletion } from "./finishVerificationGate";
+import { evaluateEvidenceCompletion } from "../evidenceCompletion";
 import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
 import { buildJobTokenRollup, sumRoundPromptTokens } from "../tokenEconomics";
 import {
@@ -1378,6 +1379,11 @@ export class OvernightSupervisor {
               outputTokens: taskOutputTotal,
               noChangeReason: taskNoChangeReason,
             });
+            const evidenceGate = evaluateEvidenceCompletion({
+              evidenceRequired: task.evidenceRequired,
+              changedFiles: taskChangedFiles,
+              evidenceArtifacts: task.evidenceArtifacts,
+            });
             if (!taskTruth.ok) {
               const guardReason = taskTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
               task.status = "failed";
@@ -1391,6 +1397,31 @@ export class OvernightSupervisor {
               });
               console.log(
                 `[task:${task.taskId}] phase=terminal status=failed reason=${guardReason}`
+              );
+            } else if (!evidenceGate.satisfied) {
+              const evidenceReason =
+                evidenceGate.reason ||
+                "Evidence required for completion: no evidence artifacts, changed files, or screenshots recorded.";
+              task.status = "needs-evidence";
+              task.completionStamp = "needs-evidence";
+              task.parkedReason = evidenceReason;
+              task.verificationGaps = [
+                ...(task.verificationGaps || []),
+                {
+                  kind: "gate",
+                  claim: "task completion",
+                  checked: "evidenceRequired artifact/file-change/screenshot list",
+                  found: "no evidence artifacts, changed files, or screenshots recorded",
+                },
+              ];
+              task.journal.push({
+                timestamp: new Date().toISOString(),
+                role: "supervisor",
+                action: "Evidence gate blocked completion",
+                message: evidenceReason,
+              });
+              console.log(
+                `[task:${task.taskId}] phase=terminal status=needs-evidence reason=${evidenceReason}`
               );
             } else {
               task.status = "completed";

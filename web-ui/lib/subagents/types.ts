@@ -4,7 +4,7 @@
 
 export type ToolchainType = "node:22" | "python:3.12" | "go" | "rust";
 
-export type TaskScope = "SNIPPET" | "SCRIPT" | "PROJECT";
+export type TaskScope = "SNIPPET" | "SCRIPT" | "PROJECT" | "HOST";
 
 export type TaskComplexity = "SINGLE_ARTIFACT" | "SIMPLE_SCRIPT" | "PROJECT";
 
@@ -120,6 +120,7 @@ export interface AmbiguityFlag {
 }
 
 import type { CompletionStamp, VerificationGap } from "../finishVerification";
+import type { EvidenceArtifacts } from "../evidenceCompletion";
 import type { BankCommitRecord, BuilderActivityHeartbeat } from "./builderActivity";
 import type { ResumeStateCapsule } from "../threads/types";
 import type { JobTokenRollup } from "../tokenEconomics";
@@ -145,6 +146,7 @@ export type TaskStatus =
   | "queued"
   | "active"
   | "completed"
+  | "needs-evidence"
   | "parked"
   | "blocked"
   | "failed"
@@ -170,6 +172,9 @@ export interface TaskManifest {
   goal: string;
   toolchain: ToolchainType;
   scope?: TaskScope;
+  hostAccess?: boolean;
+  evidenceRequired?: boolean;
+  evidenceArtifacts?: EvidenceArtifacts;
   complexity?: TaskComplexity;
   branchName: string;
   branch?: string;
