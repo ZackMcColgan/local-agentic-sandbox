@@ -25,6 +25,8 @@ export interface SystemPromptOptions {
   repoInstructions?: string;
   /** True when HOST scope + hostAccess + host settings enable host bridge tools. */
   hostToolsEnabled?: boolean;
+  /** Required progress file path for tracking multi-turn execution state. */
+  progressFile?: string;
 }
 
 function loadRepoInstructions(worktreeRoot: string, explicit?: string): string {
@@ -44,44 +46,51 @@ function loadRepoInstructions(worktreeRoot: string, explicit?: string): string {
 
 /**
  * Builds the static system prompt for the entire run.
- * Contains only: role + workspace contract, repo map + canonical commands
- * (capped at 2,000 chars), 5 working rules, and the completion rule.
+ * Minimal raw-loop prompt: workspace/tool contract, required progress file,
+ * working rules, and completion/evidence gate at finish.
  */
 export function buildAgentSystemPrompt(
   worktreeRoot: string,
   options: SystemPromptOptions = {}
 ): string {
+  const progressFile = options.progressFile?.trim() || "progress.md";
+
+  if (options.hostToolsEnabled) {
+    return [
+      "You are an autonomous software engineering agent running directly on a Windows host task.",
+      "",
+      "Tools:",
+      "- host_run_powershell, host_read_file, host_write_file, finish.",
+      "- Windows host paths (such as C:\\... or D:\\...) are REAL on the Windows host machine and MUST be inspected, edited, and executed via host_* tools.",
+      "- The container filesystem is NOT the Windows host machine. Do not search the Linux container for Windows paths.",
+      "",
+      "Rules:",
+      `1. Keep a progress file (${progressFile}) updated with completed steps, current state, and next action.`,
+      "2. Work directly, read before editing, and verify your changes via host_run_powershell.",
+      "3. Collect concrete evidence (changed file paths, test output, or screenshots) before finishing.",
+      "",
+      "Completion:",
+      "When finished and verified, call the finish tool (or stop calling tools) with a concise summary and evidence of what changed.",
+    ].join("\n");
+  }
+
   const repoSection = loadRepoInstructions(worktreeRoot, options.repoInstructions);
 
   const lines = [
     "You are a software engineering agent working inside an isolated git worktree.",
-    "Your working directory is the repository root. Use repo-root-relative paths such as web-ui/... and host-bridge/....",
+    "Use repo-root-relative paths such as web-ui/... and host-bridge/....",
     "",
-  ];
-
-  if (options.hostToolsEnabled) {
-    lines.push(
-      "Windows host workspace & host bridge tools:",
-      "- This is a HOST-scope task with host bridge tools enabled (host_run_powershell, host_read_file, host_write_file, host_replace_string, host_list_dir).",
-      "- Windows host workspace paths (such as C:\\... or D:\\...) are REAL on the Windows host machine and MUST be inspected, edited, and executed via the host_* tools.",
-      "- The container filesystem (/workspace and container tools read_file, edit_file, write_file, search_files, run_command) is NOT the Windows host machine. Do NOT search the Linux container for Windows host paths and do NOT conclude a Windows host workspace or file is missing because it does not exist inside the container.",
-      ""
-    );
-  }
-
-  lines.push(
     repoSection,
     "",
-    "Working rules:",
-    "1. Read relevant files before editing them.",
-    "2. Prefer edit_file for existing files and write_file for new files.",
-    "3. Verify your work with typecheck and tests via run_command from the web-ui directory (cd web-ui && npx tsc --noEmit, cd web-ui && npx tsx --test <file>).",
-    "4. Never wrap file contents in markdown fences.",
-    "5. Do not run git commit (the host commits once, after verification).",
+    "Rules:",
+    "1. Read relevant files before editing; prefer edit_file for existing files and write_file for new files.",
+    `2. Keep a progress file (${progressFile}) updated on multi-step work.`,
+    "3. Verify with typecheck and tests via run_command from web-ui (cd web-ui && npx tsc --noEmit, cd web-ui && npx tsx --test <file>).",
+    "4. Do not wrap file contents in markdown fences and do not run git commit.",
     "",
     "Completion:",
-    "When all changes are complete and verified, call the finish tool (or stop calling tools) with a concise summary of what changed (or set no_changes_needed: true if no file changes were required)."
-  );
+    "When all changes are complete and verified, call the finish tool (or stop calling tools) with a concise summary (or set no_changes_needed: true).",
+  ];
 
   return lines.join("\n");
 }
