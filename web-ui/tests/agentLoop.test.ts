@@ -34,6 +34,7 @@ import {
   type AgentLoopEvent,
 } from "../lib/agent/loop";
 import { ThreadStore } from "../lib/threads/threadStore";
+import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import type { TaskManifest } from "../lib/subagents/types";
 import {
   collectChangedFiles,
@@ -2276,6 +2277,241 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.match(mixedRes.reason || "", /MIXED_DIAGNOSTIC_3/);
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it("HOST scope bypasses git worktree change gate and counts host diffs/evidence artifacts; PROJECT scope remains unchanged", async () => {
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-scope-gate-"));
+    const tmpCheckpoints = fs.mkdtempSync(path.join(os.tmpdir(), "agent-host-scope-cp-"));
+    try {
+      git(tmpRepo, ["init"]);
+      git(tmpRepo, ["config", "user.email", "agent-test@example.com"]);
+      git(tmpRepo, ["config", "user.name", "Agent Test"]);
+      fs.writeFileSync(path.join(tmpRepo, "README.md"), "# init\n", "utf8");
+      git(tmpRepo, ["add", "-A"]);
+      git(tmpRepo, ["commit", "-m", "init"]);
+      // 1. HOST scope: 14 consecutive turns with 0 git worktree changes does NOT block at 12 turns,
+      // and host file diffs / evidence artifacts count as progress and completion evidence.
+      let hostStep = 0;
+      const dynamicHostDiffs: string[] = [];
+      const hostRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal:
+          "Build game files in external workspace C:\\Users\\zackm\\zoes-candy-unicorn-valley",
+        scope: "HOST",
+        hostAccess: true,
+        evidenceArtifacts: {
+          screenshots: ["C:/Users/zackm/zoes-candy-unicorn-valley/gameplay.png"],
+        },
+        collectHostEvidence: () => dynamicHostDiffs,
+        modelClient: async () => {
+          hostStep += 1;
+          if (hostStep === 5) {
+            dynamicHostDiffs.push("C:/Users/zackm/zoes-candy-unicorn-valley/index.html");
+          }
+          if (hostStep <= DEFAULT_AGENT_IDLE_BLOCK_TURNS + 2) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `host_cmd_${hostStep}`,
+                  name: "run_command",
+                  rawArguments: JSON.stringify({ command: `echo host_step_${hostStep}` }),
+                  arguments: { command: `echo host_step_${hostStep}` },
+                },
+              ],
+              usage: { promptTokens: 60, completionTokens: 15, totalTokens: 75 },
+            };
+          }
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "host_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({
+                  summary:
+                    "Updated game assets in C:\\Users\\zackm\\zoes-candy-unicorn-valley and verified gameplay screenshot.",
+                }),
+                arguments: {
+                  summary:
+                    "Updated game assets in C:\\Users\\zackm\\zoes-candy-unicorn-valley and verified gameplay screenshot.",
+                },
+              },
+            ],
+            usage: { promptTokens: 60, completionTokens: 20, totalTokens: 80 },
+          };
+        },
+      });
+      assert.equal(hostRes.status, "finished");
+      assert.equal(hostRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS + 3);
+      assert.deepEqual(hostRes.changedFiles, []);
+      assert.ok(
+        hostRes.hostEvidence?.includes("C:/Users/zackm/zoes-candy-unicorn-valley/index.html"),
+        "expected dynamic host diff to be recorded in hostEvidence"
+      );
+      assert.ok(
+        hostRes.hostEvidence?.includes("C:/Users/zackm/zoes-candy-unicorn-valley/gameplay.png"),
+        "expected evidenceArtifacts screenshot to be recorded in hostEvidence"
+      );
+      assert.match(hostRes.verifierSummary || "", /HOST task completion/);
+
+      // 2. HOST scope still enforces maxIdenticalRepeats anti-loop guard.
+      const hostLoopRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "HOST task stuck repeating identical tool call",
+        scope: "HOST",
+        hostAccess: true,
+        modelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "dup_host_cmd",
+              name: "run_command",
+              rawArguments: JSON.stringify({ command: "echo stuck" }),
+              arguments: { command: "echo stuck" },
+            },
+          ],
+          usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+        }),
+      });
+      assert.equal(hostLoopRes.status, "blocked");
+      assert.match(
+        hostLoopRes.reason || "",
+        /Identical tool-call set repeated 3 consecutive turns/
+      );
+
+      // 3. PROJECT scope remains unchanged: 12 turns with 0 worktree changes still blocks.
+      let projectStep = 0;
+      const projectIdleRes = await runAgentLoop({
+        worktreeRoot: tmpRepo,
+        taskGoal: "PROJECT task spinning without worktree edits",
+        scope: "PROJECT",
+        hostAccess: false,
+        modelClient: async () => {
+          projectStep += 1;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `proj_cmd_${projectStep}`,
+                name: "run_command",
+                rawArguments: JSON.stringify({ command: `echo proj_${projectStep}` }),
+                arguments: { command: `echo proj_${projectStep}` },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+          };
+        },
+      });
+      assert.equal(projectIdleRes.status, "blocked");
+      assert.equal(projectIdleRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS);
+      assert.equal(
+        projectIdleRes.reason,
+        "No worktree changes produced after 12 consecutive turns."
+      );
+
+      // 4. PROJECT scope finish on clean worktree without no_changes_needed still fails verifyAgentWork.
+      const projectVerifyRes = await verifyAgentWork({
+        repoRoot: tmpRepo,
+        scope: "PROJECT",
+        finalMessage: "Claimed work done without editing repo files.",
+      });
+      assert.equal(projectVerifyRes.ok, false);
+      assert.match(projectVerifyRes.summary, /no file changes detected/i);
+
+      // 5. Supervisor end-to-end: HOST task with evidenceRequired:true and host evidenceArtifacts
+      // completes cleanly across >12 turns with 0 git worktree changes.
+      const supervisor = new OvernightSupervisor({ checkpointDirectory: tmpCheckpoints });
+      let supStep = 0;
+      const hostTask: TaskManifest = {
+        taskId: "task-host-gate-e2e",
+        goal: "Update external game workspace",
+        toolchain: "node:22",
+        scope: "HOST",
+        hostAccess: true,
+        evidenceRequired: true,
+        evidenceArtifacts: {
+          files: ["C:/Users/zackm/zoes-candy-unicorn-valley/game.js"],
+          screenshots: ["C:/Users/zackm/zoes-candy-unicorn-valley/title.png"],
+        },
+        branchName: "feat/host-gate-e2e",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        enableGitOps: false,
+      };
+      const completedHostTask = await supervisor.executeTaskWithRecovery(hostTask, {
+        repoRoot: tmpRepo,
+        agentModelClient: async () => {
+          supStep += 1;
+          if (supStep <= DEFAULT_AGENT_IDLE_BLOCK_TURNS + 1) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  id: `sup_host_${supStep}`,
+                  name: "run_command",
+                  rawArguments: JSON.stringify({ command: `echo sup_host_${supStep}` }),
+                  arguments: { command: `echo sup_host_${supStep}` },
+                },
+              ],
+              usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 },
+            };
+          }
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "sup_host_finish",
+                name: "finish",
+                rawArguments: JSON.stringify({
+                  summary: "Updated game.js and verified title.png in external workspace.",
+                }),
+                arguments: {
+                  summary: "Updated game.js and verified title.png in external workspace.",
+                },
+              },
+            ],
+            usage: { promptTokens: 50, completionTokens: 15, totalTokens: 65 },
+          };
+        },
+      });
+      assert.equal(completedHostTask.status, "completed");
+
+      // 6. Supervisor end-to-end: HOST task with evidenceRequired:true and NO evidence artifacts
+      // does not block on worktree changes, and transitions to needs-evidence.
+      const missingEvidenceHostTask: TaskManifest = {
+        ...hostTask,
+        taskId: "task-host-needs-evidence-e2e",
+        evidenceArtifacts: undefined,
+        journal: [],
+        status: "active",
+      };
+      const needsEvidenceTask = await supervisor.executeTaskWithRecovery(missingEvidenceHostTask, {
+        repoRoot: tmpRepo,
+        agentModelClient: async () => ({
+          content: "",
+          toolCalls: [
+            {
+              id: "sup_host_no_ev_finish",
+              name: "finish",
+              rawArguments: JSON.stringify({ summary: "Finished host command." }),
+              arguments: { summary: "Finished host command." },
+            },
+          ],
+          usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
+        }),
+      });
+      assert.equal(needsEvidenceTask.status, "needs-evidence");
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+      fs.rmSync(tmpCheckpoints, { recursive: true, force: true });
     }
   });
 });

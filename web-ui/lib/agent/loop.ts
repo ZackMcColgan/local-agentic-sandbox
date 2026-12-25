@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import {
   recordBuilderActivity,
   type BuilderActivityHeartbeat,
@@ -13,7 +14,8 @@ import {
   ThreadStore,
 } from "../threads/threadStore";
 import type { ThreadMessage } from "../threads/types";
-import type { TaskManifest } from "../subagents/types";
+import type { EvidenceArtifacts } from "../evidenceCompletion";
+import type { TaskManifest, TaskScope } from "../subagents/types";
 import {
   assistantMessageFromTurn,
   createOpenAiModelClient,
@@ -33,6 +35,7 @@ import {
 } from "./context";
 import {
   collectChangedFiles,
+  collectHostEvidenceItems,
   computeWorktreeSnapshotHash,
   getGitHeadSha,
   verifyAgentWork,
@@ -59,6 +62,7 @@ export interface AgentRunResult {
   status: AgentRunStatus;
   reason?: string;
   changedFiles: string[];
+  hostEvidence?: string[];
   turns: number;
   usage: AgentRunUsage;
   finalMessage?: string;
@@ -101,6 +105,14 @@ export interface AgentLoopOptions {
   taskGoal: string;
   /** Optional base commit SHA for verifier diff detection (defaults to HEAD at loop start). */
   baseSha?: string;
+  /** Task execution scope (e.g. "PROJECT", "HOST"). HOST scope does not require git worktree changes. */
+  scope?: TaskScope;
+  /** Whether host access is enabled for this task. */
+  hostAccess?: boolean;
+  /** Structured evidence artifacts recorded on the task (counts as progress/completion evidence for HOST scope). */
+  evidenceArtifacts?: EvidenceArtifacts | null;
+  /** Optional dynamic host progress/evidence collector (e.g. host file diffs or evidence artifacts outside the worktree). */
+  collectHostEvidence?: () => readonly string[] | EvidenceArtifacts | null | undefined;
   /** Model client override (defaults to OpenAI-compatible POST /v1/chat/completions client). */
   modelClient?: AgentModelClient;
   /** Model name override. */
@@ -459,23 +471,87 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     model: options.model,
   };
 
+  const isHostScope = options.scope === "HOST";
+
+  const readCurrentHostEvidence = (): string[] => {
+    const collected = options.collectHostEvidence?.();
+    if (Array.isArray(collected)) {
+      return collectHostEvidenceItems({
+        evidenceArtifacts: options.evidenceArtifacts,
+        hostEvidence: collected,
+      });
+    }
+    if (collected && typeof collected === "object") {
+      const dynamicArtifacts = collected as EvidenceArtifacts;
+      return collectHostEvidenceItems({
+        evidenceArtifacts: {
+          files: [...(options.evidenceArtifacts?.files || []), ...(dynamicArtifacts.files || [])],
+          screenshots: [
+            ...(options.evidenceArtifacts?.screenshots || []),
+            ...(dynamicArtifacts.screenshots || []),
+          ],
+          artifacts: [
+            ...(options.evidenceArtifacts?.artifacts || []),
+            ...(dynamicArtifacts.artifacts || []),
+          ],
+        },
+      });
+    }
+    return collectHostEvidenceItems({
+      evidenceArtifacts: options.evidenceArtifacts,
+    });
+  };
+
+  const computeProgressSnapshotHash = (
+    precomputedFiles?: readonly string[],
+    hostEvidence?: readonly string[]
+  ): string => {
+    const worktreeHash = computeWorktreeSnapshotHash(
+      options.worktreeRoot,
+      baseSha,
+      precomputedFiles
+    );
+    if (!isHostScope) {
+      return worktreeHash;
+    }
+    const items = hostEvidence ? [...hostEvidence].sort() : readCurrentHostEvidence().sort();
+    if (items.length === 0) {
+      return worktreeHash;
+    }
+    const hash = crypto.createHash("sha256");
+    hash.update(worktreeHash, "utf8");
+    hash.update("\0HOST\0");
+    for (const item of items) {
+      hash.update(item, "utf8");
+      hash.update("\0");
+    }
+    return hash.digest("hex");
+  };
+
   let turns = 0;
   let verifyFailures = 0;
   let lastCallSignature: string | null = null;
   let identicalRepeatCount = 0;
   let lastMeasuredPromptTokens: number | undefined;
   let compactionRearmFloorChars = 0;
-  let lastSnapshotHash = computeWorktreeSnapshotHash(options.worktreeRoot, baseSha);
+  let lastSnapshotHash = computeProgressSnapshotHash();
   let staleTurns = 0;
 
   const runVerification = async (
     finalMessage: string,
     noChangesNeeded?: boolean
   ): Promise<{ done: AgentRunResult } | { verification: AgentVerificationResult }> => {
+    const hostEvidence = isHostScope ? readCurrentHostEvidence() : [];
     const verification = await verify({
       repoRoot: options.worktreeRoot,
       baseSha,
       finalMessage,
+      ...(options.scope ? { scope: options.scope } : {}),
+      ...(options.hostAccess !== undefined ? { hostAccess: options.hostAccess } : {}),
+      ...(options.evidenceArtifacts !== undefined
+        ? { evidenceArtifacts: options.evidenceArtifacts }
+        : {}),
+      ...(hostEvidence.length > 0 ? { hostEvidence } : {}),
       ...(noChangesNeeded ? { noChangesNeeded: true } : {}),
     });
 
@@ -497,10 +573,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       const verifierTestGatePassed =
         verification.testGatePassed ??
         (!verification.noChangesNeeded && verification.changedFiles.length > 0);
+      const resolvedHostEvidence =
+        verification.hostEvidence && verification.hostEvidence.length > 0
+          ? verification.hostEvidence
+          : hostEvidence;
       return {
         done: {
           status: "finished",
           changedFiles: verification.changedFiles,
+          ...(resolvedHostEvidence.length > 0 ? { hostEvidence: resolvedHostEvidence } : {}),
           turns,
           usage,
           finalMessage,
@@ -743,7 +824,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           return outcome.done;
         }
 
-        lastSnapshotHash = computeWorktreeSnapshotHash(options.worktreeRoot, baseSha);
+        lastSnapshotHash = computeProgressSnapshotHash();
         staleTurns = 0;
         const failureMsg = `VERIFICATION FAILED (attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the issues above and call finish again.`;
         messages.push({
@@ -764,10 +845,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       }
 
       const currentChangedFiles = collectChangedFiles(options.worktreeRoot, baseSha);
-      const nextSnapshotHash = computeWorktreeSnapshotHash(
-        options.worktreeRoot,
-        baseSha,
-        currentChangedFiles
+      const currentHostEvidence = isHostScope ? readCurrentHostEvidence() : [];
+      const nextSnapshotHash = computeProgressSnapshotHash(
+        currentChangedFiles,
+        currentHostEvidence
       );
       if (nextSnapshotHash !== lastSnapshotHash) {
         lastSnapshotHash = nextSnapshotHash;
@@ -786,7 +867,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           role: "user",
           content: `AUTO-VERIFICATION FAILED (no file edits for ${staleTurnsThreshold} turns; attempt ${verifyFailures}/${maxVerifyFailures}):\n${outcome.verification.output}\nFix the failing check above or call finish.`,
         });
-      } else if (currentChangedFiles.length === 0 && staleTurns >= idleBlockTurns) {
+      } else if (!isHostScope && currentChangedFiles.length === 0 && staleTurns >= idleBlockTurns) {
         const reason = `No worktree changes produced after ${idleBlockTurns} consecutive turns.`;
         options.onEvent?.({ type: "blocked", turn: turns, ok: false, message: reason });
         return {

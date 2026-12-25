@@ -22,7 +22,7 @@ export {
 import { getSharedRunLedger, RunLedgerStatus } from "../ledger/runLedger";
 import { FlywheelSkillsStore, extractSkillsFromCompletedTask } from "../flywheel/skillsStore";
 import { verifyJobCompletion } from "./finishVerificationGate";
-import { evaluateEvidenceCompletion } from "../evidenceCompletion";
+import { evaluateEvidenceCompletion, type EvidenceArtifacts } from "../evidenceCompletion";
 import { touchActiveTurn, ThreadStore } from "../threads/threadStore";
 import { buildJobTokenRollup, sumRoundPromptTokens } from "../tokenEconomics";
 import {
@@ -104,12 +104,15 @@ export interface CompletionTruthInput {
   promptTokens?: number;
   outputTokens?: number;
   noChangeReason?: string;
+  evidenceArtifacts?: EvidenceArtifacts | null;
+  hostEvidence?: readonly string[];
 }
 
 /**
  * Completion-truth guard for task runs.
  * A task may graduate to "completed" only with evidence of work:
  * - a non-empty changed-files / diff / banked-commit set, OR
+ * - host file diffs / evidence artifacts, OR
  * - recorded token spend greater than zero, OR
  * - an explicit no-change justification recorded by the executor.
  */
@@ -123,6 +126,15 @@ export function evaluateCompletionTruth(input: CompletionTruthInput): {
     Boolean(typeof input.targetFile === "string" && input.targetFile.trim().length > 0) ||
     Boolean(typeof input.diff === "string" && input.diff.trim().length > 0) ||
     (typeof input.bankedCommitCount === "number" && input.bankedCommitCount > 0);
+  const hasHostEvidence =
+    (Array.isArray(input.hostEvidence) &&
+      input.hostEvidence.some((item) => typeof item === "string" && item.trim().length > 0)) ||
+    Boolean(
+      input.evidenceArtifacts &&
+      ((input.evidenceArtifacts.files?.length ?? 0) > 0 ||
+        (input.evidenceArtifacts.screenshots?.length ?? 0) > 0 ||
+        (input.evidenceArtifacts.artifacts?.length ?? 0) > 0)
+    );
   const promptTok =
     typeof input.promptTokens === "number" &&
     Number.isFinite(input.promptTokens) &&
@@ -138,7 +150,7 @@ export function evaluateCompletionTruth(input: CompletionTruthInput): {
   const hasJustification =
     typeof input.noChangeReason === "string" && input.noChangeReason.trim().length > 0;
 
-  if (hasChangedFiles || promptTok + outputTok > 0 || hasJustification) {
+  if (hasChangedFiles || hasHostEvidence || promptTok + outputTok > 0 || hasJustification) {
     return { ok: true };
   }
   return { ok: false, reason: ZERO_EVIDENCE_COMPLETION_REASON };
@@ -236,6 +248,10 @@ export function dispatchTaskExecutor(
   });
 
   const agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
+    scope: task.scope,
+    hostAccess: task.hostAccess,
+    evidenceArtifacts: task.evidenceArtifacts,
+    collectHostEvidence: () => task.evidenceArtifacts,
     model: options?.model,
     signal: options?.signal,
     modelClient: options?.modelClient,
@@ -900,6 +916,7 @@ export class OvernightSupervisor {
       : undefined;
     const runStartTime = Date.now();
     const directChangedFiles: string[] = [];
+    const directHostEvidence: string[] = [];
     let directCommitSha: string | undefined;
     let directNoChangeReason: string | undefined;
     let directVerifierGatePassed = false;
@@ -1076,6 +1093,9 @@ export class OvernightSupervisor {
         ? directResult.finalMessage?.trim() || "No file changes required."
         : undefined;
       directChangedFiles.push(...directResult.changedFiles);
+      if (Array.isArray(directResult.hostEvidence) && directResult.hostEvidence.length > 0) {
+        directHostEvidence.push(...directResult.hostEvidence);
+      }
       directVerifierGatePassed = Boolean(directResult.verifierTestGatePassed);
       directVerifierSummary = directResult.verifierSummary || "";
 
@@ -1084,6 +1104,8 @@ export class OvernightSupervisor {
         promptTokens: Math.max(jobPromptTokens, directResult.usage.promptTokens),
         outputTokens: Math.max(jobOutputTokens, directResult.usage.completionTokens),
         noChangeReason: directNoChangeReason,
+        evidenceArtifacts: task.evidenceArtifacts,
+        hostEvidence: directHostEvidence,
       });
       if (!directTruth.ok) {
         const guardReason = directTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;
@@ -1260,6 +1282,22 @@ export class OvernightSupervisor {
                 message:
                   "Direct verifier already passed runTestGate for this run; skipping duplicate pre-merge test:gate execution.",
               });
+            } else if (
+              task.scope === "HOST" &&
+              directChangedFiles.length === 0 &&
+              !options?.gateRunner
+            ) {
+              gateExitCode = 0;
+              gateOut =
+                directVerifierSummary ||
+                "HOST scope task produced no git worktree changes; skipped repo test:gate.";
+              task.gatePassed = true;
+              task.gateOutput = gateOut;
+              task.journal.push({
+                timestamp: new Date().toISOString(),
+                role: "gitops",
+                message: gateOut,
+              });
             } else {
               console.log(
                 `[supervisor] Running test:gate pre-merge verification for task ${task.taskId}`
@@ -1378,11 +1416,28 @@ export class OvernightSupervisor {
               promptTokens: taskPromptTotal,
               outputTokens: taskOutputTotal,
               noChangeReason: taskNoChangeReason,
+              evidenceArtifacts: task.evidenceArtifacts,
+              hostEvidence: directHostEvidence,
             });
+            const mergedEvidenceArtifacts: EvidenceArtifacts | undefined =
+              task.evidenceArtifacts || directHostEvidence.length > 0
+                ? {
+                    ...(task.evidenceArtifacts?.files
+                      ? { files: task.evidenceArtifacts.files }
+                      : {}),
+                    ...(task.evidenceArtifacts?.screenshots
+                      ? { screenshots: task.evidenceArtifacts.screenshots }
+                      : {}),
+                    artifacts: [
+                      ...(task.evidenceArtifacts?.artifacts || []),
+                      ...directHostEvidence,
+                    ],
+                  }
+                : undefined;
             const evidenceGate = evaluateEvidenceCompletion({
               evidenceRequired: task.evidenceRequired,
               changedFiles: taskChangedFiles,
-              evidenceArtifacts: task.evidenceArtifacts,
+              evidenceArtifacts: mergedEvidenceArtifacts,
             });
             if (!taskTruth.ok) {
               const guardReason = taskTruth.reason || ZERO_EVIDENCE_COMPLETION_REASON;

@@ -5,6 +5,8 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+import { normalizeEvidenceList, type EvidenceArtifacts } from "../evidenceCompletion";
+import type { TaskScope } from "../subagents/types";
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
 
 let verificationQueue: Promise<unknown> = Promise.resolve();
@@ -22,6 +24,7 @@ export const VERIFIER_OUTPUT_TAIL_CHARS = 3_000;
 export interface AgentVerificationResult {
   ok: boolean;
   changedFiles: string[];
+  hostEvidence?: string[];
   summary: string;
   output: string;
   noChangesNeeded?: boolean;
@@ -34,8 +37,28 @@ export interface VerifyAgentWorkInput {
   finalMessage?: string;
   /** Optional explicit hint from the finish tool that no file changes were required. */
   noChangesNeeded?: boolean;
+  /** Task execution scope (e.g. "PROJECT", "HOST"). HOST scope does not require git worktree changes. */
+  scope?: TaskScope;
+  /** Whether host access is enabled for this task. */
+  hostAccess?: boolean;
+  /** Structured evidence artifacts (files, screenshots, artifacts) recorded for this run. */
+  evidenceArtifacts?: EvidenceArtifacts | null;
+  /** Host file diffs or evidence items observed outside the git worktree (for HOST scope). */
+  hostEvidence?: readonly string[];
   /** Optional override for unit tests that stub the gate; defaults to the child-process gate. */
   testGateRunner?: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome>;
+}
+
+export function collectHostEvidenceItems(input: {
+  evidenceArtifacts?: EvidenceArtifacts | null;
+  hostEvidence?: readonly string[];
+}): string[] {
+  return normalizeEvidenceList([
+    ...(input.hostEvidence || []),
+    ...(input.evidenceArtifacts?.files || []),
+    ...(input.evidenceArtifacts?.screenshots || []),
+    ...(input.evidenceArtifacts?.artifacts || []),
+  ]);
 }
 
 /**
@@ -303,6 +326,22 @@ async function verifyAgentWorkLocked(
         summary: "No file changes required.",
         output: "",
         noChangesNeeded: true,
+      };
+    }
+    if (input.scope === "HOST") {
+      const hostEvidence = collectHostEvidenceItems({
+        evidenceArtifacts: input.evidenceArtifacts,
+        hostEvidence: input.hostEvidence,
+      });
+      return {
+        ok: true,
+        changedFiles: [],
+        ...(hostEvidence.length > 0 ? { hostEvidence } : {}),
+        summary:
+          hostEvidence.length > 0
+            ? `Verified HOST task completion with ${hostEvidence.length} host evidence item(s) (no git worktree changes required).`
+            : "HOST scope task completed (no git worktree changes required).",
+        output: "",
       };
     }
     return {
