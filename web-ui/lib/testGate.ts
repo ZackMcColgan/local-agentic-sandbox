@@ -89,6 +89,9 @@ export function discoverAllTests(repoRoot: string = ANCHORED_REPO_ROOT): string[
   if (fs.existsSync(path.resolve(repoRoot, "scripts", "tests", "supervisorControl.test.js"))) {
     tests.push("scripts/tests/supervisorControl.test.js");
   }
+  if (fs.existsSync(path.resolve(repoRoot, "scripts", "tests", "buildImportImage.test.js"))) {
+    tests.push("scripts/tests/buildImportImage.test.js");
+  }
   if (fs.existsSync(path.resolve(repoRoot, "mcp-server"))) tests.push("mcp-server:tests");
   if (fs.existsSync(path.resolve(repoRoot, "browser-mcp"))) tests.push("browser-mcp:tests");
   if (fs.existsSync(path.resolve(repoRoot, "host-bridge"))) tests.push("host-bridge:tests");
@@ -127,13 +130,19 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("agentLoop.test.ts") ||
       p.includes("agentProgressTokensCompaction.test.ts") ||
       p.includes("agentRecoveryWatchdog.test.ts") ||
-      p.includes("hostBridgeEncodingTimeout.test.ts"),
+      p.includes("hostBridgeEncodingTimeout.test.ts") ||
+      p.includes("unattendedSystemBehavior.test.ts"),
     tests: [
       "tests/agentLoop.test.ts",
       "tests/agentProgressTokensCompaction.test.ts",
       "tests/agentRecoveryWatchdog.test.ts",
       "tests/hostBridgeEncodingTimeout.test.ts",
+      "tests/unattendedSystemBehavior.test.ts",
     ],
+  },
+  {
+    match: (p) => p.includes("build-import-image.js") || p.includes("buildImportImage.test.js"),
+    tests: ["scripts/tests/buildImportImage.test.js"],
   },
   // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {

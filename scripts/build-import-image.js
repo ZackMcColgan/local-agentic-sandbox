@@ -71,6 +71,14 @@ function buildAndImportService(serviceName, opts = {}) {
   execFn(`docker build ${buildArgs}-t ${spec.imageName} -f ${spec.dockerfile} .`);
 
   console.log(`[2/2] Importing image into cluster containerd node (${K8S_NODE})...`);
+  // Best-effort prune of old unused images BEFORE importing so the freshly
+  // imported (not yet referenced by a Deployment) tag is never deleted.
+  try {
+    execFn(`docker exec ${K8S_NODE} crictl rmi --prune`);
+  } catch {
+    console.warn("Warning: crictl image prune failed (ignored)");
+  }
+
   const tarPath = path.join(REPO_ROOT, `temp-${serviceName}-${timestamp}.tar`);
   try {
     execFn(`docker save ${spec.imageName} -o "${tarPath}"`);
@@ -88,12 +96,7 @@ function buildAndImportService(serviceName, opts = {}) {
     }
   }
 
-  // Best-effort cleanup of old images after a successful import (errors are ignored).
-  try {
-    execFn(`docker exec ${K8S_NODE} crictl rmi --prune`);
-  } catch {
-    console.warn("Warning: crictl image prune failed (ignored)");
-  }
+  // Best-effort cleanup of dangling local Docker build layers only (never deletes tagged image).
   try {
     execFn(`docker image prune -f`);
   } catch {

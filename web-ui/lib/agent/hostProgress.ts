@@ -139,9 +139,10 @@ export async function probeHostWorkspaceState(params: {
     "if (Test-Path -LiteralPath $ws) {",
     "  Push-Location -LiteralPath $ws",
     "  try {",
-    "    if (Get-Command git -ErrorAction SilentlyContinue) {",
+    "    if ((Test-Path -LiteralPath (Join-Path $ws '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {",
     "      $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()",
     "      if ($LASTEXITCODE -eq 0 -and $head) { $res.gitHead = $head }",
+    "      $global:LASTEXITCODE = 0",
     "      $st = @(& git status --porcelain -uall 2>$null)",
     "      if ($LASTEXITCODE -eq 0) {",
     "        $files = @()",
@@ -161,6 +162,7 @@ export async function probeHostWorkspaceState(params: {
     "        }",
     "        $res.gitChangedFiles = $files",
     "      }",
+    "      $global:LASTEXITCODE = 0",
     "    }",
     "  } finally {",
     "    Pop-Location",
@@ -174,6 +176,7 @@ export async function probeHostWorkspaceState(params: {
     "    $res.progressFileSha256 = (Get-FileHash -LiteralPath $progPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()",
     "  } catch {}",
     "}",
+    "$global:LASTEXITCODE = 0",
     "ConvertTo-Json -InputObject $res -Compress -Depth 4",
   ].join("\n");
 
