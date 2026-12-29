@@ -144,6 +144,20 @@ if (require.main === module) {
   });
   console.log(`      Bundled -> ${bundlePath}`);
 
+  // Bundle standalone browser worker alongside SEA (playwright-core stays external so
+  // driver scripts and Chromium paths resolve dynamically on the host at runtime).
+  const workerBundlePath = path.join(distDir, "browser-worker.cjs");
+  esbuild.buildSync({
+    entryPoints: [path.join(hostBridgeDir, "browserWorker.ts")],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    outfile: workerBundlePath,
+    format: "cjs",
+    external: ["playwright-core"],
+  });
+  console.log(`      Bundled worker -> ${workerBundlePath}`);
+
   // 4. Generate SEA preparation blob
   console.log("[3/6] Generating Node SEA preparation blob...");
   const seaConfigPath = path.join(distDir, "sea-config.json");
@@ -181,6 +195,7 @@ if (require.main === module) {
   // 6. Swap compiled binary into C:\AI\ai-control\bin\host-runner.exe
   console.log(`[5/6] Deploying executable to ${aiControlBinExe}...`);
   swapFileIntoPlace(localExePath, aiControlBinExe);
+  fs.copyFileSync(workerBundlePath, path.join(aiControlBinDir, "browser-worker.cjs"));
   fs.writeFileSync(
     path.join(aiControlBinDir, "manifest.json"),
     JSON.stringify(manifestData, null, 2) + "\n",
