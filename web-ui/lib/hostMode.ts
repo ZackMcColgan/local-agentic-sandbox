@@ -505,6 +505,8 @@ export async function executeHostTool(
       timeoutSec = Math.max(1, Math.min(600, Math.floor(args.timeoutSeconds)));
     }
     timeoutMs = (timeoutSec + 20) * 1000;
+  } else if (BROWSER_TOOL_NAMES.has(tool)) {
+    timeoutMs = 60_000;
   }
 
   const headers: Record<string, string> = {
@@ -910,7 +912,119 @@ export const UNATTENDED_GIT_TOOLS_DEFINITIONS = [
   },
 ];
 
+export const BROWSER_TOOLS_DEFINITIONS = [
+  {
+    type: "function",
+    function: {
+      name: "browser_navigate",
+      description:
+        "Open a public http:// or https:// URL in the ephemeral headless Chromium browser and return a compact accessibility-tree snapshot with @eN element refs wrapped in <untrusted_web_content>.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Public http:// or https:// URL." },
+          newTab: { type: "boolean", default: false },
+          waitUntil: {
+            type: "string",
+            enum: ["domcontentloaded", "load"],
+            default: "domcontentloaded",
+          },
+        },
+        required: ["url"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_snapshot",
+      description:
+        "Return current page metadata and accessibility tree with @e1..@eN refs wrapped in <untrusted_web_content>.",
+      parameters: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: ["interactive", "full"],
+            default: "interactive",
+          },
+          maxChars: {
+            type: "integer",
+            minimum: 1000,
+            maximum: 16000,
+            default: 12000,
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_screenshot",
+      description:
+        "Capture the current browser viewport (or an element ref) as a JPEG screenshot for visual inspection.",
+      parameters: {
+        type: "object",
+        properties: {
+          ref: {
+            type: "string",
+            description: "Optional element ref like @e12 to crop screenshot to.",
+          },
+          fullPage: {
+            type: "boolean",
+            default: false,
+            description: "Capped to <=4096px per side and <=8MP.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_tabs",
+      description: "List, switch, close, or open tabs in the current ephemeral browser session.",
+      parameters: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["list", "switch", "close", "new"] },
+          tabId: { type: "string" },
+          url: { type: "string" },
+        },
+        required: ["op"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "browser_session",
+      description:
+        "Inspect browser session status, wait up to 15s for page text/settle, or close the ephemeral browser session.",
+      parameters: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["status", "wait", "close"] },
+          waitMs: { type: "integer", minimum: 250, maximum: 15000 },
+          waitForText: { type: "string" },
+        },
+        required: ["op"],
+      },
+    },
+  },
+];
+
 export const HOST_TOOL_NAMES = new Set(HOST_TOOLS_DEFINITIONS.map((t) => t.function.name));
+
+export const BROWSER_TOOL_NAMES = new Set(BROWSER_TOOLS_DEFINITIONS.map((t) => t.function.name));
+
+export function shouldAdvertiseBrowserTools(
+  hostAccess: boolean,
+  runnerHealthy: boolean | HostRunnerState
+): boolean {
+  return shouldAdvertiseHostTools(hostAccess, runnerHealthy);
+}
 
 export const UNATTENDED_GIT_TOOL_NAMES = new Set(
   UNATTENDED_GIT_TOOLS_DEFINITIONS.map((t) => t.function.name)

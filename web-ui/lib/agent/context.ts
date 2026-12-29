@@ -222,9 +222,11 @@ export function stripOldImagePayloads(
     if (!toStrip.has(idx)) return msg;
     if (msg.role === "tool") {
       const baseText = msg.content.trim();
+      const recallTool =
+        msg.name === "browser_screenshot" ? "browser_screenshot" : "host_read_image";
       const stub = baseText.startsWith(IMAGE_OMITTED_PREFIX)
         ? baseText
-        : `${IMAGE_OMITTED_PREFIX} ${baseText || "screenshot"} Re-call host_read_image if you need to inspect pixels again.]`;
+        : `${IMAGE_OMITTED_PREFIX} ${baseText || "screenshot"} Re-call ${recallTool} if you need to inspect pixels again.]`;
       return {
         role: "tool",
         tool_call_id: msg.tool_call_id,

@@ -24,6 +24,7 @@ export interface LLMToolCall {
 export interface LLMChatMessage {
   role: string;
   content?: string | unknown[] | null;
+  contentParts?: unknown[];
   name?: string;
   tool_call_id?: string;
   tool_calls?: Array<{
@@ -532,6 +533,7 @@ export function normalizeOpenAIMessages(messages: LLMChatMessage[]): LLMChatMess
       m?.role === "user" &&
       ((typeof m?.content === "string" && m.content.trim().length > 0) ||
         (Array.isArray(m?.content) && m.content.length > 0) ||
+        (Array.isArray(m?.contentParts) && m.contentParts.length > 0) ||
         (Array.isArray(m?.images) && m.images.length > 0))
   );
   if (!hasUserMessage) {
@@ -603,16 +605,26 @@ export function normalizeOpenAIMessages(messages: LLMChatMessage[]): LLMChatMess
       };
     }
 
+    if (currentMsg?.role === "user" && isMultimodalContentParts(currentMsg.contentParts)) {
+      const { contentParts, ...rest } = currentMsg;
+      currentMsg = {
+        ...rest,
+        content: contentParts,
+      };
+    }
+
     if (currentMsg?.role === "tool") {
       const matchedId = currentMsg.tool_call_id || pendingToolCallIds.shift() || `call_${msgIdx}_0`;
-      const content =
-        typeof currentMsg.content === "string"
-          ? currentMsg.content
-          : isMultimodalContentParts(currentMsg.content)
-            ? currentMsg.content
-            : JSON.stringify(currentMsg.content ?? "");
+      const { contentParts, ...rest } = currentMsg;
+      const content = isMultimodalContentParts(contentParts)
+        ? contentParts
+        : typeof rest.content === "string"
+          ? rest.content
+          : isMultimodalContentParts(rest.content)
+            ? rest.content
+            : JSON.stringify(rest.content ?? "");
       return {
-        ...currentMsg,
+        ...rest,
         tool_call_id: matchedId,
         content,
       };

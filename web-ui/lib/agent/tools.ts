@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { isDestructiveHostAction } from "../../../host-bridge/classifier";
-import { executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
+import { BROWSER_TOOLS_DEFINITIONS, executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
 import type { AgentMessageContentPart, AgentToolCall, AgentToolSchema } from "./modelClient";
 
@@ -94,6 +94,14 @@ export type HostToolExecutor = (
   args: Record<string, unknown>
 ) => Promise<Record<string, unknown>>;
 
+export const BROWSER_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_screenshot",
+  "browser_tabs",
+  "browser_session",
+]);
+
 export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "host_run_powershell",
   "host_read_file",
@@ -102,6 +110,11 @@ export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "host_replace_string",
   "host_list_dir",
   "host_delete_path",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_screenshot",
+  "browser_tabs",
+  "browser_session",
 ]);
 
 export const MINIMAL_HOST_AGENT_TOOL_NAMES: readonly string[] = [
@@ -110,6 +123,11 @@ export const MINIMAL_HOST_AGENT_TOOL_NAMES: readonly string[] = [
   "host_read_image",
   "host_write_file",
   "host_replace_string",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_screenshot",
+  "browser_tabs",
+  "browser_session",
 ];
 
 let cachedHostAgentToolSchemas: AgentToolSchema[] | null = null;
@@ -117,14 +135,16 @@ let cachedMinimalHostAgentToolSchemas: AgentToolSchema[] | null = null;
 
 export function getHostAgentToolSchemas(): AgentToolSchema[] {
   if (!cachedHostAgentToolSchemas) {
-    cachedHostAgentToolSchemas = HOST_TOOLS_DEFINITIONS.map((def) => ({
-      type: "function",
-      function: {
-        name: def.function.name,
-        description: def.function.description,
-        parameters: def.function.parameters as Record<string, unknown>,
-      },
-    }));
+    cachedHostAgentToolSchemas = [...HOST_TOOLS_DEFINITIONS, ...BROWSER_TOOLS_DEFINITIONS].map(
+      (def) => ({
+        type: "function",
+        function: {
+          name: def.function.name,
+          description: def.function.description,
+          parameters: def.function.parameters as Record<string, unknown>,
+        },
+      })
+    );
   }
   return cachedHostAgentToolSchemas;
 }
@@ -1039,6 +1059,43 @@ function formatHostToolResult(
         typeof res.resolvedPath === "string" && res.resolvedPath.trim()
           ? res.resolvedPath.trim()
           : target,
+    };
+  }
+
+  if (toolName === "browser_screenshot" && typeof res.base64 === "string") {
+    const pageUrl = typeof res.url === "string" && res.url.trim() ? res.url.trim() : "(unknown)";
+    const title = typeof res.title === "string" && res.title.trim() ? res.title.trim() : "";
+    const mimeType =
+      res.mimeType === "image/jpeg" || res.mimeType === "image/png" ? res.mimeType : "image/jpeg";
+    const bytes = typeof res.bytes === "number" ? res.bytes : 0;
+    const width = typeof res.width === "number" ? res.width : 0;
+    const height = typeof res.height === "number" ? res.height : 0;
+    const dimLabel = width > 0 && height > 0 ? `${width}x${height}, ` : "";
+    const titleLabel = title ? ` "${title}"` : "";
+    const summaryText = sanitizeUtf8Text(
+      `Browser screenshot captured: ${pageUrl}${titleLabel} (${dimLabel}${bytes} bytes, ${mimeType}).`
+    );
+    const contentParts: AgentMessageContentPart[] = [
+      { type: "text", text: summaryText },
+      {
+        type: "image_url",
+        image_url: { url: `data:${mimeType};base64,${res.base64}` },
+      },
+    ];
+    return {
+      ok: true,
+      blocked: false,
+      output: summaryText,
+      contentParts,
+      inspectedImagePath: pageUrl,
+    };
+  }
+
+  if (BROWSER_AGENT_TOOL_NAMES.has(toolName) && typeof res.snapshot === "string") {
+    return {
+      ok: true,
+      blocked: false,
+      output: sanitizeUtf8Text(res.snapshot),
     };
   }
 
