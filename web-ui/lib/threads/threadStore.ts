@@ -26,7 +26,11 @@ import type {
 } from "../conversationCompaction";
 import { computeThreadTokenEconomics, type JobTokenRollup } from "../tokenEconomics";
 import { getHostSettings } from "../hostSettings";
-import { buildResumeStateCapsule, superviseStalledThread } from "./inAppSupervisor";
+import {
+  buildResumeStateCapsule,
+  MAX_AUTO_RESUMES,
+  superviseStalledThread,
+} from "./inAppSupervisor";
 import { incrementTaskResumeCount, isTaskAutoResumeBlocked } from "../subagents/circuitBreaker";
 import { listBoardOwnedThreadIds } from "../board/boardStore";
 import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models";
@@ -928,6 +932,32 @@ export class ThreadStore {
     }
   }
 
+  private isTaskRecoverableJob(summary: ThreadSummary): boolean {
+    if (!summary.taskId || summary.boardItemId || summary.resumedToThreadId) return false;
+    if (summary.status !== "active" && summary.status !== "running") return false;
+    if (summary.error) return false;
+    if ((summary.autoResumeCount ?? 0) >= MAX_AUTO_RESUMES) return false;
+    try {
+      const checkpointFile = this.supervisor.getCheckpointFilePath(summary.taskId);
+      if (fs.existsSync(checkpointFile)) {
+        const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
+        if (
+          !data ||
+          data.autoResumeBlocked ||
+          (data.status !== "active" && data.status !== "running" && data.status !== "crashed")
+        ) {
+          return false;
+        }
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    const tasksRoot = path.join(this.threadsDir, "tasks");
+    const runlogPath = path.join(tasksRoot, summary.taskId, "runlog.md");
+    return isStrictlyInsideRoot(tasksRoot, runlogPath) && fs.existsSync(runlogPath);
+  }
+
   /**
    * Reconciles a thread's status against live activeExecutionSet (S2)
    * and derives title from content if "New thread" (S4).
@@ -1494,7 +1524,7 @@ export class ThreadStore {
     }
 
     // Do NOT promote a dead thread solely because it has an orphaned streaming message.
-    // Leave recoverable direct-task checkpoints intact so DirectTaskWatchdog can resume them.
+    // Leave recoverable direct-task and banked job checkpoints intact so recovery sweeps can resume them.
     if (!superseded && !isActivelyRunning && !alreadySettled) {
       if (this.isTaskRecoverableDirect(summary.taskId, summary.boardItemId)) {
         return {
@@ -1502,6 +1532,16 @@ export class ThreadStore {
           updatedAt: effectiveUpdatedAt,
           ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
           liveness: computeSummaryLiveness(summary.status, false),
+        };
+      }
+      if (this.isTaskRecoverableJob(summary)) {
+        const preservedStatus = summary.status === "running" ? "active" : summary.status;
+        return {
+          ...summary,
+          status: preservedStatus,
+          updatedAt: effectiveUpdatedAt,
+          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+          liveness: computeSummaryLiveness(preservedStatus, false),
         };
       }
       if (
