@@ -59,7 +59,7 @@
       "auth": true,
       "approvalHeaderOnDestructive": "X-Host-Approval-Id",
       "maxBodyBytes": 5242880,
-      "request": ["tool", "args", "capability", "mergeGrant"],
+      "request": ["tool", "args", "capability", "mergeGrant", "ownerKey"],
       "response": {
         "200": ["success", "error", "stdout", "stderr", "output", "exitCode"],
         "400": ["error"],

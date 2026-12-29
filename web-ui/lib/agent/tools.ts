@@ -1049,6 +1049,8 @@ export async function executeAgentHostTool(
     hostToolExecutor?: HostToolExecutor;
     onHeartbeat?: (elapsedMs: number) => void;
     heartbeatIntervalMs?: number;
+    ownerKey?: string;
+    signal?: AbortSignal;
   }
 ): Promise<AgentToolExecutionResult> {
   if (!options.hostToolsEnabled) {
@@ -1085,6 +1087,8 @@ export async function executeAgentHostTool(
       executeHostTool(tool, toolArgs, undefined, undefined, undefined, {
         onHeartbeat: options.onHeartbeat,
         heartbeatIntervalMs: options.heartbeatIntervalMs,
+        ownerKey: options.ownerKey,
+        signal: options.signal,
       }));
   try {
     const result = await executor(call.name, args);

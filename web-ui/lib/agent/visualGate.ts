@@ -116,7 +116,12 @@ export interface VisualFinishGateResult {
  * successful host_read_image inspection AFTER the most recent host file edit.
  */
 export function evaluateVisualFinishGate(input: VisualFinishGateInput): VisualFinishGateResult {
-  if (!input.visualRequired || input.noChangesNeeded === true) {
+  if (!input.visualRequired) {
+    return { ok: true };
+  }
+
+  const hostEditsAfterLastInspect = input.lastHostEditSeq > input.lastImageInspectSeq;
+  if (input.noChangesNeeded === true && !hostEditsAfterLastInspect) {
     return { ok: true };
   }
 
@@ -130,7 +135,7 @@ export function evaluateVisualFinishGate(input: VisualFinishGateInput): VisualFi
     };
   }
 
-  if (input.lastImageInspectSeq <= input.lastHostEditSeq) {
+  if (hostEditsAfterLastInspect) {
     const editedDetail = input.lastHostEditPath ? ` (${input.lastHostEditPath})` : "";
     const inspectedDetail = input.lastInspectedImagePath
       ? ` (${input.lastInspectedImagePath})`

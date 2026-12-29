@@ -36,6 +36,7 @@ import {
   evaluateVisualFinishGate,
   isProgressBookkeepingPath,
 } from "../lib/agent/visualGate";
+import { verifyAgentWork } from "../lib/agent/verifier";
 import { estimateTokens, IMAGE_PART_ESTIMATED_CHARS } from "../lib/contextBudget";
 import { getHostSettings, setHostSettings } from "../lib/hostSettings";
 import { isMultimodalContentParts, normalizeOpenAIMessages } from "../lib/llm/provider";
@@ -1117,5 +1118,115 @@ describe("Rung 2 — Host vision loop: host_read_image, multimodal passthrough, 
         });
       }
     );
+  });
+
+  describe("Rung 3: no_changes_needed bypass closure and gate ordering", () => {
+    it("blocks no_changes_needed:true when visual criteria are declared and host edits occurred with no inspection", async () => {
+      const res = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        evidenceRequired: true,
+        noChangesNeeded: true,
+        finalMessage: "No changes needed.",
+        inspectedImagePaths: [],
+        lastHostEditSeq: 1,
+        lastImageInspectSeq: 0,
+        lastHostEditPath: "C:\\work\\index.html",
+      });
+      assert.equal(res.ok, false);
+      assert.match(res.output, /VISUAL INSPECTION REQUIRED/);
+    });
+
+    it("blocks no_changes_needed:true when host edits occurred after the last host_read_image inspection", async () => {
+      const res = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        noChangesNeeded: true,
+        finalMessage: "No changes needed.",
+        inspectedImagePaths: ["C:\\work\\shot.png"],
+        lastHostEditSeq: 5,
+        lastImageInspectSeq: 2,
+        lastHostEditPath: "C:\\work\\index.html",
+        lastInspectedImagePath: "C:\\work\\shot.png",
+      });
+      assert.equal(res.ok, false);
+      assert.match(res.output, /VISUAL INSPECTION STALE/);
+    });
+
+    it("allows no_changes_needed:true when visual criteria are declared and truly no host edits occurred", async () => {
+      const res = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        evidenceRequired: true,
+        noChangesNeeded: true,
+        finalMessage: "No changes needed.",
+        inspectedImagePaths: [],
+        lastHostEditSeq: 0,
+        lastImageInspectSeq: 0,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.noChangesNeeded, true);
+    });
+
+    it("blocks prose 'no changes needed' claim when host edits occurred after last inspection", async () => {
+      const res = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        noChangesNeeded: false,
+        finalMessage: "No changes are required; everything already looks good.",
+        inspectedImagePaths: [],
+        lastHostEditSeq: 2,
+        lastImageInspectSeq: 0,
+        lastHostEditPath: "C:\\work\\feature.js",
+      });
+      assert.equal(res.ok, false);
+      assert.match(res.output, /VISUAL INSPECTION REQUIRED/);
+    });
+
+    it("evaluates visual gate before evidenceRequired so VISUAL INSPECTION REQUIRED is not masked", async () => {
+      const missingVisual = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        evidenceRequired: true,
+        hostEvidence: [],
+        inspectedImagePaths: [],
+        lastHostEditSeq: 0,
+        lastImageInspectSeq: 0,
+      });
+      assert.equal(missingVisual.ok, false);
+      assert.match(missingVisual.output, /VISUAL INSPECTION REQUIRED/);
+
+      // Once visual inspection succeeds, evidenceRequired still enforces non-empty evidence.
+      const afterInspectNoEvidence = await verifyAgentWork({
+        repoRoot: os.tmpdir(),
+        baseSha: "",
+        scope: "HOST",
+        hostAccess: true,
+        visualVerificationRequired: true,
+        evidenceRequired: true,
+        hostEvidence: [],
+        inspectedImagePaths: ["C:\\work\\preview.png"],
+        lastHostEditSeq: 0,
+        lastImageInspectSeq: 1,
+        lastInspectedImagePath: "C:\\work\\preview.png",
+      });
+      assert.equal(afterInspectNoEvidence.ok, false);
+      assert.match(afterInspectNoEvidence.output, /EVIDENCE REQUIRED/);
+    });
   });
 });

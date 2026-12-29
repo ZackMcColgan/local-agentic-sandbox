@@ -554,7 +554,31 @@ async function verifyAgentWorkLocked(
   // collectChangedFiles or repo test:gate so stale unrelated files left in
   // repoRoot never fail a HOST task with zero-coverage errors.
   if (input.scope === "HOST") {
-    if (input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage)) {
+    const claimsNoChanges =
+      input.noChangesNeeded === true || statesNoChangesNeeded(input.finalMessage);
+    // Evaluate visual gate before noChangesNeeded/evidenceRequired so:
+    // 1. no_changes_needed:true cannot bypass visual inspection when host edits
+    //    occurred after the last inspection (allowed when truly no edits occurred).
+    // 2. VISUAL INSPECTION REQUIRED is not masked by evidenceRequired turning the
+    //    task directly into terminal needs-evidence before the model can inspect.
+    const visualGate = evaluateVisualFinishGate({
+      visualRequired: input.visualVerificationRequired === true,
+      noChangesNeeded: claimsNoChanges,
+      inspectedImagePaths: input.inspectedImagePaths ?? [],
+      lastHostEditSeq: input.lastHostEditSeq ?? 0,
+      lastImageInspectSeq: input.lastImageInspectSeq ?? 0,
+      lastHostEditPath: input.lastHostEditPath,
+      lastInspectedImagePath: input.lastInspectedImagePath,
+    });
+    if (!visualGate.ok) {
+      return {
+        ok: false,
+        changedFiles: [],
+        summary: visualGate.summary || "Verification failed: visual inspection required.",
+        output: visualGate.output || visualGate.summary || "VISUAL INSPECTION REQUIRED.",
+      };
+    }
+    if (claimsNoChanges) {
       return {
         ok: true,
         changedFiles: [],
@@ -575,23 +599,6 @@ async function verifyAgentWorkLocked(
           "Verification failed: evidenceRequired is set, but no verified host file changes, commits, progress updates, or screenshots were found.",
         output:
           "EVIDENCE REQUIRED: No verified changed files, commits, progress file updates, or screenshots were found on disk. Verify your changes, update your progress file, capture/confirm concrete evidence paths, and call finish again.",
-      };
-    }
-    const visualGate = evaluateVisualFinishGate({
-      visualRequired: input.visualVerificationRequired === true,
-      noChangesNeeded: input.noChangesNeeded,
-      inspectedImagePaths: input.inspectedImagePaths ?? [],
-      lastHostEditSeq: input.lastHostEditSeq ?? 0,
-      lastImageInspectSeq: input.lastImageInspectSeq ?? 0,
-      lastHostEditPath: input.lastHostEditPath,
-      lastInspectedImagePath: input.lastInspectedImagePath,
-    });
-    if (!visualGate.ok) {
-      return {
-        ok: false,
-        changedFiles: [],
-        summary: visualGate.summary || "Verification failed: visual inspection required.",
-        output: visualGate.output || visualGate.summary || "VISUAL INSPECTION REQUIRED.",
       };
     }
     return {

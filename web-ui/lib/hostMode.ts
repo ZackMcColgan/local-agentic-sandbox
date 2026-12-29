@@ -416,6 +416,10 @@ export interface ExecuteHostToolOptions {
   onHeartbeat?: (elapsedMs: number) => void;
   /** Override heartbeat cadence (defaults to HOST_TOOL_HEARTBEAT_INTERVAL_MS). */
   heartbeatIntervalMs?: number;
+  /** Optional owner key (typically taskId) so /jobs/cancel-owner terminates in-flight sync commands. */
+  ownerKey?: string;
+  /** Optional abort signal from the owning executor loop. */
+  signal?: AbortSignal;
 }
 
 export async function executeHostTool(
@@ -533,6 +537,15 @@ export async function executeHostTool(
     }
   }
 
+  const trimmedOwnerKey =
+    typeof options?.ownerKey === "string" && options.ownerKey.trim()
+      ? options.ownerKey.trim()
+      : undefined;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = options?.signal
+    ? AbortSignal.any([timeoutSignal, options.signal])
+    : timeoutSignal;
+
   let res: Response;
   try {
     res = await fetch(`${getHostRunnerBaseUrl()}/execute`, {
@@ -543,10 +556,23 @@ export async function executeHostTool(
         args,
         capability,
         mergeGrant,
+        ...(trimmedOwnerKey ? { ownerKey: trimmedOwnerKey } : {}),
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: fetchSignal,
     });
   } catch (err: unknown) {
+    if (options?.signal?.aborted) {
+      if (trimmedOwnerKey) {
+        void cancelHostBridgeOwnerJobs(trimmedOwnerKey);
+      }
+      return {
+        ok: false,
+        success: false,
+        cancelled: true,
+        exitCode: -1,
+        error: "Host command cancelled (task aborted).",
+      };
+    }
     const errName = err instanceof Error ? err.name : "";
     if (errName === "TimeoutError" || errName === "AbortError") {
       return {

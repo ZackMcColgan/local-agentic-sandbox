@@ -17,7 +17,7 @@ import {
   computeTurnLiveness as computeServerTurnLiveness,
   TURN_STALL_WINDOW_MS,
 } from "../lib/threads/liveness";
-import { ThreadStore } from "../lib/threads/threadStore";
+import { ThreadStore, activeExecutionSet } from "../lib/threads/threadStore";
 import type { Thread } from "../lib/threads/types";
 
 async function waitForCondition(
@@ -210,53 +210,57 @@ describe("Fix 1 & Fix 4 — Observed turn liveness, auto-follow, summary parity,
         },
       ];
       store.saveThread(thread);
+      activeExecutionSet.add(thread.id);
+      try {
+        const summaries = await store.listThreadSummaries();
+        const s = summaries.find((item) => item.id === thread.id);
+        assert.ok(s, "Summary must exist");
+        assert.equal(s.hasStreamingMessage, true);
+        assert.equal(s.liveness, "alive", "Streaming summary must project live liveness");
+        assert.equal(s.needsAttention, true);
+        assert.equal(s.stalledReason, "Waiting for retry");
+        assert.equal(s.autoResumeCount, 2);
+        assert.equal(s.scope, "PROJECT");
+        assert.equal(s.hostAccess, true);
+        assert.equal(s.traceCount, 1);
 
-      const summaries = await store.listThreadSummaries();
-      const s = summaries.find((item) => item.id === thread.id);
-      assert.ok(s, "Summary must exist");
-      assert.equal(s.hasStreamingMessage, true);
-      assert.equal(s.liveness, "alive", "Streaming summary must project live liveness");
-      assert.equal(s.needsAttention, true);
-      assert.equal(s.stalledReason, "Waiting for retry");
-      assert.equal(s.autoResumeCount, 2);
-      assert.equal(s.scope, "PROJECT");
-      assert.equal(s.hostAccess, true);
-      assert.equal(s.traceCount, 1);
+        // Drawer must light up the active indicator when status === "running" or hasStreamingMessage
+        const drawerHtml = renderToString(
+          React.createElement(NavigationDrawer, {
+            isOpen: true,
+            onClose: () => {},
+            activeView: "sessions",
+            onNavigate: () => {},
+            onNewSession: () => {},
+            threads: [s as unknown as Thread],
+            selectedThreadId: s.id,
+          })
+        );
+        assert.ok(
+          drawerHtml.includes('data-testid="drawer-thread-live-dot"'),
+          "NavigationDrawer must show live indicator for running/streaming summary threads"
+        );
 
-      // Drawer must light up the active indicator when status === "running" or hasStreamingMessage
-      const drawerHtml = renderToString(
-        React.createElement(NavigationDrawer, {
-          isOpen: true,
-          onClose: () => {},
-          activeView: "sessions",
-          onNavigate: () => {},
-          onNewSession: () => {},
-          threads: [s as unknown as Thread],
-          selectedThreadId: s.id,
-        })
-      );
-      assert.ok(
-        drawerHtml.includes('data-testid="drawer-thread-live-dot"'),
-        "NavigationDrawer must show live indicator for running/streaming summary threads"
-      );
-
-      // Sidebar must render liveness badge and trace count from ThreadSummary without needing full messages
-      const sidebarHtml = renderToString(
-        React.createElement(ThreadsSidebar, {
-          threads: [s as unknown as Thread],
-          selectedThreadId: s.id,
-          onSelectThread: () => {},
-          onNewThread: () => {},
-        })
-      );
-      assert.ok(
-        sidebarHtml.includes(`data-testid="thread-liveness-${s.id}"`),
-        "ThreadsSidebar must render liveness badge from projected ThreadSummary"
-      );
-      assert.ok(
-        sidebarHtml.includes("1 total trace"),
-        "ThreadsSidebar must render projected traceCount from ThreadSummary"
-      );
+        // Sidebar must render liveness badge and trace count from ThreadSummary without needing full messages
+        const sidebarHtml = renderToString(
+          React.createElement(ThreadsSidebar, {
+            threads: [s as unknown as Thread],
+            selectedThreadId: s.id,
+            onSelectThread: () => {},
+            onNewThread: () => {},
+          })
+        );
+        assert.ok(
+          sidebarHtml.includes(`data-testid="thread-liveness-${s.id}"`),
+          "ThreadsSidebar must render liveness badge from projected ThreadSummary"
+        );
+        assert.ok(
+          sidebarHtml.includes("1 total trace"),
+          "ThreadsSidebar must render projected traceCount from ThreadSummary"
+        );
+      } finally {
+        activeExecutionSet.delete(thread.id);
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

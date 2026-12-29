@@ -111,6 +111,47 @@ export function createHostServer(options: HostServerOptions = {}) {
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
 
+  // Synchronous /execute calls keyed by ownerKey so POST /jobs/cancel-owner
+  // also cancels in-flight direct-executor host_run_powershell process trees.
+  const syncActiveByOwner = new Map<string, Map<string, () => void>>();
+  const registerSyncCancel = (ownerKey: string, cancel: () => void): (() => void) => {
+    const execId = `sync-${crypto.randomUUID()}`;
+    let bucket = syncActiveByOwner.get(ownerKey);
+    if (!bucket) {
+      bucket = new Map<string, () => void>();
+      syncActiveByOwner.set(ownerKey, bucket);
+    }
+    bucket.set(execId, cancel);
+    return () => {
+      const current = syncActiveByOwner.get(ownerKey);
+      if (!current) return;
+      current.delete(execId);
+      if (current.size === 0) {
+        syncActiveByOwner.delete(ownerKey);
+      }
+    };
+  };
+  const cancelSyncOwnerExecutions = (ownerKey: string): string[] => {
+    const bucket = syncActiveByOwner.get(ownerKey);
+    if (!bucket || bucket.size === 0) return [];
+    const entries = Array.from(bucket.entries());
+    syncActiveByOwner.delete(ownerKey);
+    const cancelled: string[] = [];
+    for (const [execId, cancel] of entries) {
+      try {
+        cancel();
+      } catch {}
+      cancelled.push(execId);
+    }
+    return cancelled;
+  };
+  const cancelAllSyncExecutions = (): void => {
+    const ownerKeys = Array.from(syncActiveByOwner.keys());
+    for (const key of ownerKeys) {
+      cancelSyncOwnerExecutions(key);
+    }
+  };
+
   const server = http.createServer(async (req, res) => {
     // Zero CORS headers - NEVER set Access-Control-Allow-* headers.
 
@@ -253,6 +294,7 @@ export function createHostServer(options: HostServerOptions = {}) {
           args?: Record<string, unknown>;
           capability?: GitCapability;
           mergeGrant?: MergeGrant;
+          ownerKey?: string;
         };
         try {
           const rawText = Buffer.concat(chunks).toString("utf8");
@@ -323,6 +365,14 @@ export function createHostServer(options: HostServerOptions = {}) {
           consumedApprovals.set(verification.nonce, Date.now());
         }
 
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
+        const onCancelRegister = ownerKey
+          ? (cancel: () => void) => registerSyncCancel(ownerKey, cancel)
+          : undefined;
+
         try {
           const result = await handleToolExecution(
             tool,
@@ -330,7 +380,8 @@ export function createHostServer(options: HostServerOptions = {}) {
             res,
             body.capability,
             gitConfig,
-            body.mergeGrant
+            body.mergeGrant,
+            onCancelRegister
           );
           if (result !== undefined && !res.writableEnded) {
             res.writeHead(200, { "Content-Type": "application/json" });
@@ -504,9 +555,12 @@ export function createHostServer(options: HostServerOptions = {}) {
           res.end(JSON.stringify({ error: "ownerKey is required" }));
           return;
         }
-        const cancelled = jobStore.cancelOwnerJobs(ownerKey.trim());
+        const trimmedOwner = ownerKey.trim();
+        const cancelledAsync = jobStore.cancelOwnerJobs(trimmedOwner);
+        const cancelledSync = cancelSyncOwnerExecutions(trimmedOwner);
+        const cancelled = [...cancelledAsync, ...cancelledSync];
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ownerKey, cancelled, count: cancelled.length }));
+        res.end(JSON.stringify({ ownerKey: trimmedOwner, cancelled, count: cancelled.length }));
       });
       return;
     }
@@ -636,6 +690,7 @@ export function createHostServer(options: HostServerOptions = {}) {
       }),
     stop: () =>
       new Promise<void>((resolve) => {
+        cancelAllSyncExecutions();
         jobStore.interruptActive();
         server.close(() => resolve());
       }),
@@ -658,7 +713,8 @@ export async function handleToolExecution(
   res: http.ServerResponse,
   capability?: GitCapability,
   gitConfig?: BridgeGitConfig,
-  mergeGrant?: MergeGrant
+  mergeGrant?: MergeGrant,
+  onCancelRegister?: (cancel: () => void) => () => void
 ): Promise<HostToolResult | undefined> {
   if (tool.startsWith("host_git_")) {
     return await executeGitVerb(tool, args, capability, gitConfig, mergeGrant);
@@ -691,9 +747,11 @@ export async function handleToolExecution(
       let stdout = "";
       let stderr = "";
       let timedOut = false;
+      let cancelled = false;
       let settled = false;
       let timer: NodeJS.Timeout | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
+      let unregisterCancel: (() => void) | null = null;
 
       const clearTimers = () => {
         if (timer) {
@@ -710,6 +768,12 @@ export async function handleToolExecution(
         if (settled) return;
         settled = true;
         clearTimers();
+        if (unregisterCancel) {
+          try {
+            unregisterCancel();
+          } catch {}
+          unregisterCancel = null;
+        }
         stdout += stripNulAndSanitizeUtf8(stdoutDecoder.decode());
         stderr += stripNulAndSanitizeUtf8(stderrDecoder.decode());
         try {
@@ -719,7 +783,7 @@ export async function handleToolExecution(
           proc.stderr?.destroy();
         } catch {}
 
-        if (errMessage && !timedOut) {
+        if (errMessage && !timedOut && !cancelled) {
           resolve({
             success: false,
             exitCode: -1,
@@ -749,7 +813,19 @@ export async function handleToolExecution(
         const clampedStderr = clampCommandOutput(stderr, MAX_OUTPUT_CHARS);
         const exitCode = code ?? (code === null ? -1 : 0);
 
-        if (timedOut) {
+        if (cancelled) {
+          resolve({
+            success: false,
+            cancelled: true,
+            exitCode,
+            stdout: clampedStdout,
+            stderr: clampedStderr,
+            output: clampedOutput,
+            truncated,
+            originalLength,
+            error: "Command cancelled (owner task stopped).",
+          });
+        } else if (timedOut) {
           resolve({
             success: false,
             timedOut: true,
@@ -784,6 +860,16 @@ export async function handleToolExecution(
         if (typeof graceTimer.unref === "function") graceTimer.unref();
       };
 
+      if (onCancelRegister) {
+        unregisterCancel = onCancelRegister(() => {
+          if (settled || cancelled) return;
+          cancelled = true;
+          clearTimers();
+          killPowerShellProcessTree(proc);
+          armGraceTimer(-1);
+        });
+      }
+
       proc.stdout?.on("data", (d: Buffer) => {
         if (settled) return;
         stdout += stripNulAndSanitizeUtf8(stdoutDecoder.decode(d, { stream: true }));
@@ -795,7 +881,7 @@ export async function handleToolExecution(
       });
 
       timer = setTimeout(() => {
-        if (settled) return;
+        if (settled || cancelled) return;
         timedOut = true;
         killPowerShellProcessTree(proc);
         armGraceTimer(-1);

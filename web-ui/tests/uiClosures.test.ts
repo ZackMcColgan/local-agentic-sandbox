@@ -9,7 +9,7 @@ import { createRoot } from "react-dom/client";
 import { renderToString, renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 
-import { ThreadStore } from "../lib/threads/threadStore";
+import { ThreadStore, activeExecutionSet } from "../lib/threads/threadStore";
 import { ThreadsSidebar } from "../components/ThreadsSidebar";
 import { formatHumanReadableTrace } from "../lib/chatUtils";
 import { ChatMessageItem } from "../components/chat/messageRender";
@@ -69,33 +69,37 @@ describe("U-F8 — ThreadSummary streamingChars, host_replace_string label, pers
         },
       ];
       store.saveThread(thread);
+      activeExecutionSet.add(thread.id);
+      try {
+        const summaries = await store.listThreadSummaries();
+        const s = summaries.find((item) => item.id === thread.id);
+        assert.ok(s, "ThreadSummary must exist");
+        const expectedChars = thread.messages.reduce(
+          (n, m) => n + (m.content ? m.content.replace(/\s/g, "").length : 0),
+          0
+        );
+        assert.equal(
+          (s as { streamingChars?: number }).streamingChars,
+          expectedChars,
+          "ThreadSummary must project streamingChars"
+        );
+        assert.ok(expectedChars > 0);
 
-      const summaries = await store.listThreadSummaries();
-      const s = summaries.find((item) => item.id === thread.id);
-      assert.ok(s, "ThreadSummary must exist");
-      const expectedChars = thread.messages.reduce(
-        (n, m) => n + (m.content ? m.content.replace(/\s/g, "").length : 0),
-        0
-      );
-      assert.equal(
-        (s as { streamingChars?: number }).streamingChars,
-        expectedChars,
-        "ThreadSummary must project streamingChars"
-      );
-      assert.ok(expectedChars > 0);
-
-      const sidebarHtml = renderToString(
-        React.createElement(ThreadsSidebar, {
-          threads: [s as unknown as Thread],
-          selectedThreadId: s.id,
-          onSelectThread: () => {},
-          onNewThread: () => {},
-        })
-      );
-      assert.ok(
-        sidebarHtml.includes(`${expectedChars} chars`),
-        `ThreadsSidebar must render '${expectedChars} chars' instead of '0 chars', got: ${sidebarHtml}`
-      );
+        const sidebarHtml = renderToString(
+          React.createElement(ThreadsSidebar, {
+            threads: [s as unknown as Thread],
+            selectedThreadId: s.id,
+            onSelectThread: () => {},
+            onNewThread: () => {},
+          })
+        );
+        assert.ok(
+          sidebarHtml.includes(`${expectedChars} chars`),
+          `ThreadsSidebar must render '${expectedChars} chars' instead of '0 chars', got: ${sidebarHtml}`
+        );
+      } finally {
+        activeExecutionSet.delete(thread.id);
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

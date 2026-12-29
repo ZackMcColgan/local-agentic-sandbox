@@ -901,6 +901,33 @@ export class ThreadStore {
     return acted;
   }
 
+  private isTaskRecoverableDirect(
+    taskId: string | undefined,
+    boardItemId: string | undefined
+  ): boolean {
+    if (!taskId) return false;
+    try {
+      const checkpointFile = this.supervisor.getCheckpointFilePath(taskId);
+      if (!fs.existsSync(checkpointFile)) return false;
+      const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
+      if (!data) return false;
+      if (data.status === "crashed") return true;
+      return (
+        (data.status === "active" || data.status === "running") &&
+        !data.autoResumeBlocked &&
+        !boardItemId &&
+        fs.existsSync(
+          path.join(
+            this.supervisor.checkpointDirectory,
+            `${taskId.replace(/[^a-zA-Z0-9._-]/g, "_")}-agent-state.json`
+          )
+        )
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Reconciles a thread's status against live activeExecutionSet (S2)
    * and derives title from content if "New thread" (S4).
@@ -955,23 +982,11 @@ export class ThreadStore {
             const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
             if (data && data.status === "paused") {
               isTaskPaused = true;
-            } else if (
-              data &&
-              (data.status === "crashed" ||
-                ((data.status === "active" || data.status === "running") &&
-                  !data.autoResumeBlocked &&
-                  !thread.boardItemId &&
-                  fs.existsSync(
-                    path.join(
-                      this.supervisor.checkpointDirectory,
-                      `${thread.taskId.replace(/[^a-zA-Z0-9._-]/g, "_")}-agent-state.json`
-                    )
-                  )))
-            ) {
-              isTaskRecoverableDirect = true;
             }
           }
         } catch {}
+        isTaskRecoverableDirect =
+          !isTaskPaused && this.isTaskRecoverableDirect(thread.taskId, thread.boardItemId);
       }
 
       if (isTaskRecoverableDirect) {
@@ -1398,15 +1413,10 @@ export class ThreadStore {
   }
 
   private reconcileSummaryStatus(summary: ThreadSummary): ThreadSummary {
+    const now = Date.now();
     const superseded = Boolean(summary.resumedToThreadId);
     const alreadySettled = isSettledThreadStatus(summary.status);
-    const hasActiveTurn = Boolean(getActiveTurn(summary.id));
-    const isActivelyRunning =
-      activeExecutionSet.has(summary.id) ||
-      hasActiveTurn ||
-      (!superseded && !alreadySettled && summary.taskId
-        ? activeExecutionSet.has(summary.taskId)
-        : false);
+    const presence = getActiveTurn(summary.id);
     const liveBuilderActivity =
       getBuilderActivity(summary.id) ||
       (!superseded && !alreadySettled && summary.taskId
@@ -1419,8 +1429,9 @@ export class ThreadStore {
     );
     const summaryUpdatedMs = Date.parse(summary.updatedAt || summary.createdAt || "");
     const effectiveUpdatedAt =
-      (isActivelyRunning ||
-        summary.hasStreamingMessage ||
+      (Boolean(presence) ||
+        isTurnQueued(summary.id) ||
+        activeExecutionSet.has(summary.id) ||
         summary.status === "active" ||
         summary.status === "running") &&
       typeof heartbeatMs === "number" &&
@@ -1428,86 +1439,140 @@ export class ThreadStore {
         ? new Date(heartbeatMs).toISOString()
         : summary.updatedAt;
     const effectiveBuilderActivity = liveBuilderActivity || summary.builderActivity;
+    const syntheticThread: Thread = {
+      id: summary.id,
+      title: summary.title,
+      status: summary.status,
+      createdAt: summary.createdAt,
+      updatedAt: effectiveUpdatedAt,
+      ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+      model: summary.model || "",
+      reasoningEffort: summary.reasoningEffort || "low",
+      messages: [],
+    };
+    const presenceZombie = isZombiePresence(presence, syntheticThread, now);
+    let executionLive =
+      activeExecutionSet.has(summary.id) ||
+      isTurnQueued(summary.id) ||
+      (!superseded && !alreadySettled && summary.taskId
+        ? activeExecutionSet.has(summary.taskId)
+        : false);
+    if (executionLive && isRecordStaleBeyond(syntheticThread, now, ZOMBIE_TURN_AGE_CAP_MS)) {
+      executionLive = false;
+    }
+    const isActivelyRunning = executionLive || (Boolean(presence) && !presenceZombie);
+
     const computeSummaryLiveness = (
       status: Thread["status"],
       isLiveOverride: boolean
     ): ThreadLiveness =>
       computeTurnLivenessPure(
         {
-          id: summary.id,
-          title: summary.title,
+          ...syntheticThread,
           status,
-          createdAt: summary.createdAt,
-          updatedAt: effectiveUpdatedAt,
-          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-          model: summary.model || "",
-          reasoningEffort: summary.reasoningEffort || "low",
-          messages: [],
         },
-        Date.now(),
+        now,
         isLiveOverride
       );
 
-    if (
-      !superseded &&
-      (isActivelyRunning || summary.hasStreamingMessage) &&
-      summary.status !== "running"
-    ) {
+    if (!superseded && isActivelyRunning) {
+      if (summary.status !== "running") {
+        return {
+          ...summary,
+          updatedAt: effectiveUpdatedAt,
+          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+          status: "running",
+          liveness: computeSummaryLiveness("running", true),
+        };
+      }
       return {
         ...summary,
         updatedAt: effectiveUpdatedAt,
         ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-        status: "running",
-        liveness: computeSummaryLiveness("running", true),
+        liveness: computeSummaryLiveness(summary.status, true),
       };
     }
-    if (summary.status === "running" && !isActivelyRunning && !summary.hasStreamingMessage) {
-      if (summary.error) {
+
+    // Do NOT promote a dead thread solely because it has an orphaned streaming message.
+    // Leave recoverable direct-task checkpoints intact so DirectTaskWatchdog can resume them.
+    if (!superseded && !isActivelyRunning && !alreadySettled) {
+      if (this.isTaskRecoverableDirect(summary.taskId, summary.boardItemId)) {
         return {
           ...summary,
+          updatedAt: effectiveUpdatedAt,
           ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-          status: "failed",
+          liveness: computeSummaryLiveness(summary.status, false),
+        };
+      }
+      if (
+        summary.status === "running" ||
+        summary.status === "active" ||
+        summary.hasStreamingMessage
+      ) {
+        const cleanedSummary: ThreadSummary = { ...summary };
+        delete cleanedSummary.queuedForExecution;
+        cleanedSummary.hasStreamingMessage = false;
+        delete cleanedSummary.streamingChars;
+        if (summary.error) {
+          return {
+            ...cleanedSummary,
+            ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+            status: "failed",
+            liveness: "settled",
+          };
+        }
+        if (summary.taskId) {
+          try {
+            const checkpointFile = this.supervisor.getCheckpointFilePath(summary.taskId);
+            if (fs.existsSync(checkpointFile)) {
+              const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
+              if (
+                data &&
+                (data.status === "paused" ||
+                  data.status === "parked" ||
+                  data.status === "blocked" ||
+                  data.status === "failed" ||
+                  data.status === "completed")
+              ) {
+                return {
+                  ...cleanedSummary,
+                  ...(effectiveBuilderActivity
+                    ? { builderActivity: effectiveBuilderActivity }
+                    : {}),
+                  status: data.status,
+                  liveness: "settled",
+                };
+              }
+            }
+          } catch {}
+        }
+        return {
+          ...cleanedSummary,
+          ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
+          status: "stopped",
           liveness: "settled",
         };
       }
-      if (summary.taskId) {
-        try {
-          const checkpointFile = this.supervisor.getCheckpointFilePath(summary.taskId);
-          if (fs.existsSync(checkpointFile)) {
-            const data = JSON.parse(fs.readFileSync(checkpointFile, "utf8"));
-            if (
-              data &&
-              (data.status === "paused" ||
-                data.status === "parked" ||
-                data.status === "blocked" ||
-                data.status === "failed" ||
-                data.status === "completed")
-            ) {
-              return {
-                ...summary,
-                ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-                status: data.status,
-                liveness: "settled",
-              };
-            }
-          }
-        } catch {}
-      }
+    }
+
+    if (alreadySettled && summary.hasStreamingMessage) {
+      const cleanedSummary: ThreadSummary = { ...summary };
+      delete cleanedSummary.queuedForExecution;
+      cleanedSummary.hasStreamingMessage = false;
+      delete cleanedSummary.streamingChars;
       return {
-        ...summary,
+        ...cleanedSummary,
+        updatedAt: effectiveUpdatedAt,
         ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-        status: "stopped",
         liveness: "settled",
       };
     }
+
     return {
       ...summary,
       updatedAt: effectiveUpdatedAt,
       ...(effectiveBuilderActivity ? { builderActivity: effectiveBuilderActivity } : {}),
-      liveness: computeSummaryLiveness(
-        summary.status,
-        !superseded && (isActivelyRunning || summary.hasStreamingMessage)
-      ),
+      liveness: computeSummaryLiveness(summary.status, false),
     };
   }
 
