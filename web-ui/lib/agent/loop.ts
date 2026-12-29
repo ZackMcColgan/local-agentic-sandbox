@@ -83,6 +83,8 @@ export const DEFAULT_MAX_CYCLE_REPEATS = 3;
 export const DEFAULT_MAX_IDENTICAL_ERROR_REPEATS = 4;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
 export const DEFAULT_AGENT_STALE_TURNS = 5;
+export const DEFAULT_AGENT_EXPLORATION_NUDGE_TURNS = 16;
+export const DEFAULT_AGENT_EXPLORATION_DIRECTIVE_TURNS = 32;
 export const DEFAULT_AGENT_PROGRESS_NUDGE_TURNS = 20;
 export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 48;
 export const DEFAULT_TRANSIENT_RETRY_BACKOFF_MS: readonly number[] = [
@@ -260,6 +262,8 @@ export interface AgentLoopOptions {
   maxIdenticalErrorRepeats?: number;
   maxVerifyFailures?: number;
   staleTurns?: number;
+  explorationNudgeTurns?: number;
+  explorationDirectiveTurns?: number;
   progressNudgeTurns?: number;
   idleBlockTurns?: number;
   compactionThresholdChars?: number;
@@ -695,6 +699,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   const maxVerifyFailures = options.maxVerifyFailures ?? DEFAULT_MAX_VERIFY_FAILURES;
   const staleTurnsThreshold =
     options.staleTurns ?? parsePositiveIntEnv(env.AGENT_STALE_TURNS, DEFAULT_AGENT_STALE_TURNS);
+  const explorationNudgeTurns =
+    options.explorationNudgeTurns ??
+    parsePositiveIntEnv(env.AGENT_EXPLORATION_NUDGE_TURNS, DEFAULT_AGENT_EXPLORATION_NUDGE_TURNS);
+  const explorationDirectiveTurns =
+    options.explorationDirectiveTurns ??
+    parsePositiveIntEnv(
+      env.AGENT_EXPLORATION_DIRECTIVE_TURNS,
+      DEFAULT_AGENT_EXPLORATION_DIRECTIVE_TURNS
+    );
   const progressNudgeTurns =
     options.progressNudgeTurns ??
     parsePositiveIntEnv(env.AGENT_PROGRESS_NUDGE_TURNS, DEFAULT_AGENT_PROGRESS_NUDGE_TURNS);
@@ -959,6 +972,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let lastErrorSignature: string | null = null;
   let identicalErrorCount = 0;
   let nudgeSentForIdleWindow = resumeState?.nudgeSentForCurrentIdleWindow ?? false;
+  let readOnlyStreak = resumeState?.readOnlyStreak ?? 0;
+  let explorationNudgeSent = resumeState?.explorationNudgeSentForWindow ?? false;
+  let explorationDirectiveSent = resumeState?.explorationDirectiveSentForWindow ?? false;
   let lastMeasuredPromptTokens: number | undefined;
   let compactionRearmFloorChars = resumeState?.compactionRearmFloorChars ?? 0;
   let lastSnapshotHash = resumeState?.lastSnapshotHash || computeProgressSnapshotHash();
@@ -1001,6 +1017,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         lastSnapshotHash,
         staleTurns,
         nudgeSentForCurrentIdleWindow: nudgeSentForIdleWindow,
+        readOnlyStreak,
+        explorationNudgeSentForWindow: explorationNudgeSent,
+        explorationDirectiveSentForWindow: explorationDirectiveSent,
         hostMutatedPaths: Array.from(hostMutatedPaths),
         hostMutationDigests: Object.fromEntries(hostMutationDigests.entries()),
         hostEvidence: Array.from(hostEvidenceCandidates).slice(-50),
@@ -1475,6 +1494,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       }
 
       let identicalErrorBlockedReason: string | undefined;
+      let turnPerformedWriteOrDelete = false;
       for (const call of nonFinishCalls) {
         const targetPath = extractTargetPath(call);
         const commandPreview = extractCommandPreview(call);
@@ -1518,6 +1538,16 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
             });
         if (isHostScope && isHostAgentToolName(call.name)) {
           hostActionSeq += 1;
+        }
+        if (
+          toolRes.ok &&
+          (call.name === "host_write_file" ||
+            call.name === "host_replace_string" ||
+            call.name === "host_delete_path" ||
+            call.name === "write_file" ||
+            call.name === "edit_file")
+        ) {
+          turnPerformedWriteOrDelete = true;
         }
         if (toolRes.ok && isHostScope && call.name === "host_read_image") {
           lastImageInspectSeq = hostActionSeq;
@@ -1683,20 +1713,28 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       let currentHostEvidence = isHostScope ? readCurrentHostEvidence() : [];
       let nextSnapshotHash = computeProgressSnapshotHash(currentChangedFiles, currentHostEvidence);
       const nextStaleCandidate = nextSnapshotHash === lastSnapshotHash ? staleTurns + 1 : 0;
+      const nextReadOnlyCandidate = turnPerformedWriteOrDelete
+        ? 0
+        : nextSnapshotHash === lastSnapshotHash
+          ? readOnlyStreak + 1
+          : 0;
       const shouldProbeNow =
         isHostScope &&
         canProbeHost() &&
-        nextStaleCandidate > 0 &&
+        (nextStaleCandidate > 0 || nextReadOnlyCandidate > 0) &&
         (nextStaleCandidate % 4 === 0 ||
           nextStaleCandidate === progressNudgeTurns ||
-          nextStaleCandidate >= idleBlockTurns);
+          nextStaleCandidate >= idleBlockTurns ||
+          nextReadOnlyCandidate === explorationNudgeTurns ||
+          nextReadOnlyCandidate === explorationDirectiveTurns);
       if (shouldProbeNow) {
         await refreshHostSnapshot();
         currentHostEvidence = readCurrentHostEvidence();
         nextSnapshotHash = computeProgressSnapshotHash(currentChangedFiles, currentHostEvidence);
       }
 
-      if (nextSnapshotHash !== lastSnapshotHash) {
+      const snapshotAdvanced = nextSnapshotHash !== lastSnapshotHash;
+      if (snapshotAdvanced) {
         lastSnapshotHash = nextSnapshotHash;
         staleTurns = 0;
         nudgeSentForIdleWindow = false;
@@ -1706,6 +1744,13 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         options.onProgress?.();
       } else {
         staleTurns += 1;
+      }
+      if (turnPerformedWriteOrDelete || snapshotAdvanced) {
+        readOnlyStreak = 0;
+        explorationNudgeSent = false;
+        explorationDirectiveSent = false;
+      } else {
+        readOnlyStreak += 1;
       }
       persistRecoveryState();
 
@@ -1733,6 +1778,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           turns,
           usage,
         };
+      } else if (!explorationDirectiveSent && readOnlyStreak >= explorationDirectiveTurns) {
+        explorationDirectiveSent = true;
+        messages.push({
+          role: "user",
+          content: `[EXPLORATION BUDGET EXCEEDED]: ${readOnlyStreak} consecutive read-only turns without a file write/edit/delete or ${progressFile} update. Further read-only exploration is not allowed. Your next action MUST be a file write/edit or a finish call explaining the exact blocker.`,
+        });
+      } else if (!explorationNudgeSent && readOnlyStreak >= explorationNudgeTurns) {
+        explorationNudgeSent = true;
+        messages.push({
+          role: "user",
+          content: `[EXPLORATION BUDGET]: ${readOnlyStreak} consecutive read-only turns without a file write/edit/delete or ${progressFile} update. Exploration budget reached: stop reading, write the next artifact now, and record any remaining unknowns as logged assumptions in ${progressFile}.`,
+        });
       } else if (!nudgeSentForIdleWindow && staleTurns === progressNudgeTurns) {
         nudgeSentForIdleWindow = true;
         messages.push({
