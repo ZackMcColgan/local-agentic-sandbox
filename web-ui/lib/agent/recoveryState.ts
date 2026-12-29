@@ -57,6 +57,9 @@ export interface AgentRecoveryState {
   lastSnapshotHash: string;
   staleTurns: number;
   nudgeSentForCurrentIdleWindow: boolean;
+  readOnlyStreak?: number;
+  explorationNudgeSentForWindow?: boolean;
+  explorationDirectiveSentForWindow?: boolean;
   hostMutatedPaths: string[];
   hostMutationDigests: Record<string, string>;
   hostEvidence: string[];
