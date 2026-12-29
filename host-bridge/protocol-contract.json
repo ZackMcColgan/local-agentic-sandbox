@@ -233,6 +233,102 @@
       "request": ["path", "recursive", "cwd"],
       "response": ["success", "path", "error"]
     },
+    "browser_navigate": {
+      "request": ["url", "newTab", "waitUntil"],
+      "response": [
+        "success",
+        "tabId",
+        "url",
+        "title",
+        "snapshotId",
+        "snapshot",
+        "truncated",
+        "tabs",
+        "openedTabs",
+        "dialogDismissed",
+        "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
+    "browser_snapshot": {
+      "request": ["mode", "maxChars"],
+      "response": [
+        "success",
+        "tabId",
+        "url",
+        "title",
+        "snapshotId",
+        "snapshot",
+        "truncated",
+        "openedTabs",
+        "dialogDismissed",
+        "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
+    "browser_screenshot": {
+      "request": ["ref", "fullPage"],
+      "response": [
+        "success",
+        "tabId",
+        "url",
+        "title",
+        "mimeType",
+        "bytes",
+        "width",
+        "height",
+        "base64",
+        "openedTabs",
+        "dialogDismissed",
+        "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
+    "browser_tabs": {
+      "request": ["op", "tabId", "url"],
+      "response": [
+        "success",
+        "activeTabId",
+        "tabs",
+        "tabId",
+        "url",
+        "title",
+        "snapshotId",
+        "snapshot",
+        "truncated",
+        "openedTabs",
+        "dialogDismissed",
+        "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
+    "browser_session": {
+      "request": ["op", "waitMs", "waitForText"],
+      "response": [
+        "success",
+        "status",
+        "activeTabId",
+        "url",
+        "title",
+        "tabCount",
+        "tabs",
+        "tabId",
+        "snapshotId",
+        "snapshot",
+        "truncated",
+        "waitedMs",
+        "closed",
+        "openedTabs",
+        "dialogDismissed",
+        "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
     "gitVerbs": [
       "host_git_status",
       "host_git_fetch",

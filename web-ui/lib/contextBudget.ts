@@ -123,6 +123,10 @@ export interface ContextToolCall {
 export interface ContextMessage {
   role: string;
   content: string;
+  contentParts?: Array<
+    | { type: "text"; text: string }
+    | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } }
+  >;
   name?: string;
   tool_call_id?: string;
   tool_calls?: ContextToolCall[];

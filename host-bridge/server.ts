@@ -17,6 +17,7 @@ import { getBridgeManifest } from "./manifest";
 import { readMultipleFiles } from "./multiRead";
 import { readHostImage } from "./imageRead";
 import { JobStore, runAsyncJob, resolveAsyncTimeoutSeconds } from "./jobStore";
+import { BrowserManager, isBrowserTool } from "./browserManager";
 import {
   executeGitVerb,
   resolveDefaultGitOpsLogPath,
@@ -33,6 +34,14 @@ export interface HostServerOptions {
   gitRepoAllowlist?: Record<string, string>;
   gitOpsLogPath?: string;
   jobsDir?: string;
+  /** Explicit loopback port allowlist ONLY for local browser test fixtures (default empty). */
+  browserAllowLoopbackPorts?: number[];
+  /** Idle timeout in ms before reaping ephemeral browser workers (default 15 minutes). */
+  browserIdleTimeoutMs?: number;
+  /** Optional explicit browser worker script path. */
+  browserWorkerScriptPath?: string;
+  /** Optional explicit playwright-core module path. */
+  browserPlaywrightPath?: string;
 }
 
 const MAX_OUTPUT_CHARS = 65536;
@@ -110,6 +119,14 @@ export function createHostServer(options: HostServerOptions = {}) {
   const jobStore = new JobStore(
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
+
+  // Ephemeral headless Chromium sessions bound to ownerKey (Rung 1 read-only browser lane).
+  const browserManager = new BrowserManager({
+    allowLoopbackPorts: options.browserAllowLoopbackPorts,
+    idleTimeoutMs: options.browserIdleTimeoutMs,
+    workerScriptPath: options.browserWorkerScriptPath,
+    playwrightPath: options.browserPlaywrightPath,
+  });
 
   // Synchronous /execute calls keyed by ownerKey so POST /jobs/cancel-owner
   // also cancels in-flight direct-executor host_run_powershell process trees.
@@ -381,7 +398,9 @@ export function createHostServer(options: HostServerOptions = {}) {
             body.capability,
             gitConfig,
             body.mergeGrant,
-            onCancelRegister
+            onCancelRegister,
+            ownerKey,
+            browserManager
           );
           if (result !== undefined && !res.writableEnded) {
             res.writeHead(200, { "Content-Type": "application/json" });
@@ -516,7 +535,17 @@ export function createHostServer(options: HostServerOptions = {}) {
           writableEnded: true,
         } as unknown as http.ServerResponse;
         runAsyncJob(jobStore, rec, (t, a) =>
-          handleToolExecution(t, a, jobResponse, body.capability, gitConfig, body.mergeGrant)
+          handleToolExecution(
+            t,
+            a,
+            jobResponse,
+            body.capability,
+            gitConfig,
+            body.mergeGrant,
+            undefined,
+            ownerKey,
+            browserManager
+          )
         ).catch(() => {});
 
         res.writeHead(202, { "Content-Type": "application/json" });
@@ -558,7 +587,8 @@ export function createHostServer(options: HostServerOptions = {}) {
         const trimmedOwner = ownerKey.trim();
         const cancelledAsync = jobStore.cancelOwnerJobs(trimmedOwner);
         const cancelledSync = cancelSyncOwnerExecutions(trimmedOwner);
-        const cancelled = [...cancelledAsync, ...cancelledSync];
+        const cancelledBrowser = browserManager.cancelOwner(trimmedOwner);
+        const cancelled = [...cancelledAsync, ...cancelledSync, ...cancelledBrowser];
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ownerKey: trimmedOwner, cancelled, count: cancelled.length }));
       });
@@ -680,6 +710,7 @@ export function createHostServer(options: HostServerOptions = {}) {
 
   return {
     server,
+    browserManager,
     start: () =>
       new Promise<void>((resolve, reject) => {
         server.once("error", reject);
@@ -692,7 +723,9 @@ export function createHostServer(options: HostServerOptions = {}) {
       new Promise<void>((resolve) => {
         cancelAllSyncExecutions();
         jobStore.interruptActive();
-        server.close(() => resolve());
+        void browserManager.shutdown().finally(() => {
+          server.close(() => resolve());
+        });
       }),
   };
 }
@@ -714,10 +747,19 @@ export async function handleToolExecution(
   capability?: GitCapability,
   gitConfig?: BridgeGitConfig,
   mergeGrant?: MergeGrant,
-  onCancelRegister?: (cancel: () => void) => () => void
+  onCancelRegister?: (cancel: () => void) => () => void,
+  ownerKey?: string,
+  browserManager?: BrowserManager
 ): Promise<HostToolResult | undefined> {
   if (tool.startsWith("host_git_")) {
     return await executeGitVerb(tool, args, capability, gitConfig, mergeGrant);
+  }
+
+  if (isBrowserTool(tool)) {
+    if (!browserManager) {
+      return { success: false, error: "Browser manager is not initialized on host-runner." };
+    }
+    return (await browserManager.execute(tool, args, ownerKey)) as HostToolResult;
   }
 
   let effectiveCwd = process.cwd();
