@@ -258,6 +258,7 @@ export function dispatchTaskExecutor(
   });
 
   const agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
+    taskId: task.taskId,
     scope: task.scope,
     hostAccess: task.hostAccess,
     isScheduled: task.isScheduled,

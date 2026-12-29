@@ -813,7 +813,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let lastProgressTurn = resumeState?.lastProgressTurn ?? 0;
   let lastRecoveryError = resumeState?.lastError;
   const effectiveHostToolExecutor: HostToolExecutor | undefined = hostToolsEnabled
-    ? (options.hostToolExecutor ?? ((tool, toolArgs) => executeHostTool(tool, toolArgs)))
+    ? (options.hostToolExecutor ??
+      ((tool, toolArgs) =>
+        executeHostTool(tool, toolArgs, undefined, undefined, undefined, {
+          ownerKey: options.taskId,
+          signal: options.signal,
+        })))
     : undefined;
   let observedHostRoots = mergeHostWorkspaceRoots(
     [],
@@ -1505,6 +1510,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
               hostToolsEnabled,
               hostToolExecutor: options.hostToolExecutor,
               onHeartbeat: heartbeat,
+              ownerKey: options.taskId,
+              signal: options.signal,
             })
           : await executeAgentToolAsync(options.worktreeRoot, call, {
               onHeartbeat: heartbeat,

@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ThreadStore, markTurnActive, clearTurnActive } from "../lib/threads/threadStore";
+import {
+  ThreadStore,
+  activeExecutionSet,
+  markTurnActive,
+  clearTurnActive,
+} from "../lib/threads/threadStore";
 import { mergeThreadsIntoBoard } from "../lib/board/mergeThreadsIntoBoard";
 import { STALL_WINDOW_MS } from "../lib/threads/inAppSupervisor";
 
@@ -250,17 +255,22 @@ test("A4: mergeThreadsIntoBoard uses summaries, never calls listThreads, and han
       throw new Error("listThreads must not be called by mergeThreadsIntoBoard");
     };
 
-    const merged = await mergeThreadsIntoBoard([]);
-    const ids = merged.map((i) => i.id);
-    assert.ok(ids.includes("t-board-1"));
-    const item = merged.find((i) => i.id === "t-board-1");
-    assert.equal(item?.status, "working");
-    assert.equal(item?.title, "Board Thread");
+    activeExecutionSet.add("t-board-1");
+    try {
+      const merged = await mergeThreadsIntoBoard([]);
+      const ids = merged.map((i) => i.id);
+      assert.ok(ids.includes("t-board-1"));
+      const item = merged.find((i) => i.id === "t-board-1");
+      assert.equal(item?.status, "working");
+      assert.equal(item?.title, "Board Thread");
 
-    assert.ok(ids.includes("thread-ghost-task-1"), "ghost task must be synthesized into board");
-    const ghostItem = merged.find((i) => i.id === "thread-ghost-task-1");
-    assert.equal(ghostItem?.title, "Ghost supervisor task goal");
-    assert.equal(ghostItem?.status, "needs-attention");
+      assert.ok(ids.includes("thread-ghost-task-1"), "ghost task must be synthesized into board");
+      const ghostItem = merged.find((i) => i.id === "thread-ghost-task-1");
+      assert.equal(ghostItem?.title, "Ghost supervisor task goal");
+      assert.equal(ghostItem?.status, "needs-attention");
+    } finally {
+      activeExecutionSet.delete("t-board-1");
+    }
   } finally {
     ThreadStore.prototype.listThreads = origListThreads;
     if (prevEnv === undefined) delete process.env.THREADS_DIR;

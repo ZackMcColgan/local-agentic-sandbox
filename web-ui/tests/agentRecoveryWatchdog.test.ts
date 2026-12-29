@@ -13,6 +13,8 @@ import {
 } from "../lib/agent/recoveryState";
 import { DirectTaskWatchdog, MAX_CONSECUTIVE_UNPROGRESSED_RESUMES } from "../lib/agent/watchdog";
 import { runAgentLoop } from "../lib/agent/loop";
+import { createHostServer } from "../../host-bridge/server";
+import { cancelHostBridgeOwnerJobs, executeHostTool } from "../lib/hostMode";
 import { getHostSettings, setHostSettings } from "../lib/hostSettings";
 import { ThreadStore } from "../lib/threads/threadStore";
 import type { TaskManifest } from "../lib/subagents/types";
@@ -406,4 +408,262 @@ describe("Agent crash recovery state, watchdog restart/resume, and transient rec
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it(
+    "cancels an in-flight direct /execute host_run_powershell command tree and executor via ownerKey",
+    {
+      skip: process.platform !== "win32" ? "Windows PowerShell test" : false,
+    },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-watchdog-cancel-"));
+      const cpDir = path.join(tmpDir, "cp");
+      const threadsDir = path.join(tmpDir, "threads");
+      const jobsDir = path.join(tmpDir, "jobs");
+      const pidFile = path.join(tmpDir, "child.pid");
+      fs.mkdirSync(cpDir, { recursive: true });
+      fs.mkdirSync(threadsDir, { recursive: true });
+      fs.mkdirSync(jobsDir, { recursive: true });
+
+      const secret = "watchdog-owner-cancel-test-secret-key-32chars-min";
+      const hostServer = createHostServer({
+        port: 0,
+        sharedSecret: secret,
+        jobsDir,
+        allowUnattendedGit: false,
+      });
+      const prevRunnerUrl = process.env.HOST_RUNNER_URL;
+      const prevRunnerSecret = process.env.HOST_RUNNER_SHARED_SECRET;
+      const prevSettings = getHostSettings();
+      const abortController = new AbortController();
+
+      const isPidAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err: unknown) {
+          return (err as { code?: string })?.code === "EPERM";
+        }
+      };
+
+      try {
+        await hostServer.start();
+        const addr = hostServer.server.address();
+        assert.ok(addr && typeof addr === "object");
+        process.env.HOST_RUNNER_URL = `http://127.0.0.1:${addr.port}`;
+        process.env.HOST_RUNNER_SHARED_SECRET = secret;
+        setHostSettings({ ...prevSettings, hostAccessEnabled: true });
+
+        const taskId = "task-watchdog-owner-cancel-1";
+        const staleIso = new Date(Date.now() - 900_000).toISOString();
+        const store = new ThreadStore(threadsDir);
+        const thread = store.createThread({
+          model: "swift-qwen4",
+          initialPrompt: "Run long command",
+          scope: "HOST",
+          hostAccess: true,
+        });
+        const threadPath = path.join(threadsDir, `${thread.id}.json`);
+        const threadJson = JSON.parse(fs.readFileSync(threadPath, "utf8")) as Record<
+          string,
+          unknown
+        >;
+        threadJson.updatedAt = staleIso;
+        threadJson.createdAt = staleIso;
+        fs.writeFileSync(threadPath, JSON.stringify(threadJson), "utf8");
+        const task = makeBaseTask({
+          taskId,
+          threadId: thread.id,
+          status: "active",
+          updatedAt: staleIso,
+          startedAt: staleIso,
+        });
+        fs.writeFileSync(
+          path.join(cpDir, `${taskId}-checkpoint.json`),
+          JSON.stringify(task),
+          "utf8"
+        );
+        saveAgentRecoveryState(
+          cpDir,
+          makeBaseState({
+            taskId,
+            threadId: thread.id,
+            lastActivityAt: staleIso,
+          })
+        );
+
+        // Start an in-flight synchronous /execute host_run_powershell command with ownerKey=taskId
+        // that spawns a child node sleeper and records its PID to disk.
+        const escapedPidFile = pidFile.replace(/'/g, "''");
+        const escapedNode = process.execPath.replace(/'/g, "''");
+        const execPromise = executeHostTool(
+          "host_run_powershell",
+          {
+            command: `$p = Start-Process -FilePath '${escapedNode}' -ArgumentList '-e','setTimeout(()=>{},60000)' -PassThru -WindowStyle Hidden; [IO.File]::WriteAllText('${escapedPidFile}', [string]$p.Id); Start-Sleep -Seconds 60`,
+            timeoutSeconds: 90,
+          },
+          undefined,
+          undefined,
+          undefined,
+          {
+            ownerKey: taskId,
+            signal: abortController.signal,
+          }
+        );
+
+        // Wait up to 15s for the child node process PID file to appear and confirm it's alive.
+        const waitDeadline = Date.now() + 15_000;
+        let childPid = 0;
+        while (Date.now() < waitDeadline) {
+          if (fs.existsSync(pidFile)) {
+            const parsed = Number(fs.readFileSync(pidFile, "utf8").trim());
+            if (Number.isInteger(parsed) && parsed > 0) {
+              childPid = parsed;
+              break;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.ok(childPid > 0, "Expected child node process PID file to be created");
+        assert.equal(
+          isPidAlive(childPid),
+          true,
+          "Expected child node process to be alive before cancel"
+        );
+
+        let executorAborted = false;
+        let cancelledCount = 0;
+        let resumedAfterCancel = false;
+        const watchdog = new DirectTaskWatchdog({
+          checkpointDir: cpDir,
+          threadsDir,
+          stallWindowMs: 60_000,
+          isTaskActive: () => true,
+          abortTask: () => {
+            executorAborted = true;
+            abortController.abort();
+          },
+          cancelHostOwnerJobs: async (ownerKey) => {
+            const count = await cancelHostBridgeOwnerJobs(ownerKey);
+            cancelledCount = count;
+            return count;
+          },
+          getHostSettingsEnabled: () => true,
+          launchDirectResume: async () => {
+            resumedAfterCancel = true;
+          },
+        });
+
+        const acted = await watchdog.sweepStalledTasks();
+        const execResult = await execPromise;
+
+        assert.equal(acted, 1, "Watchdog sweep should act on the stalled task");
+        assert.equal(executorAborted, true, "Watchdog must abort the active executor");
+        assert.equal(
+          resumedAfterCancel,
+          true,
+          "Watchdog should schedule recovery after cancelling"
+        );
+        assert.equal(execResult.success, false, "Cancelled host command must not report success");
+        assert.equal(execResult.cancelled, true, "Cancelled host command must set cancelled: true");
+        assert.ok(cancelledCount >= 0, "cancelHostBridgeOwnerJobs should succeed without throwing");
+
+        // Wait briefly for Windows taskkill /T /F teardown to finish reaping the child tree.
+        const reapDeadline = Date.now() + 5_000;
+        while (Date.now() < reapDeadline && isPidAlive(childPid)) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        const aliveAfter = isPidAlive(childPid);
+        if (aliveAfter) {
+          try {
+            process.kill(childPid, "SIGKILL");
+          } catch {}
+        }
+        assert.equal(
+          aliveAfter,
+          false,
+          `Expected child node process (PID ${childPid}) to be terminated by ownerKey cancel`
+        );
+      } finally {
+        await hostServer.stop();
+        if (prevRunnerUrl !== undefined) process.env.HOST_RUNNER_URL = prevRunnerUrl;
+        else delete process.env.HOST_RUNNER_URL;
+        if (prevRunnerSecret !== undefined)
+          process.env.HOST_RUNNER_SHARED_SECRET = prevRunnerSecret;
+        else delete process.env.HOST_RUNNER_SHARED_SECRET;
+        setHostSettings(prevSettings);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it(
+    "direct POST /jobs/cancel-owner cancels an active synchronous /execute host_run_powershell command",
+    {
+      skip: process.platform !== "win32" ? "Windows PowerShell test" : false,
+    },
+    async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "host-sync-cancel-owner-"));
+      const jobsDir = path.join(tmpDir, "jobs");
+      const markerFile = path.join(tmpDir, "started.txt");
+      fs.mkdirSync(jobsDir, { recursive: true });
+
+      const secret = "sync-cancel-owner-direct-test-secret-32chars-min";
+      const hostServer = createHostServer({
+        port: 0,
+        sharedSecret: secret,
+        jobsDir,
+        allowUnattendedGit: false,
+      });
+      const prevRunnerUrl = process.env.HOST_RUNNER_URL;
+      const prevRunnerSecret = process.env.HOST_RUNNER_SHARED_SECRET;
+      const prevSettings = getHostSettings();
+      try {
+        await hostServer.start();
+        const addr = hostServer.server.address();
+        assert.ok(addr && typeof addr === "object");
+        process.env.HOST_RUNNER_URL = `http://127.0.0.1:${addr.port}`;
+        process.env.HOST_RUNNER_SHARED_SECRET = secret;
+        setHostSettings({ ...prevSettings, hostAccessEnabled: true });
+
+        const ownerKey = "task-sync-direct-cancel-1";
+        const escapedMarker = markerFile.replace(/'/g, "''");
+        const execPromise = executeHostTool(
+          "host_run_powershell",
+          {
+            command: `[IO.File]::WriteAllText('${escapedMarker}', 'ready'); Start-Sleep -Seconds 60`,
+            timeoutSeconds: 90,
+          },
+          undefined,
+          undefined,
+          undefined,
+          { ownerKey }
+        );
+
+        const waitDeadline = Date.now() + 15_000;
+        while (Date.now() < waitDeadline && !fs.existsSync(markerFile)) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.equal(fs.existsSync(markerFile), true, "Expected PowerShell command to start");
+
+        const cancelledCount = await cancelHostBridgeOwnerJobs(ownerKey);
+        const execResult = await execPromise;
+        assert.equal(
+          cancelledCount,
+          1,
+          "POST /jobs/cancel-owner must report 1 cancelled sync exec"
+        );
+        assert.equal(execResult.success, false);
+        assert.equal(execResult.cancelled, true);
+      } finally {
+        await hostServer.stop();
+        if (prevRunnerUrl !== undefined) process.env.HOST_RUNNER_URL = prevRunnerUrl;
+        else delete process.env.HOST_RUNNER_URL;
+        if (prevRunnerSecret !== undefined)
+          process.env.HOST_RUNNER_SHARED_SECRET = prevRunnerSecret;
+        else delete process.env.HOST_RUNNER_SHARED_SECRET;
+        setHostSettings(prevSettings);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
 });
