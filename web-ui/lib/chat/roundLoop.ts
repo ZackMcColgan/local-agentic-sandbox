@@ -261,7 +261,7 @@ export function applyChatImageStripping(
 }
 
 /**
- * Converts messages carrying internal `contentParts` into OpenAI-standard
+ * Converts messages carrying internal `contentParts` into standard
  * multimodal `content: [...]` payloads for LLM dispatch without mutating
  * canonical `conversationMessages`.
  */

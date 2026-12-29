@@ -12,6 +12,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { parseAllowedLoopbackPorts } from "./ssrfGuard";
@@ -148,7 +149,16 @@ function resolveWorkerLaunchCommand(explicitScriptPath?: string): {
   const tsxCandidates = [
     path.resolve(__dirname, "..", "node_modules", "tsx", "dist", "cli.mjs"),
     path.resolve(__dirname, "..", "web-ui", "node_modules", "tsx", "dist", "cli.mjs"),
-    "C:\\Users\\zackm\\Desktop\\repos\\local-agentic-sandbox\\node_modules\\tsx\\dist\\cli.mjs",
+    path.join(
+      os.homedir(),
+      "Desktop",
+      "repos",
+      "local-agentic-sandbox",
+      "node_modules",
+      "tsx",
+      "dist",
+      "cli.mjs"
+    ),
   ];
   for (const tsxCli of tsxCandidates) {
     if (fs.existsSync(tsxCli)) {

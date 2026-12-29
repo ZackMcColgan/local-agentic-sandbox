@@ -751,7 +751,7 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
       // Shot #6 untouched
       assert.deepEqual(messages[messages.length - 2], shot6Before);
 
-      // Materialized + OpenAI normalized wire messages have image_url only on #6 and #7
+      // Materialized + normalized chat-completions wire messages have image_url only on #6 and #7
       const materialized = materializeChatMessagesForLlm(messages);
       const normalized = normalizeOpenAIMessages(materialized);
       for (let i = 1; i <= 5; i++) {

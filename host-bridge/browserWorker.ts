@@ -12,6 +12,7 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import {
@@ -405,7 +406,14 @@ export function resolvePlaywrightModulePath(explicitPath?: string): string {
   candidates.push(
     path.resolve(__dirname, "..", "node_modules", "playwright-core"),
     path.resolve(__dirname, "..", "web-ui", "node_modules", "playwright-core"),
-    "C:\\Users\\zackm\\Desktop\\repos\\local-agentic-sandbox\\node_modules\\playwright-core"
+    path.join(
+      os.homedir(),
+      "Desktop",
+      "repos",
+      "local-agentic-sandbox",
+      "node_modules",
+      "playwright-core"
+    )
   );
 
   for (const candidate of candidates) {
