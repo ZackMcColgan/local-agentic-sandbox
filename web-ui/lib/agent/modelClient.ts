@@ -1,4 +1,4 @@
-import { DEFAULT_PRIMARY_MODEL } from "../../config/models";
+import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models";
 import { isLegacyGyroModelId, resolveServableModelId } from "../chatUtils";
 import { LlamaCppProvider, resolveLLMEngine, type LLMChatMessage } from "../llm/provider";
 import { resolveLlmBaseUrl, resolveWorkerTimeoutMs } from "../subagents/llmClient";
@@ -155,6 +155,7 @@ export interface AgentModelRequest {
   messages: AgentMessage[];
   tools: AgentToolSchema[];
   sampling?: Partial<AgentSamplingOptions>;
+  reasoningEffort?: ReasoningEffort;
   maxTokens?: number;
   model?: string;
   signal?: AbortSignal;
@@ -361,6 +362,7 @@ export function createOpenAiModelClient(options: OpenAiModelClientOptions = {}):
         tools: request.tools,
         tool_choice: "auto",
         stream_options: { include_usage: true },
+        ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
         signal: controller.signal,
         options: {
           temperature: resolvedSampling.temperature,

@@ -77,7 +77,7 @@ export function buildAgentSystemPrompt(
       "You are an autonomous software engineering agent running directly on a Windows host task.",
       "",
       "Tools:",
-      "- host_run_powershell, host_read_file, host_write_file, finish.",
+      "- host_run_powershell, host_read_file, host_write_file, host_replace_string, finish.",
       "- Windows host paths (such as C:\\... or D:\\...) are REAL on the Windows host machine and MUST be inspected, edited, and executed via host_* tools.",
       "- The container filesystem is NOT the Windows host machine. Do not search the Linux container for Windows paths.",
       "",

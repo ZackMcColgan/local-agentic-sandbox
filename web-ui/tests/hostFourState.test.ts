@@ -232,6 +232,8 @@ describe("Block 3: Web-UI Four-State Model, Honest Directives, Diff Cards", () =
         // bridgeSourceSha256 remains exposed as informational expectedSha/actualSha diagnostics
         assert.equal(status.expectedSha, manifest.bridgeSourceSha256);
         assert.equal(status.actualSha, differentSourceSha);
+        assert.equal(status.bridgeSourceDrift, true);
+        assert.match(status.bridgeSourceWarning || "", /drift/i);
       } finally {
         if (origUrl !== undefined) process.env.HOST_RUNNER_URL = origUrl;
         else delete process.env.HOST_RUNNER_URL;

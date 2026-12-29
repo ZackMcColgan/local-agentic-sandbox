@@ -677,7 +677,7 @@ export async function handleToolExecution(
     if (!dialect.ok) {
       return { success: false, error: dialect.reason };
     }
-    let timeoutSeconds = 120;
+    let timeoutSeconds = 240;
     if (typeof args?.timeoutSeconds === "number" && !isNaN(args.timeoutSeconds)) {
       timeoutSeconds = Math.max(1, Math.min(600, Math.floor(args.timeoutSeconds)));
     }

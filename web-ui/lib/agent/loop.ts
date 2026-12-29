@@ -7,7 +7,9 @@ import {
   type BuilderActivityPhase,
 } from "../subagents/builderActivity";
 import type { ExecutionTraceItem } from "../../components/ExecutionTrace";
+import type { ReasoningEffort } from "../../config/models";
 import { CHAT_CONTEXT_BUDGET_TOKENS, estimateTokens } from "../contextBudget";
+import { executeHostTool } from "../hostMode";
 import {
   activeExecutionSet,
   clearTurnActive,
@@ -45,7 +47,8 @@ import {
 } from "./context";
 import {
   extractEvidencePathCandidates,
-  inferHostWorkspaceRoot,
+  extractHostWorkspaceRoots,
+  mergeHostWorkspaceRoots,
   probeHostWorkspaceState,
   verifyHostEvidencePaths,
   type HostWorkspaceSnapshot,
@@ -75,8 +78,8 @@ export const DEFAULT_MAX_CYCLE_REPEATS = 3;
 export const DEFAULT_MAX_IDENTICAL_ERROR_REPEATS = 4;
 export const DEFAULT_MAX_VERIFY_FAILURES = 3;
 export const DEFAULT_AGENT_STALE_TURNS = 5;
-export const DEFAULT_AGENT_PROGRESS_NUDGE_TURNS = 12;
-export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 24;
+export const DEFAULT_AGENT_PROGRESS_NUDGE_TURNS = 20;
+export const DEFAULT_AGENT_IDLE_BLOCK_TURNS = 48;
 export const DEFAULT_TRANSIENT_RETRY_BACKOFF_MS: readonly number[] = [
   2_000, 5_000, 15_000, 30_000, 60_000,
 ];
@@ -198,6 +201,8 @@ export interface AgentLoopOptions {
   tokenLogPath?: string;
   /** Optional physical context window tokens for scaling KV-aware compaction threshold. */
   contextWindowTokens?: number;
+  /** Optional reasoning effort forwarded to modelClient requests. */
+  reasoningEffort?: ReasoningEffort;
   /** Optional durable crash recovery state to hydrate and resume from. */
   resumeState?: AgentRecoveryState;
   /** Optional checkpoint directory for atomic `<taskId>-agent-state.json` persistence. */
@@ -730,26 +735,46 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   let lastProgressAt = resumeState?.lastProgressAt;
   let lastProgressTurn = resumeState?.lastProgressTurn ?? 0;
   let lastRecoveryError = resumeState?.lastError;
-  let observedHostCwd =
-    options.hostWorkspaceRoot ||
-    resumeState?.hostWorkspaceRoot ||
-    inferHostWorkspaceRoot(options.taskGoal);
+  const effectiveHostToolExecutor: HostToolExecutor | undefined = hostToolsEnabled
+    ? (options.hostToolExecutor ?? ((tool, toolArgs) => executeHostTool(tool, toolArgs)))
+    : undefined;
+  let observedHostRoots = mergeHostWorkspaceRoots(
+    [],
+    [
+      ...(options.hostWorkspaceRoot ? [options.hostWorkspaceRoot] : []),
+      ...(resumeState?.hostWorkspaceRoot ? [resumeState.hostWorkspaceRoot] : []),
+      ...extractHostWorkspaceRoots(options.taskGoal),
+    ]
+  );
+  let observedHostCwd = observedHostRoots[0];
   let lastHostSnapshot: HostWorkspaceSnapshot | null = null;
   let hostBaseSha: string | undefined = resumeState?.hostBaseSha;
+
+  const registerHostRoot = (candidate: string | undefined): void => {
+    if (!candidate) return;
+    const next = mergeHostWorkspaceRoots(observedHostRoots, [candidate]);
+    if (next.length !== observedHostRoots.length) {
+      observedHostRoots = next;
+      observedHostCwd = observedHostRoots[0];
+    }
+  };
 
   const canProbeHost = (): boolean =>
     isHostScope &&
     hostToolsEnabled &&
     hostProbeEnabled &&
-    Boolean(options.hostToolExecutor && observedHostCwd);
+    Boolean(effectiveHostToolExecutor && observedHostRoots.length > 0);
 
   const refreshHostSnapshot = async (): Promise<HostWorkspaceSnapshot | null> => {
-    if (!canProbeHost() || !options.hostToolExecutor || !observedHostCwd) return null;
+    if (!canProbeHost() || !effectiveHostToolExecutor || observedHostRoots.length === 0) {
+      return null;
+    }
     const snap = await probeHostWorkspaceState({
       hostToolsEnabled,
       hostWorkspaceRoot: observedHostCwd,
+      hostWorkspaceRoots: observedHostRoots,
       progressFile,
-      hostToolExecutor: options.hostToolExecutor,
+      hostToolExecutor: effectiveHostToolExecutor,
     });
     if (snap) {
       lastHostSnapshot = snap;
@@ -759,8 +784,14 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       if (snap.progressFileExists && snap.progressFilePath) {
         hostEvidenceCandidates.add(snap.progressFilePath);
       }
+      if (snap.progressFiles) {
+        for (const pf of snap.progressFiles) {
+          if (pf.path) hostEvidenceCandidates.add(pf.path);
+        }
+      }
       for (const entry of snap.gitChangedFiles) {
-        const cleanRel = entry.split(":")[0]?.trim();
+        const pipeSplit = entry.includes("|") ? entry.split("|")[1] || entry : entry;
+        const cleanRel = pipeSplit.split(":")[0]?.trim();
         if (cleanRel) hostEvidenceCandidates.add(cleanRel);
       }
     }
@@ -911,7 +942,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     noChangesNeeded?: boolean
   ): Promise<{ done: AgentRunResult } | { verification: AgentVerificationResult }> => {
     const verifiedDiskEvidence: string[] = [];
-    if (isHostScope && canProbeHost() && options.hostToolExecutor) {
+    if (isHostScope && canProbeHost() && effectiveHostToolExecutor) {
       const snap = await refreshHostSnapshot();
       if (snap?.gitHead && hostBaseSha && snap.gitHead !== hostBaseSha) {
         verifiedDiskEvidence.push(`commit:${snap.gitHead}`);
@@ -919,9 +950,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       if (snap?.progressFileExists && snap.progressFilePath) {
         verifiedDiskEvidence.push(snap.progressFilePath);
       }
+      if (snap?.progressFiles) {
+        for (const pf of snap.progressFiles) {
+          if (pf.path) verifiedDiskEvidence.push(pf.path);
+        }
+      }
       if (snap) {
         for (const entry of snap.gitChangedFiles) {
-          const cleanRel = entry.split(":")[0]?.trim();
+          const pipeSplit = entry.includes("|") ? entry.split("|")[1] || entry : entry;
+          const cleanRel = pipeSplit.split(":")[0]?.trim();
           if (cleanRel) verifiedDiskEvidence.push(cleanRel);
         }
       }
@@ -933,7 +970,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           hostToolsEnabled,
           candidatePaths: Array.from(hostEvidenceCandidates),
           hostWorkspaceRoot: observedHostCwd,
-          hostToolExecutor: options.hostToolExecutor,
+          hostWorkspaceRoots: observedHostRoots,
+          hostToolExecutor: effectiveHostToolExecutor,
         });
         verifiedDiskEvidence.push(...confirmed);
       }
@@ -1141,6 +1179,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           messages,
           tools: toolSchemas,
           sampling: options.sampling,
+          reasoningEffort: options.reasoningEffort,
           model: options.model,
           signal: options.signal,
         });
@@ -1310,8 +1349,16 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         const targetPath = extractTargetPath(call);
         const commandPreview = extractCommandPreview(call);
         const cwd = extractCwd(call);
-        if (isHostScope && cwd && !observedHostCwd) {
-          observedHostCwd = cwd;
+        if (isHostScope && cwd) {
+          registerHostRoot(cwd);
+        }
+        if (
+          isHostScope &&
+          (call.name === "host_write_file" || call.name === "host_replace_string") &&
+          targetPath &&
+          /^[a-zA-Z]:\\/.test(targetPath)
+        ) {
+          registerHostRoot(path.win32.dirname(targetPath));
         }
         options.onEvent?.({
           type: "tool_start",

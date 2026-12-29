@@ -76,13 +76,13 @@ describe("Phase 3 — Item 1 & 3: Deployment Configuration Suite", () => {
     );
   });
 
-  it("deploy/k8s/web-ui.yaml configures served qwen4-35b-a3b-ud-iq3_xxs on strata :11434 without legacy flash-next or gyro references", () => {
+  it("deploy/k8s/web-ui.yaml configures served swift-qwen4-35b-a3b-gsq-iq3_xxs on strata :11434 without legacy flash-next or gyro references", () => {
     const root = findRepoRoot();
     const k8sDeployContent = fs.readFileSync(path.join(root, "deploy/k8s/web-ui.yaml"), "utf8");
 
     assert.ok(
-      k8sDeployContent.includes("qwen4-35b-a3b-ud-iq3_xxs"),
-      "deploy/k8s/web-ui.yaml must configure qwen4-35b-a3b-ud-iq3_xxs"
+      k8sDeployContent.includes("swift-qwen4-35b-a3b-gsq-iq3_xxs"),
+      "deploy/k8s/web-ui.yaml must configure swift-qwen4-35b-a3b-gsq-iq3_xxs"
     );
     assert.ok(
       k8sDeployContent.includes("MODEL_NAME"),

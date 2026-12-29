@@ -711,7 +711,7 @@ describe("Host Mode F1 Client Execution & Auth Suite", () => {
     }
   });
 
-  it("executeHostTool uses timeoutSeconds (default 120, cap 600) + 20s transport buffer for host_run_powershell, and 30s for file/list calls", async () => {
+  it("executeHostTool uses timeoutSeconds (default 240, cap 600) + 20s transport buffer for host_run_powershell, and 30s for file/list calls", async () => {
     const origFetch = global.fetch;
     const origTimeout = AbortSignal.timeout;
     const timeoutsUsed: number[] = [];
@@ -729,12 +729,12 @@ describe("Host Mode F1 Client Execution & Auth Suite", () => {
           json: async () => ({ success: true }),
         }) as unknown as Response) as typeof fetch;
 
-      // 1. Default timeout (120s + 20s buffer = 140s = 140,000ms)
+      // 1. Default timeout (240s + 20s buffer = 260s = 260,000ms)
       await executeHostTool("host_run_powershell", { command: "Get-Date" });
       assert.equal(
         timeoutsUsed[timeoutsUsed.length - 1],
-        140000,
-        "Default timeout should be (120 + 20) * 1000 ms"
+        260000,
+        "Default timeout should be (240 + 20) * 1000 ms"
       );
 
       // 2. Custom timeout within range (30s + 20s buffer = 50s = 50,000ms)

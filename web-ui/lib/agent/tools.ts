@@ -74,6 +74,10 @@ export const RUN_COMMAND_CAP_CHARS = 4_000;
 export const RUN_COMMAND_HEAD_CHARS = 1_500;
 export const RUN_COMMAND_TAIL_CHARS = 2_500;
 export const RUN_COMMAND_TIMEOUT_MS = 120_000;
+export const HOST_RUN_COMMAND_CAP_CHARS = 8_000;
+export const HOST_RUN_COMMAND_HEAD_CHARS = 2_000;
+export const HOST_RUN_COMMAND_TAIL_CHARS = 6_000;
+export const HOST_RUN_COMMAND_TIMEOUT_MS = 240_000;
 export const RUN_COMMAND_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 export interface AgentToolExecutionResult {
@@ -100,6 +104,7 @@ export const MINIMAL_HOST_AGENT_TOOL_NAMES: readonly string[] = [
   "host_run_powershell",
   "host_read_file",
   "host_write_file",
+  "host_replace_string",
 ];
 
 let cachedHostAgentToolSchemas: AgentToolSchema[] | null = null;
@@ -899,7 +904,7 @@ function formatHostToolResult(
         ? Math.max(1, Math.round(res.timeoutSeconds))
         : typeof args.timeoutSeconds === "number" && Number.isFinite(args.timeoutSeconds)
           ? Math.max(1, Math.round(args.timeoutSeconds))
-          : 120;
+          : 240;
     const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : timedOut ? -1 : 1;
     const rawBody = sanitizeUtf8Text(
       typeof res.output === "string"
@@ -914,9 +919,9 @@ function formatHostToolResult(
       : `exit=${exitCode}`;
     const formatted = capHostOutput(
       combined ? `${header}\n${combined}` : header,
-      RUN_COMMAND_CAP_CHARS,
-      RUN_COMMAND_HEAD_CHARS,
-      RUN_COMMAND_TAIL_CHARS
+      HOST_RUN_COMMAND_CAP_CHARS,
+      HOST_RUN_COMMAND_HEAD_CHARS,
+      HOST_RUN_COMMAND_TAIL_CHARS
     );
     return { ok: ok && !timedOut, blocked: false, output: sanitizeUtf8Text(formatted) };
   }
@@ -930,9 +935,9 @@ function formatHostToolResult(
       blocked: false,
       output: capHostOutput(
         `ERROR: ${detail}`,
-        RUN_COMMAND_CAP_CHARS,
-        RUN_COMMAND_HEAD_CHARS,
-        RUN_COMMAND_TAIL_CHARS
+        HOST_RUN_COMMAND_CAP_CHARS,
+        HOST_RUN_COMMAND_HEAD_CHARS,
+        HOST_RUN_COMMAND_TAIL_CHARS
       ),
     };
   }

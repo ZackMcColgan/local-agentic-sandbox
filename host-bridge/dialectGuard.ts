@@ -1,3 +1,5 @@
+import { stripQuotedStrings } from "./classifier";
+
 export type TargetShell = "powershell" | "cmd" | "bash";
 
 export interface DialectCheckResult {
@@ -42,8 +44,9 @@ export function checkCommandDialect(command: string, shell: TargetShell): Dialec
   if (!trimmed) return { ok: true };
 
   if (shell === "powershell") {
+    const unquoted = stripQuotedStrings(trimmed);
     for (const rule of POWERSHELL_FORBIDDEN) {
-      if (rule.pattern.test(trimmed)) {
+      if (rule.pattern.test(unquoted)) {
         return { ok: false, reason: `Shell dialect mismatch (target: powershell): ${rule.hint}` };
       }
     }
