@@ -130,6 +130,7 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("agentLoop.test.ts") ||
       p.includes("agentProgressTokensCompaction.test.ts") ||
       p.includes("agentRecoveryWatchdog.test.ts") ||
+      p.includes("explorationBudgetEscalation.test.ts") ||
       p.includes("hostBridgeEncodingTimeout.test.ts") ||
       p.includes("supervisorHostProgress.test.ts") ||
       p.includes("unattendedSystemBehavior.test.ts"),
@@ -137,6 +138,7 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/agentLoop.test.ts",
       "tests/agentProgressTokensCompaction.test.ts",
       "tests/agentRecoveryWatchdog.test.ts",
+      "tests/explorationBudgetEscalation.test.ts",
       "tests/hostBridgeEncodingTimeout.test.ts",
       "tests/supervisorHostProgress.test.ts",
       "tests/unattendedSystemBehavior.test.ts",
