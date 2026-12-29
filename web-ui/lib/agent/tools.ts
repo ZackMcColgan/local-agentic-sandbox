@@ -78,6 +78,7 @@ export const HOST_RUN_COMMAND_CAP_CHARS = 8_000;
 export const HOST_RUN_COMMAND_HEAD_CHARS = 2_000;
 export const HOST_RUN_COMMAND_TAIL_CHARS = 6_000;
 export const HOST_RUN_COMMAND_TIMEOUT_MS = 240_000;
+export const MAX_HOST_LINE_CHARS = 2_000;
 export const RUN_COMMAND_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
 export interface AgentToolExecutionResult {
@@ -870,6 +871,27 @@ export function executeAgentTool(
   }
 }
 
+/**
+ * Truncates any individual line exceeding maxLineChars with an explicit marker
+ * showing the original line length, preventing minified-file greps from
+ * flooding model context. Preserves short lines and original line endings.
+ */
+export function capLongLines(text: string, maxLineChars: number = MAX_HOST_LINE_CHARS): string {
+  if (!text || maxLineChars <= 0 || text.length <= maxLineChars) return text;
+  const parts = text.split(/(\r?\n)/);
+  let changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i];
+    if (line.length > maxLineChars) {
+      changed = true;
+      const lastCode = line.charCodeAt(maxLineChars - 1);
+      const cut = lastCode >= 0xd800 && lastCode <= 0xdbff ? maxLineChars - 1 : maxLineChars;
+      parts[i] = `${line.slice(0, cut)} ... [line truncated; original length ${line.length} chars]`;
+    }
+  }
+  return changed ? parts.join("") : text;
+}
+
 function capHostOutput(
   text: string,
   capChars: number,
@@ -879,6 +901,15 @@ function capHostOutput(
   if (text.length <= capChars) return text;
   const omitted = text.length - capChars;
   return `${text.slice(0, headChars)}\n... [truncated ${omitted} chars] ...\n${text.slice(-tailChars)}`;
+}
+
+function capHostToolOutput(
+  text: string,
+  capChars: number,
+  headChars: number,
+  tailChars: number
+): string {
+  return capHostOutput(capLongLines(text, MAX_HOST_LINE_CHARS), capChars, headChars, tailChars);
 }
 
 function stripPreImageFields(res: Record<string, unknown>): Record<string, unknown> {
@@ -921,7 +952,7 @@ function formatHostToolResult(
     const header = timedOut
       ? `${formatTimeoutHeader(timeoutSec)}\nexit=${exitCode}`
       : `exit=${exitCode}`;
-    const formatted = capHostOutput(
+    const formatted = capHostToolOutput(
       combined ? `${header}\n${combined}` : header,
       HOST_RUN_COMMAND_CAP_CHARS,
       HOST_RUN_COMMAND_HEAD_CHARS,
@@ -937,7 +968,7 @@ function formatHostToolResult(
     return {
       ok: false,
       blocked: false,
-      output: capHostOutput(
+      output: capHostToolOutput(
         `ERROR: ${detail}`,
         HOST_RUN_COMMAND_CAP_CHARS,
         HOST_RUN_COMMAND_HEAD_CHARS,
@@ -1015,7 +1046,7 @@ function formatHostToolResult(
     return {
       ok: true,
       blocked: false,
-      output: capHostOutput(
+      output: capHostToolOutput(
         sanitizeUtf8Text(res.content),
         READ_FILE_CAP_CHARS,
         READ_FILE_HEAD_CHARS,
@@ -1028,7 +1059,7 @@ function formatHostToolResult(
   return {
     ok: true,
     blocked: false,
-    output: capHostOutput(
+    output: capHostToolOutput(
       serialized,
       READ_FILE_CAP_CHARS,
       READ_FILE_HEAD_CHARS,
