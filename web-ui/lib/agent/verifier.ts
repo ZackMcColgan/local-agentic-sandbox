@@ -5,6 +5,7 @@ import { execFileSync, execSync, spawn, type ChildProcess } from "node:child_pro
 import { normalizeEvidenceList, type EvidenceArtifacts } from "../evidenceCompletion";
 import type { TaskScope } from "../subagents/types";
 import { runTestGate, type TestGateOptions, type TestGateOutcome } from "../testGate";
+import { evaluateVisualFinishGate } from "./visualGate";
 
 export const DEFAULT_VERIFIER_TIMEOUT_MS = 120_000;
 const VERIFIER_POST_KILL_GRACE_MS = 3_000;
@@ -176,6 +177,18 @@ export interface VerifyAgentWorkInput {
   hostEvidence?: readonly string[];
   /** When true on HOST scope, completion requires verified evidence (unless noChangesNeeded). */
   evidenceRequired?: boolean;
+  /** When true on HOST scope, completion requires a host_read_image inspection after the last host file edit. */
+  visualVerificationRequired?: boolean;
+  /** Paths successfully inspected via host_read_image during the run. */
+  inspectedImagePaths?: readonly string[];
+  /** Monotonic action sequence number of the last host file edit. */
+  lastHostEditSeq?: number;
+  /** Monotonic action sequence number of the last successful host_read_image call. */
+  lastImageInspectSeq?: number;
+  /** Last edited non-progress host path (for actionable rejection message). */
+  lastHostEditPath?: string;
+  /** Last inspected image path (for actionable rejection message). */
+  lastInspectedImagePath?: string;
   /** Optional override for unit tests that stub the gate; defaults to the child-process gate. */
   testGateRunner?: (options: TestGateOptions) => TestGateOutcome | Promise<TestGateOutcome>;
 }
@@ -562,6 +575,23 @@ async function verifyAgentWorkLocked(
           "Verification failed: evidenceRequired is set, but no verified host file changes, commits, progress updates, or screenshots were found.",
         output:
           "EVIDENCE REQUIRED: No verified changed files, commits, progress file updates, or screenshots were found on disk. Verify your changes, update your progress file, capture/confirm concrete evidence paths, and call finish again.",
+      };
+    }
+    const visualGate = evaluateVisualFinishGate({
+      visualRequired: input.visualVerificationRequired === true,
+      noChangesNeeded: input.noChangesNeeded,
+      inspectedImagePaths: input.inspectedImagePaths ?? [],
+      lastHostEditSeq: input.lastHostEditSeq ?? 0,
+      lastImageInspectSeq: input.lastImageInspectSeq ?? 0,
+      lastHostEditPath: input.lastHostEditPath,
+      lastInspectedImagePath: input.lastInspectedImagePath,
+    });
+    if (!visualGate.ok) {
+      return {
+        ok: false,
+        changedFiles: [],
+        summary: visualGate.summary || "Verification failed: visual inspection required.",
+        output: visualGate.output || visualGate.summary || "VISUAL INSPECTION REQUIRED.",
       };
     }
     return {

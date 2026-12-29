@@ -932,6 +932,18 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/approvalTokenBinding.test.ts",
     ],
   },
+  // Host vision loop: image reading, multimodal passthrough, visual finish gate
+  {
+    match: (p) =>
+      p.includes("host-bridge/imageRead") ||
+      p.includes("lib/agent/visualGate") ||
+      p.includes("lib/agent/modelClient") ||
+      p.includes("lib/agent/context") ||
+      p.includes("lib/agent/recoveryState") ||
+      p.includes("lib/contextBudget") ||
+      p.includes("hostVisionLoop.test.ts"),
+    tests: ["tests/hostVisionLoop.test.ts"],
+  },
   // Approval token binding (Board #131): tokens bound to exact tool + payload
   {
     match: (p) => p.includes("approvalToken"),

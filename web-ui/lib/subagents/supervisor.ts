@@ -264,6 +264,12 @@ export function dispatchTaskExecutor(
     isSubagent: task.isSubagent,
     evidenceRequired: task.evidenceRequired,
     evidenceArtifacts: task.evidenceArtifacts,
+    ...(task.visualVerificationRequired !== undefined
+      ? { visualVerificationRequired: task.visualVerificationRequired }
+      : {}),
+    ...(Array.isArray(task.visualCriteria) && task.visualCriteria.length > 0
+      ? { visualCriteria: task.visualCriteria }
+      : {}),
     collectHostEvidence: () => task.evidenceArtifacts,
     contextWindowTokens: getModelContextWindowTokens(options?.model),
     model: options?.model,

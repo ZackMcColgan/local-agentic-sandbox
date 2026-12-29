@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { atomicWriteFileSync } from "../fsAtomic";
 import type { TaskScope } from "../subagents/types";
+import { stripOldImagePayloads } from "./context";
 import type { AgentMessage } from "./modelClient";
 
 export const MAX_RECOVERY_RECENT_ACTIONS = 20;
@@ -38,6 +39,8 @@ export interface AgentRecoveryState {
   isScheduled?: boolean;
   isSubagent?: boolean;
   evidenceRequired?: boolean;
+  visualVerificationRequired?: boolean;
+  visualCriteria?: string[];
   model?: string;
   worktreeRoot: string;
   hostWorkspaceRoot?: string;
@@ -57,6 +60,12 @@ export interface AgentRecoveryState {
   hostMutatedPaths: string[];
   hostMutationDigests: Record<string, string>;
   hostEvidence: string[];
+  inspectedImagePaths?: string[];
+  hostActionSeq?: number;
+  lastHostEditSeq?: number;
+  lastImageInspectSeq?: number;
+  lastHostEditPath?: string;
+  lastInspectedImagePath?: string;
   recentActions: AgentRecoveryAction[];
   lastError?: string;
   compactionRearmFloorChars: number;
@@ -76,19 +85,22 @@ function capMessagesForState(
 ): AgentMessage[] | undefined {
   if (!Array.isArray(messages) || messages.length < 2) return undefined;
   try {
-    const serialized = JSON.stringify(messages);
+    // Always strip base64 image_url payloads before persisting to disk so a
+    // single screenshot never blows MAX_RECOVERY_MESSAGES_BYTES (256 KB).
+    const stripped = stripOldImagePayloads(messages, 0).messages;
+    const serialized = JSON.stringify(stripped);
     if (Buffer.byteLength(serialized, "utf8") <= MAX_RECOVERY_MESSAGES_BYTES) {
-      return messages.map((m) => ({ ...m }));
+      return stripped.map((m) => ({ ...m }));
     }
     // Keep system + user + trailing slice that fits within MAX_RECOVERY_MESSAGES_BYTES.
-    const head: AgentMessage[] = [messages[0], messages[1]];
+    const head: AgentMessage[] = [stripped[0], stripped[1]];
     const tail: AgentMessage[] = [];
-    for (let i = messages.length - 1; i >= 2; i--) {
-      const candidate = [...head, messages[i], ...tail];
+    for (let i = stripped.length - 1; i >= 2; i--) {
+      const candidate = [...head, stripped[i], ...tail];
       if (Buffer.byteLength(JSON.stringify(candidate), "utf8") > MAX_RECOVERY_MESSAGES_BYTES) {
         break;
       }
-      tail.unshift(messages[i]);
+      tail.unshift(stripped[i]);
     }
     if (tail.length === 0) return undefined;
     // Ensure we don't slice right after an assistant tool_calls or leave orphan leading tool message.
@@ -147,6 +159,7 @@ export function loadAgentRecoveryState(
           ? obj.hostMutationDigests
           : {},
       hostEvidence: Array.isArray(obj.hostEvidence) ? obj.hostEvidence : [],
+      inspectedImagePaths: Array.isArray(obj.inspectedImagePaths) ? obj.inspectedImagePaths : [],
       recentActions: Array.isArray(obj.recentActions)
         ? obj.recentActions.slice(-MAX_RECOVERY_RECENT_ACTIONS)
         : [],

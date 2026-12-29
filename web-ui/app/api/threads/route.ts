@@ -80,6 +80,14 @@ export async function POST(req: Request) {
       const effectiveHostAccess = requestedHostAccess && !isScheduledOrSubagent;
       const evidenceRequired = body.evidenceRequired === true;
       const evidenceArtifacts = sanitizeEvidenceArtifacts(body.evidenceArtifacts);
+      const visualVerificationRequired = body.visualVerificationRequired === true;
+      const visualCriteria = Array.isArray(body.visualCriteria)
+        ? body.visualCriteria
+            .filter(
+              (item: unknown): item is string => typeof item === "string" && item.trim().length > 0
+            )
+            .map((item: string) => item.trim())
+        : undefined;
       const scope: TaskScope = body.scope || (effectiveHostAccess ? "HOST" : "PROJECT");
       const taskId = `task-${Date.now()}`;
       const branchName = `feat/task-${taskId.replace(/^task-/, "").slice(0, 12)}`;
@@ -109,6 +117,8 @@ export async function POST(req: Request) {
         ...(body.isSubagent || existingThread?.isSubagent ? { isSubagent: true } : {}),
         ...(evidenceRequired ? { evidenceRequired: true } : {}),
         ...(evidenceArtifacts ? { evidenceArtifacts } : {}),
+        ...(visualVerificationRequired ? { visualVerificationRequired: true } : {}),
+        ...(visualCriteria && visualCriteria.length > 0 ? { visualCriteria } : {}),
         status: "active",
         milestones: [],
         currentMilestoneIndex: 0,

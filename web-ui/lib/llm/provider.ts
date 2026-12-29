@@ -605,17 +605,39 @@ export function normalizeOpenAIMessages(messages: LLMChatMessage[]): LLMChatMess
 
     if (currentMsg?.role === "tool") {
       const matchedId = currentMsg.tool_call_id || pendingToolCallIds.shift() || `call_${msgIdx}_0`;
+      const content =
+        typeof currentMsg.content === "string"
+          ? currentMsg.content
+          : isMultimodalContentParts(currentMsg.content)
+            ? currentMsg.content
+            : JSON.stringify(currentMsg.content ?? "");
       return {
         ...currentMsg,
         tool_call_id: matchedId,
-        content:
-          typeof currentMsg.content === "string"
-            ? currentMsg.content
-            : JSON.stringify(currentMsg.content ?? ""),
+        content,
       };
     }
 
     return currentMsg;
+  });
+}
+
+export function isMultimodalContentParts(value: unknown): value is Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  return value.every((part) => {
+    if (!part || typeof part !== "object" || Array.isArray(part)) return false;
+    const rec = part as Record<string, unknown>;
+    if (rec.type === "text" && typeof rec.text === "string") return true;
+    if (
+      rec.type === "image_url" &&
+      rec.image_url &&
+      typeof rec.image_url === "object" &&
+      !Array.isArray(rec.image_url) &&
+      typeof (rec.image_url as Record<string, unknown>).url === "string"
+    ) {
+      return true;
+    }
+    return false;
   });
 }
 

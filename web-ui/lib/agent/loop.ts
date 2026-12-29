@@ -42,9 +42,14 @@ import {
   compactAgentMessages,
   COMPACTION_KEEP_RECENT_TURNS,
   COMPACTION_REARM_DELTA_CHARS,
+  DEFAULT_IMAGE_STRIP_TRIGGER,
+  DEFAULT_MAX_RECENT_FULL_IMAGES,
   emergencyCompactAgentMessages,
+  measureMessagesChars,
   resolveCompactionThresholdChars,
+  stripOldImagePayloads,
 } from "./context";
+import { isProgressBookkeepingPath, resolveVisualVerificationRequirement } from "./visualGate";
 import {
   extractEvidencePathCandidates,
   extractHostWorkspaceRoots,
@@ -193,6 +198,14 @@ export interface AgentLoopOptions {
   hostWorkspaceRoot?: string;
   /** When true on HOST scope, finish requires verified evidence (in-loop retry feedback before blocking). */
   evidenceRequired?: boolean;
+  /** When true on HOST scope, finish requires a host_read_image inspection after the last host file edit. */
+  visualVerificationRequired?: boolean;
+  /** Optional explicit visual criteria declared for HOST tasks (enables visual finish gate). */
+  visualCriteria?: readonly string[];
+  /** Maximum recent full-fidelity screenshots retained after an image-strip sweep (default 2). */
+  maxRecentImages?: number;
+  /** High-water count of screenshots before batch-stripping old ones (default 6, preserves KV cache). */
+  imageStripTriggerCount?: number;
   /** Structured evidence artifacts recorded on the task (counts as progress/completion evidence for HOST scope). */
   evidenceArtifacts?: EvidenceArtifacts | null;
   /** Optional dynamic host progress/evidence collector (e.g. host file diffs or evidence artifacts outside the worktree). */
@@ -252,6 +265,50 @@ export interface AgentLoopOptions {
   compactionThresholdChars?: number;
   compactionKeepRecentTurns?: number;
   compactionRearmDeltaChars?: number;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp)$/i;
+
+function extractSnapshotEntryPath(entry: string): string {
+  const afterPipe = entry.includes("|") ? entry.split("|").slice(1).join("|") : entry;
+  // Entries look like "rel/path.ts:1234:5678" or "C:\dir\file.html:1234:5678".
+  // Strip trailing ":size:mtime" numeric metadata while preserving Windows drive colon.
+  return afterPipe.replace(/(?::\d+){1,2}$/, "").trim();
+}
+
+function computeNonImageWorkspaceSignature(
+  snap: HostWorkspaceSnapshot | null,
+  progressFile: string
+): string {
+  if (!snap) return "";
+  const filterEntries = (entries: readonly string[] | undefined): string[] => {
+    if (!Array.isArray(entries)) return [];
+    const kept: string[] = [];
+    for (const entry of entries) {
+      const cleanPath = extractSnapshotEntryPath(entry);
+      if (!cleanPath) continue;
+      if (IMAGE_FILE_EXT_RE.test(cleanPath)) continue;
+      if (isProgressBookkeepingPath(cleanPath, progressFile)) continue;
+      kept.push(entry);
+    }
+    return kept.sort();
+  };
+
+  const gitFiltered = filterEntries(snap.gitChangedFiles);
+  const nonGitFiltered = filterEntries(snap.nonGitFiles);
+  const hash = crypto.createHash("sha256");
+  hash.update(snap.gitHead || "", "utf8");
+  hash.update("\0GIT\0");
+  for (const item of gitFiltered) {
+    hash.update(item, "utf8");
+    hash.update("\0");
+  }
+  hash.update("\0NONGIT\0");
+  for (const item of nonGitFiltered) {
+    hash.update(item, "utf8");
+    hash.update("\0");
+  }
+  return hash.digest("hex");
 }
 
 function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
@@ -723,11 +780,31 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
   };
 
   const isHostScope = options.scope === "HOST";
+  const visualRequirement = resolveVisualVerificationRequirement({
+    scope: options.scope,
+    taskGoal: options.taskGoal,
+    visualVerificationRequired:
+      options.visualVerificationRequired ?? resumeState?.visualVerificationRequired,
+    visualCriteria: options.visualCriteria ?? resumeState?.visualCriteria,
+  });
   const hostMutatedPaths = new Set<string>(resumeState?.hostMutatedPaths ?? []);
   const hostMutationDigests = new Map<string, string>(
     Object.entries(resumeState?.hostMutationDigests ?? {})
   );
   const hostEvidenceCandidates = new Set<string>(resumeState?.hostEvidence ?? []);
+  const inspectedImagePaths = new Set<string>(resumeState?.inspectedImagePaths ?? []);
+  let hostActionSeq = resumeState?.hostActionSeq ?? 0;
+  let lastHostEditSeq = resumeState?.lastHostEditSeq ?? 0;
+  let lastImageInspectSeq = resumeState?.lastImageInspectSeq ?? 0;
+  let lastHostEditPath = resumeState?.lastHostEditPath;
+  let lastInspectedImagePath = resumeState?.lastInspectedImagePath;
+  let snapshotSigAtLastInspect: string | undefined;
+  let ranPowerShellAfterLastInspect = false;
+  const maxRecentImages = options.maxRecentImages ?? DEFAULT_MAX_RECENT_FULL_IMAGES;
+  const imageStripTriggerCount = Math.max(
+    maxRecentImages,
+    options.imageStripTriggerCount ?? DEFAULT_IMAGE_STRIP_TRIGGER
+  );
   const recentRecoveryActions: AgentRecoveryAction[] = resumeState
     ? [...resumeState.recentActions]
     : [];
@@ -897,6 +974,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         isScheduled: Boolean(options.isScheduled || resumeState?.isScheduled) || undefined,
         isSubagent: Boolean(options.isSubagent || resumeState?.isSubagent) || undefined,
         evidenceRequired: options.evidenceRequired,
+        ...(visualRequirement.required ? { visualVerificationRequired: true } : {}),
+        ...(options.visualCriteria && options.visualCriteria.length > 0
+          ? { visualCriteria: [...options.visualCriteria] }
+          : resumeState?.visualCriteria
+            ? { visualCriteria: [...resumeState.visualCriteria] }
+            : {}),
         model: usage.model,
         worktreeRoot: options.worktreeRoot,
         hostWorkspaceRoot: observedHostCwd,
@@ -916,6 +999,12 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         hostMutatedPaths: Array.from(hostMutatedPaths),
         hostMutationDigests: Object.fromEntries(hostMutationDigests.entries()),
         hostEvidence: Array.from(hostEvidenceCandidates).slice(-50),
+        inspectedImagePaths: Array.from(inspectedImagePaths).slice(-50),
+        hostActionSeq,
+        lastHostEditSeq,
+        lastImageInspectSeq,
+        ...(lastHostEditPath ? { lastHostEditPath } : {}),
+        ...(lastInspectedImagePath ? { lastInspectedImagePath } : {}),
         recentActions: recentRecoveryActions,
         lastError: lastRecoveryError,
         compactionRearmFloorChars,
@@ -975,6 +1064,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
         });
         verifiedDiskEvidence.push(...confirmed);
       }
+      if (
+        visualRequirement.required &&
+        ranPowerShellAfterLastInspect &&
+        lastImageInspectSeq > 0 &&
+        snapshotSigAtLastInspect !== undefined
+      ) {
+        const currentNonImageSig = computeNonImageWorkspaceSignature(snap, progressFile);
+        if (currentNonImageSig !== snapshotSigAtLastInspect) {
+          hostActionSeq += 1;
+          lastHostEditSeq = hostActionSeq;
+          lastHostEditPath = "workspace file modified via host_run_powershell";
+        }
+      }
     }
 
     const hostEvidence = isHostScope
@@ -990,6 +1092,16 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
       ...(options.hostAccess !== undefined ? { hostAccess: options.hostAccess } : {}),
       ...(options.evidenceRequired !== undefined
         ? { evidenceRequired: options.evidenceRequired }
+        : {}),
+      ...(visualRequirement.required
+        ? {
+            visualVerificationRequired: true,
+            inspectedImagePaths: Array.from(inspectedImagePaths),
+            lastHostEditSeq,
+            lastImageInspectSeq,
+            ...(lastHostEditPath ? { lastHostEditPath } : {}),
+            ...(lastInspectedImagePath ? { lastInspectedImagePath } : {}),
+          }
         : {}),
       ...(options.evidenceArtifacts !== undefined
         ? { evidenceArtifacts: options.evidenceArtifacts }
@@ -1099,6 +1211,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     }
 
     let compactedThisTurn = false;
+    const strippedImages = stripOldImagePayloads(messages, maxRecentImages, {
+      triggerAboveImages: imageStripTriggerCount,
+    });
+    if (strippedImages.strippedCount > 0) {
+      messages = strippedImages.messages;
+      lastMeasuredPromptTokens = undefined;
+      options.onEvent?.({
+        type: "compaction",
+        turn: turns + 1,
+        compactions: usage.compactions,
+        message: `Stripped ${strippedImages.strippedCount} older screenshot payload(s) (kept ${strippedImages.keptCount} most recent full-fidelity).`,
+      });
+    }
     const compacted = compactAgentMessages(messages, {
       thresholdChars: compactionThresholdChars,
       keepRecentTurns: compactionKeepRecentTurns,
@@ -1124,7 +1249,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
     let estimatedPromptTokens = estimateTokens(messages);
     let currentRoundPromptTokens = Math.max(estimatedPromptTokens, lastMeasuredPromptTokens ?? 0);
     if (currentRoundPromptTokens > turnBudgetTokens) {
-      const beforeChars = JSON.stringify(messages).length;
+      const beforeChars = measureMessagesChars(messages);
       const emergency = emergencyCompactAgentMessages(messages, {
         progressFile,
         targetMaxChars: Math.max(1, Math.floor(turnBudgetTokens * 3)),
@@ -1384,7 +1509,26 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           : await executeAgentToolAsync(options.worktreeRoot, call, {
               onHeartbeat: heartbeat,
             });
-        if (
+        if (isHostScope && isHostAgentToolName(call.name)) {
+          hostActionSeq += 1;
+        }
+        if (toolRes.ok && isHostScope && call.name === "host_read_image") {
+          lastImageInspectSeq = hostActionSeq;
+          const imgPath = toolRes.inspectedImagePath || targetPath;
+          if (imgPath) {
+            inspectedImagePaths.add(imgPath);
+            hostEvidenceCandidates.add(imgPath);
+            lastInspectedImagePath = imgPath;
+          }
+          ranPowerShellAfterLastInspect = false;
+          if (visualRequirement.required && canProbeHost()) {
+            const snapAtInspect = await refreshHostSnapshot();
+            snapshotSigAtLastInspect = computeNonImageWorkspaceSignature(
+              snapAtInspect,
+              progressFile
+            );
+          }
+        } else if (
           toolRes.ok &&
           isHostScope &&
           (call.name === "host_write_file" || call.name === "host_replace_string") &&
@@ -1397,9 +1541,18 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
             .update(normalizedCallArgsSignature(call), "utf8")
             .digest("hex");
           hostMutationDigests.set(targetPath, payloadDigest);
-        } else if (isHostScope && toolRes.output) {
-          for (const candidate of extractEvidencePathCandidates(toolRes.output)) {
-            hostEvidenceCandidates.add(candidate);
+          if (!isProgressBookkeepingPath(targetPath, progressFile)) {
+            lastHostEditSeq = hostActionSeq;
+            lastHostEditPath = targetPath;
+          }
+        } else if (isHostScope) {
+          if (toolRes.ok && call.name === "host_run_powershell" && lastImageInspectSeq > 0) {
+            ranPowerShellAfterLastInspect = true;
+          }
+          if (toolRes.output) {
+            for (const candidate of extractEvidencePathCandidates(toolRes.output)) {
+              hostEvidenceCandidates.add(candidate);
+            }
           }
         }
         if (!toolRes.ok) {
@@ -1422,6 +1575,9 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
           tool_call_id: call.id,
           name: call.name,
           content: toolRes.output,
+          ...(toolRes.contentParts && toolRes.contentParts.length > 0
+            ? { contentParts: toolRes.contentParts }
+            : {}),
         });
 
         options.onEvent?.({

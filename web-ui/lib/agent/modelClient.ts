@@ -111,9 +111,13 @@ export interface AgentAssistantToolCallPayload {
   };
 }
 
+export type AgentMessageContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
+
 export type AgentMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; contentParts?: AgentMessageContentPart[] }
   | {
       role: "assistant";
       content: string | null;
@@ -124,6 +128,7 @@ export type AgentMessage =
       tool_call_id: string;
       name?: string;
       content: string;
+      contentParts?: AgentMessageContentPart[];
     };
 
 export interface AgentToolCall {
@@ -267,12 +272,36 @@ export function assistantMessageFromTurn(turn: AgentModelTurn): AgentMessage {
   };
 }
 
-function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
+function sanitizeContentPartsForWire(
+  parts: readonly AgentMessageContentPart[]
+): AgentMessageContentPart[] {
+  return parts.map((part) => {
+    if (part.type === "text") {
+      return {
+        type: "text",
+        text: sanitizeUtf8Text(part.text),
+      };
+    }
+    return {
+      type: "image_url",
+      image_url: {
+        url: part.image_url.url,
+        ...(part.image_url.detail ? { detail: part.image_url.detail } : {}),
+      },
+    };
+  });
+}
+
+export function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
   if (msg.role === "tool") {
+    const content =
+      Array.isArray(msg.contentParts) && msg.contentParts.length > 0
+        ? sanitizeContentPartsForWire(msg.contentParts)
+        : sanitizeUtf8Text(msg.content);
     return {
       role: "tool",
       tool_call_id: msg.tool_call_id,
-      content: sanitizeUtf8Text(msg.content),
+      content,
     };
   }
   if (msg.role === "assistant") {
@@ -290,6 +319,12 @@ function serializeMessageForWire(msg: AgentMessage): Record<string, unknown> {
             })),
           }
         : {}),
+    };
+  }
+  if (msg.role === "user" && Array.isArray(msg.contentParts) && msg.contentParts.length > 0) {
+    return {
+      role: "user",
+      content: sanitizeContentPartsForWire(msg.contentParts),
     };
   }
   return {

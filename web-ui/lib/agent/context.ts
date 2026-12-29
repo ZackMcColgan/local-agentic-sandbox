@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { AgentMessage } from "./modelClient";
+import { IMAGE_PART_ESTIMATED_CHARS } from "../contextBudget";
+import type { AgentMessage, AgentMessageContentPart } from "./modelClient";
 
 export const REPO_INSTRUCTIONS_CAP_CHARS = 2_000;
 export const COMPACTION_THRESHOLD_CHARS = 32_000;
@@ -8,6 +9,20 @@ export const DEFAULT_HOST_COMPACTION_THRESHOLD_CHARS = 240_000;
 export const COMPACTION_KEEP_RECENT_TURNS = 6;
 export const COMPACTION_REARM_DELTA_CHARS = 8_000;
 export const COMMAND_ARGS_COMPACT_MIN_CHARS = 1_200;
+/**
+ * Maximum number of recent full-fidelity image_url payloads retained after an
+ * image-stripping sweep. Keeping 2 lets the model compare before/after
+ * screenshots or two viewports side by side.
+ */
+export const DEFAULT_MAX_RECENT_FULL_IMAGES = 2;
+/**
+ * Hysteresis high-water mark before an image-stripping sweep runs in loop.ts.
+ * Keeping up to 6 screenshots append-only (~1.8K tokens on 131K ctx per H-1)
+ * prevents mutating history and crashing Strata's KV prefix cache on every
+ * image turn; on the 7th image, one batch sweep strips the oldest 5 down to
+ * compact text stubs and leaves the 2 most recent full-fidelity.
+ */
+export const DEFAULT_IMAGE_STRIP_TRIGGER = 6;
 
 /**
  * Computes a KV-cache-preserving Tier 1 compaction threshold scaled to 60% of
@@ -77,7 +92,7 @@ export function buildAgentSystemPrompt(
       "You are an autonomous software engineering agent running directly on a Windows host task.",
       "",
       "Tools:",
-      "- host_run_powershell, host_read_file, host_write_file, host_replace_string, finish.",
+      "- host_run_powershell, host_read_file, host_read_image, host_write_file, host_replace_string, finish.",
       "- Windows host paths (such as C:\\... or D:\\...) are REAL on the Windows host machine and MUST be inspected, edited, and executed via host_* tools.",
       "- The container filesystem is NOT the Windows host machine. Do not search the Linux container for Windows paths.",
       "",
@@ -113,8 +128,128 @@ export function buildAgentSystemPrompt(
   return lines.join("\n");
 }
 
+function hasImageContentParts(msg: AgentMessage): boolean {
+  if (msg.role !== "tool" && msg.role !== "user") return false;
+  if (!Array.isArray(msg.contentParts) || msg.contentParts.length === 0) return false;
+  return msg.contentParts.some((part) => part.type === "image_url");
+}
+
+function measureContentPartsLogicalChars(parts: readonly AgentMessageContentPart[]): number {
+  let chars = 0;
+  for (const part of parts) {
+    if (part.type === "image_url") {
+      chars += IMAGE_PART_ESTIMATED_CHARS;
+    } else if (part.type === "text") {
+      chars += part.text.length;
+    }
+  }
+  return chars;
+}
+
 export function measureMessagesChars(messages: readonly AgentMessage[]): number {
-  return JSON.stringify(messages).length;
+  let total = 0;
+  for (const msg of messages) {
+    if ((msg.role === "tool" || msg.role === "user") && hasImageContentParts(msg)) {
+      const { contentParts, ...rest } = msg;
+      total += JSON.stringify(rest).length;
+      if (contentParts) {
+        total += measureContentPartsLogicalChars(contentParts);
+      }
+      continue;
+    }
+    total += JSON.stringify(msg).length;
+  }
+  return total;
+}
+
+export interface ImageStripResult {
+  messages: AgentMessage[];
+  strippedCount: number;
+  keptCount: number;
+}
+
+const IMAGE_OMITTED_PREFIX = "[image omitted from earlier turn:";
+
+export interface StripOldImagesOptions {
+  /**
+   * Optional hysteresis trigger: defer stripping while total image-bearing
+   * messages <= triggerAboveImages so history stays append-only and preserves
+   * Strata's KV prefix cache between batch sweeps. Defaults to maxRecentImages.
+   */
+  triggerAboveImages?: number;
+}
+
+/**
+ * Strips full-fidelity image_url payloads from older messages while keeping the
+ * most recent `maxRecentImages` image-bearing messages intact.
+ * - When the number of image-bearing messages is <= max(maxRecentImages, triggerAboveImages),
+ *   returns without mutating any message (strictly append-only -> KV prefix cache safe).
+ * - Stripped messages replace image_url contentParts with a compact text stub
+ *   preserving the image metadata so the model knows what was already inspected.
+ */
+export function stripOldImagePayloads(
+  messages: readonly AgentMessage[],
+  maxRecentImages: number = DEFAULT_MAX_RECENT_FULL_IMAGES,
+  options?: StripOldImagesOptions
+): ImageStripResult {
+  const keepCount =
+    typeof maxRecentImages === "number" && Number.isFinite(maxRecentImages)
+      ? Math.max(0, Math.floor(maxRecentImages))
+      : DEFAULT_MAX_RECENT_FULL_IMAGES;
+  const triggerAbove =
+    typeof options?.triggerAboveImages === "number" && Number.isFinite(options.triggerAboveImages)
+      ? Math.max(keepCount, Math.floor(options.triggerAboveImages))
+      : keepCount;
+
+  const imageIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (hasImageContentParts(messages[i])) {
+      imageIndices.push(i);
+    }
+  }
+
+  if (imageIndices.length <= triggerAbove) {
+    return {
+      messages: [...messages],
+      strippedCount: 0,
+      keptCount: imageIndices.length,
+    };
+  }
+
+  const stripCount = imageIndices.length - keepCount;
+  const toStrip = new Set<number>(imageIndices.slice(0, stripCount));
+  const next: AgentMessage[] = messages.map((msg, idx) => {
+    if (!toStrip.has(idx)) return msg;
+    if (msg.role === "tool") {
+      const baseText = msg.content.trim();
+      const stub = baseText.startsWith(IMAGE_OMITTED_PREFIX)
+        ? baseText
+        : `${IMAGE_OMITTED_PREFIX} ${baseText || "screenshot"} Re-call host_read_image if you need to inspect pixels again.]`;
+      return {
+        role: "tool",
+        tool_call_id: msg.tool_call_id,
+        ...(msg.name ? { name: msg.name } : {}),
+        content: stub,
+      };
+    }
+    if (msg.role === "user") {
+      const baseText = msg.content.trim();
+      const stub = baseText.startsWith(IMAGE_OMITTED_PREFIX)
+        ? baseText
+        : `${IMAGE_OMITTED_PREFIX} ${baseText || "attached image"}]`;
+      return {
+        role: "user",
+        content: stub,
+      };
+    }
+    return msg;
+  });
+
+  return {
+    messages: next,
+    strippedCount: stripCount,
+    keptCount: keepCount,
+  };
 }
 
 const COMPACTED_STUB_RE = /^\[compacted: .+ -> (?:ok|error), \d+ chars\]$/;
@@ -417,13 +552,15 @@ export function compactAgentMessages(
     }
 
     if (msg.role === "tool" && isOlderThanWindow) {
-      if (COMPACTED_STUB_RE.test(msg.content)) continue;
+      if (COMPACTED_STUB_RE.test(msg.content) && !hasImageContentParts(msg)) continue;
 
       const toolName = msg.name || toolNameByCallId.get(msg.tool_call_id) || "tool";
       const status = inferToolStatus(msg.content);
       const charCount = msg.content.length;
       next[i] = {
-        ...msg,
+        role: "tool",
+        tool_call_id: msg.tool_call_id,
+        ...(msg.name ? { name: msg.name } : {}),
         content: `[compacted: ${toolName} -> ${status}, ${charCount} chars]`,
       };
       compactedCount += 1;
