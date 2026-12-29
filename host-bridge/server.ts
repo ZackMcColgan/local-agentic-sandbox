@@ -15,6 +15,7 @@ import { verifyApprovalToken } from "./approvalToken";
 import { applyReplaceString } from "./replaceString";
 import { getBridgeManifest } from "./manifest";
 import { readMultipleFiles } from "./multiRead";
+import { readHostImage } from "./imageRead";
 import { JobStore, runAsyncJob, resolveAsyncTimeoutSeconds } from "./jobStore";
 import {
   executeGitVerb,
@@ -937,6 +938,11 @@ export async function handleToolExecution(
       truncated: false,
       content: formatted,
     };
+  }
+
+  if (tool === "host_read_image") {
+    const rawPath = typeof args?.path === "string" ? args.path : "";
+    return readHostImage(rawPath, effectiveCwd) as unknown as HostToolResult;
   }
 
   if (tool === "host_write_file") {

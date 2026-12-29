@@ -305,6 +305,46 @@ export function setEstimateTokensObserver(fn: ((input: unknown) => void) | null)
   estimateTokensObserver = fn;
 }
 
+/**
+ * Approximate character-equivalent cost of one multimodal image_url content part
+ * (~400 tokens at 4 chars/token, conservatively above the ~250-300 image tokens
+ * measured in Rung 2 H-1 against live Strata, instead of raw base64 byte length).
+ */
+export const IMAGE_PART_ESTIMATED_CHARS = 1_600;
+
+function estimateContentPartsChars(parts: readonly unknown[]): number {
+  let chars = 0;
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue;
+    const rec = part as Record<string, unknown>;
+    if (rec.type === "image_url") {
+      chars += IMAGE_PART_ESTIMATED_CHARS;
+    } else if (rec.type === "text" && typeof rec.text === "string") {
+      chars += rec.text.length;
+    } else {
+      chars += JSON.stringify(rec).length;
+    }
+  }
+  return chars;
+}
+
+function estimateSingleMessageChars(msg: Record<string, unknown>): number {
+  let chars = 0;
+  if (Array.isArray(msg.contentParts) && msg.contentParts.length > 0) {
+    chars += estimateContentPartsChars(msg.contentParts);
+  } else if (Array.isArray(msg.content)) {
+    chars += estimateContentPartsChars(msg.content);
+  } else if (typeof msg.content === "string") {
+    chars += msg.content.length;
+  } else if (msg.content) {
+    chars += JSON.stringify(msg.content).length;
+  }
+  if (msg.role) chars += String(msg.role).length;
+  if (msg.name) chars += String(msg.name).length;
+  if (msg.tool_calls) chars += JSON.stringify(msg.tool_calls).length;
+  return chars;
+}
+
 export function estimateTokens(input: unknown): number {
   if (estimateTokensObserver) estimateTokensObserver(input);
   if (!input) return 0;
@@ -315,30 +355,12 @@ export function estimateTokens(input: unknown): number {
     let chars = 0;
     for (const rawMsg of input) {
       if (!rawMsg || typeof rawMsg !== "object") continue;
-      const msg = rawMsg as Record<string, unknown>;
-      if (typeof msg.content === "string") {
-        chars += msg.content.length;
-      } else if (msg.content) {
-        chars += JSON.stringify(msg.content).length;
-      }
-      if (msg.role) chars += String(msg.role).length;
-      if (msg.name) chars += String(msg.name).length;
-      if (msg.tool_calls) chars += JSON.stringify(msg.tool_calls).length;
+      chars += estimateSingleMessageChars(rawMsg as Record<string, unknown>);
     }
     return Math.ceil(chars / 4);
   }
   if (typeof input === "object") {
-    const obj = input as Record<string, unknown>;
-    let chars = 0;
-    if (typeof obj.content === "string") {
-      chars += obj.content.length;
-    } else if (obj.content) {
-      chars += JSON.stringify(obj.content).length;
-    }
-    if (obj.role) chars += String(obj.role).length;
-    if (obj.name) chars += String(obj.name).length;
-    if (obj.tool_calls) chars += JSON.stringify(obj.tool_calls).length;
-    return Math.ceil(chars / 4);
+    return Math.ceil(estimateSingleMessageChars(input as Record<string, unknown>) / 4);
   }
   return Math.ceil(String(input).length / 4);
 }

@@ -177,6 +177,10 @@ export interface TaskManifest {
   isSubagent?: boolean;
   evidenceRequired?: boolean;
   evidenceArtifacts?: EvidenceArtifacts;
+  /** When true on HOST scope, finish requires a host_read_image inspection after the last host file edit. */
+  visualVerificationRequired?: boolean;
+  /** Optional explicit visual acceptance criteria declared for HOST tasks. */
+  visualCriteria?: string[];
   complexity?: TaskComplexity;
   branchName: string;
   branch?: string;

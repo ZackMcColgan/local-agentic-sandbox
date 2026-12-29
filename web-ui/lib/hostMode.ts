@@ -629,6 +629,28 @@ export const HOST_TOOLS_DEFINITIONS = [
   {
     type: "function",
     function: {
+      name: "host_read_image",
+      description:
+        "Read a PNG or JPEG image file from the Windows host machine and return it for visual inspection. Rejects oversized images (>4 MB, >4096px per side, or >8 MP) with an actionable error.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Absolute path to a .png, .jpg, or .jpeg file on the Windows host.",
+          },
+          cwd: {
+            type: "string",
+            description: "Optional working directory used to resolve a relative image path.",
+          },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "host_write_file",
       description: "Write content to a file on the host machine filesystem.",
       parameters: {

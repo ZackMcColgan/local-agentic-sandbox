@@ -185,6 +185,20 @@
         "error"
       ]
     },
+    "host_read_image": {
+      "request": ["path", "cwd"],
+      "response": [
+        "success",
+        "path",
+        "resolvedPath",
+        "mimeType",
+        "bytes",
+        "width",
+        "height",
+        "base64",
+        "error"
+      ]
+    },
     "host_write_file": {
       "request": ["path", "content", "cwd"],
       "response": [

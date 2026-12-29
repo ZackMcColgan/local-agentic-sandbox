@@ -4,7 +4,7 @@ import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "nod
 import { isDestructiveHostAction } from "../../../host-bridge/classifier";
 import { executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
-import type { AgentToolCall, AgentToolSchema } from "./modelClient";
+import type { AgentMessageContentPart, AgentToolCall, AgentToolSchema } from "./modelClient";
 
 export const POST_KILL_GRACE_MS = 3_000;
 
@@ -84,6 +84,8 @@ export interface AgentToolExecutionResult {
   ok: boolean;
   blocked: boolean;
   output: string;
+  contentParts?: AgentMessageContentPart[];
+  inspectedImagePath?: string;
 }
 
 export type HostToolExecutor = (
@@ -94,6 +96,7 @@ export type HostToolExecutor = (
 export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "host_run_powershell",
   "host_read_file",
+  "host_read_image",
   "host_write_file",
   "host_replace_string",
   "host_list_dir",
@@ -103,6 +106,7 @@ export const HOST_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
 export const MINIMAL_HOST_AGENT_TOOL_NAMES: readonly string[] = [
   "host_run_powershell",
   "host_read_file",
+  "host_read_image",
   "host_write_file",
   "host_replace_string",
 ];
@@ -969,6 +973,41 @@ function formatHostToolResult(
       ok: true,
       blocked: false,
       output: `ok: replaced ${count} occurrence(s) in ${target}`,
+    };
+  }
+
+  if (toolName === "host_read_image" && typeof res.base64 === "string") {
+    const target =
+      typeof res.path === "string" && res.path.trim()
+        ? res.path.trim()
+        : typeof args.path === "string" && args.path.trim()
+          ? args.path.trim()
+          : "(unknown)";
+    const mimeType =
+      res.mimeType === "image/jpeg" || res.mimeType === "image/png" ? res.mimeType : "image/png";
+    const bytes = typeof res.bytes === "number" ? res.bytes : 0;
+    const width = typeof res.width === "number" ? res.width : 0;
+    const height = typeof res.height === "number" ? res.height : 0;
+    const dimLabel = width > 0 && height > 0 ? `${width}x${height}, ` : "";
+    const summaryText = sanitizeUtf8Text(
+      `Image loaded: ${target} (${dimLabel}${bytes} bytes, ${mimeType}). Inspect pixels carefully against visual criteria.`
+    );
+    const contentParts: AgentMessageContentPart[] = [
+      { type: "text", text: summaryText },
+      {
+        type: "image_url",
+        image_url: { url: `data:${mimeType};base64,${res.base64}` },
+      },
+    ];
+    return {
+      ok: true,
+      blocked: false,
+      output: summaryText,
+      contentParts,
+      inspectedImagePath:
+        typeof res.resolvedPath === "string" && res.resolvedPath.trim()
+          ? res.resolvedPath.trim()
+          : target,
     };
   }
 
