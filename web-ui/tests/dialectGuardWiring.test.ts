@@ -37,6 +37,16 @@ describe("dialectGuard wiring in host-bridge/server.ts", () => {
     }
   });
 
+  it("allows quoted && in PowerShell while still rejecting unquoted &&", () => {
+    const quotedSingle = checkCommandDialect("node -e 'if (a && b) console.log(1)'", "powershell");
+    assert.strictEqual(quotedSingle.ok, true);
+    const quotedDouble = checkCommandDialect('Write-Output "foo && bar"', "powershell");
+    assert.strictEqual(quotedDouble.ok, true);
+    const unquoted = checkCommandDialect("echo a && echo b", "powershell");
+    assert.strictEqual(unquoted.ok, false);
+    assert.match(unquoted.reason || "", /Shell dialect mismatch/i);
+  });
+
   it("returns explicit noRules: true for cmd shell", () => {
     const res = checkCommandDialect("dir", "cmd");
     assert.strictEqual(res.ok, true);
