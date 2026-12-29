@@ -2701,8 +2701,16 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.match(seenHostSystemPrompt, /container filesystem.*NOT the Windows host/i);
       assert.match(seenHostSystemPrompt, /progress file/i);
       assert.match(seenHostSystemPrompt, /evidence/i);
+      const nonProbeBridgeCalls = bridgeCalls.filter(
+        (c) =>
+          !(
+            c.tool === "host_run_powershell" &&
+            typeof c.args.command === "string" &&
+            c.args.command.includes("ConvertTo-Json")
+          )
+      );
       assert.deepEqual(
-        bridgeCalls.map((c) => c.tool),
+        nonProbeBridgeCalls.map((c) => c.tool),
         ["host_list_dir", "host_read_file", "host_write_file", "host_run_powershell"],
         "Non-destructive host tool calls must route to host bridge; destructive host_delete_path must be blocked before bridge"
       );

@@ -95,7 +95,7 @@ describe("Agent progress, compaction, tokens, and HOST GitOps fixes", () => {
               usage: { promptTokens: 2000, completionTokens: 20, totalTokens: 2020 },
             };
           }
-          if (turn === 16 || turn === 28 || turn === 40) {
+          if (turn === 24 || turn === 36) {
             return {
               content: "",
               toolCalls: [
@@ -141,8 +141,8 @@ describe("Agent progress, compaction, tokens, and HOST GitOps fixes", () => {
           };
         };
 
-        assert.equal(DEFAULT_AGENT_PROGRESS_NUDGE_TURNS, 12);
-        assert.equal(DEFAULT_AGENT_IDLE_BLOCK_TURNS, 24);
+        assert.equal(DEFAULT_AGENT_PROGRESS_NUDGE_TURNS, 20);
+        assert.equal(DEFAULT_AGENT_IDLE_BLOCK_TURNS, 48);
 
         const res = await runAgentLoop({
           worktreeRoot: tmpDir,
@@ -157,7 +157,7 @@ describe("Agent progress, compaction, tokens, and HOST GitOps fixes", () => {
 
         assert.equal(res.status, "finished", `expected finished, got: ${res.reason}`);
         assert.equal(res.turns, 45);
-        assert.equal(sawNudgeMessage, true, "progress check nudge must fire at turn 12");
+        assert.equal(sawNudgeMessage, true, "progress check nudge must fire at turn 20");
         assert.ok(
           (res.hostEvidence || []).length > 0,
           "verified host evidence must be populated from workspace probe"

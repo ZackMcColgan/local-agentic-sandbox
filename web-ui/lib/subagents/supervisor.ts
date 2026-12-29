@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { execSync, execFileSync } from "child_process";
+import { getModelContextWindowTokens, type ReasoningEffort } from "../../config/models";
 import { atomicWriteFileSync } from "../fsAtomic";
 import { buildVerificationAdapters } from "./verification";
 export { buildVerificationAdapters };
@@ -264,6 +265,7 @@ export function dispatchTaskExecutor(
     evidenceRequired: task.evidenceRequired,
     evidenceArtifacts: task.evidenceArtifacts,
     collectHostEvidence: () => task.evidenceArtifacts,
+    contextWindowTokens: getModelContextWindowTokens(options?.model),
     model: options?.model,
     signal: options?.signal,
     modelClient: options?.modelClient,
@@ -983,7 +985,9 @@ export class OvernightSupervisor {
 
       let threadIsScheduled = Boolean(task.isScheduled);
       let threadIsSubagent = Boolean(task.isSubagent);
-      if (task.threadId && (!threadIsScheduled || !threadIsSubagent)) {
+      let threadModel: string | undefined;
+      let threadReasoningEffort: ReasoningEffort | undefined;
+      if (task.threadId) {
         try {
           const threadStore = new ThreadStore(
             options?.threadsDirectory || this.customThreadsDirectory
@@ -991,10 +995,19 @@ export class OvernightSupervisor {
           const taskThread = await threadStore.getThread(task.threadId);
           if (taskThread?.isScheduled) threadIsScheduled = true;
           if (taskThread?.isSubagent) threadIsSubagent = true;
+          if (typeof taskThread?.model === "string" && taskThread.model.trim()) {
+            threadModel = taskThread.model.trim();
+          }
+          if (taskThread?.reasoningEffort) {
+            threadReasoningEffort = taskThread.reasoningEffort;
+          }
         } catch {
           // Best-effort thread policy lookup
         }
       }
+      const resolvedModel = options?.model || threadModel;
+      const resolvedReasoningEffort =
+        options?.agentOptions?.reasoningEffort || threadReasoningEffort;
 
       const existingRecoveryState =
         options?.agentOptions?.resumeState ??
@@ -1016,7 +1029,7 @@ export class OvernightSupervisor {
         },
         {
           cwd: effectiveRepoRoot,
-          model: options?.model,
+          model: resolvedModel,
           signal,
           modelClient: options?.agentModelClient,
           verifier: options?.agentVerifier,
@@ -1025,6 +1038,8 @@ export class OvernightSupervisor {
             checkpointDir: this.checkpointDirectory,
             taskId: task.taskId,
             collectHostEvidence: () => task.evidenceArtifacts,
+            contextWindowTokens: getModelContextWindowTokens(resolvedModel),
+            ...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
             ...(existingRecoveryState ? { resumeState: existingRecoveryState } : {}),
             ...(options?.agentOptions || {}),
             hostAccess: hostAccessAllowed,

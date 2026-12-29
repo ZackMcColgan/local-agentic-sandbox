@@ -132,6 +132,8 @@ describe("Unattended never-stop system behavioral suite", () => {
                 checkpointDir: cpDir,
                 tokenLogPath,
                 hostToolExecutor,
+                progressNudgeTurns: 12,
+                idleBlockTurns: 24,
                 compactionThresholdChars: 2500,
                 compactionKeepRecentTurns: 3,
                 retryBackoffMs: [],
@@ -309,6 +311,8 @@ describe("Unattended never-stop system behavioral suite", () => {
                 tokenLogPath,
                 resumeState: req.recoveryState,
                 hostToolExecutor,
+                progressNudgeTurns: 12,
+                idleBlockTurns: 24,
                 compactionThresholdChars: 2500,
                 compactionKeepRecentTurns: 3,
                 modelClient: async (modelReq) => {
@@ -481,7 +485,7 @@ describe("Unattended never-stop system behavioral suite", () => {
     }
   );
 
-  it("Scenario B: kills genuine zero-mutation spin at 24 turns and A/B ping-pong cycle immediately", async () => {
+  it("Scenario B: kills genuine zero-mutation spin at 48 turns and A/B ping-pong cycle immediately", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "unattended-spin-"));
     try {
       let spinTurn = 0;
@@ -505,7 +509,7 @@ describe("Unattended never-stop system behavioral suite", () => {
         },
       });
       assert.equal(spinRes.status, "blocked");
-      assert.equal(spinRes.turns, 24);
+      assert.equal(spinRes.turns, 48);
 
       let cycTurn = 0;
       const cycRes = await runAgentLoop({
