@@ -210,6 +210,8 @@ export interface HostStatusResponse {
   actualSha?: string;
   expectedContractSha?: string;
   actualContractSha?: string;
+  bridgeSourceDrift?: boolean;
+  bridgeSourceWarning?: string;
   protocolVersion?: number;
 }
 
@@ -289,6 +291,18 @@ export async function determineHostRunnerState(
     };
   }
 
+  const bridgeSourceDrift = Boolean(
+    manifest.bridgeSourceSha256 &&
+    probe.bridgeSourceSha256 &&
+    manifest.bridgeSourceSha256 !== probe.bridgeSourceSha256
+  );
+  const bridgeSourceWarning = bridgeSourceDrift
+    ? `Host runner source digest drift detected (expected ${manifest.bridgeSourceSha256?.slice(0, 12)}, got ${probe.bridgeSourceSha256?.slice(0, 12)}). Rebuild and restart host-runner.exe to pick up latest host-bridge fixes.`
+    : undefined;
+  if (bridgeSourceWarning) {
+    console.warn(`[hostMode] ${bridgeSourceWarning}`);
+  }
+
   return {
     hostAccess: true,
     runnerState: "READY",
@@ -297,6 +311,8 @@ export async function determineHostRunnerState(
     actualSha: probe.bridgeSourceSha256,
     expectedContractSha,
     actualContractSha,
+    bridgeSourceDrift,
+    ...(bridgeSourceWarning ? { bridgeSourceWarning } : {}),
     protocolVersion: probe.protocolVersion,
   };
 }
@@ -458,7 +474,7 @@ export async function executeHostTool(
 
   const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
   let timeoutMs = 30000;
-  let timeoutSec = 120;
+  let timeoutSec = 240;
   let dialectGuard: { ruleIds: string[]; traceNotes: string[] } | undefined;
   if (tool === "host_run_powershell") {
     if (typeof args?.command === "string") {
@@ -575,7 +591,7 @@ export const HOST_TOOLS_DEFINITIONS = [
           cwd: { type: "string", description: "Optional working directory on the host machine." },
           timeoutSeconds: {
             type: "number",
-            description: "Optional execution timeout in seconds (1 to 600, default 120).",
+            description: "Optional execution timeout in seconds (1 to 600, default 240).",
           },
         },
         required: ["command"],

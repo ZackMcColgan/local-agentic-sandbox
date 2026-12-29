@@ -73,11 +73,11 @@ spec:
             - name: OTEL_SERVICE_NAME
               value: "local-agentic-sandbox"
             - name: MODEL_NAME
-              value: "qwen4-35b-a3b-ud-iq3_xxs"
+              value: "swift-qwen4-35b-a3b-gsq-iq3_xxs"
             - name: PLANNER_MODEL
-              value: "qwen4-35b-a3b-ud-iq3_xxs"
+              value: "swift-qwen4-35b-a3b-gsq-iq3_xxs"
             - name: SUBAGENT_MODEL
-              value: "qwen4-35b-a3b-ud-iq3_xxs"
+              value: "swift-qwen4-35b-a3b-gsq-iq3_xxs"
             - name: LLM_ENGINE
               value: "strata"
             - name: LLAMACPP_BASE_URL
@@ -92,6 +92,20 @@ spec:
                   optional: true
             - name: WORKER_MODEL_TIMEOUT_MS
               value: "900000"
+            - name: COMPACTION_STRATEGY
+              value: "hybrid"
+            - name: TASK_EXECUTOR_MODE
+              value: "direct"
+            - name: DIRECT_SAMPLING_TEMPERATURE
+              value: "1.0"
+            - name: DIRECT_SAMPLING_TOP_P
+              value: "0.95"
+            - name: DIRECT_SAMPLING_TOP_K
+              value: "20"
+            - name: DIRECT_SAMPLING_MIN_P
+              value: "0"
+            - name: DIRECT_SAMPLING_REPETITION_PENALTY
+              value: "1.0"
             - name: THREADS_DIR
               value: "/workspace/.agent/threads"
             - name: RUN_LEDGER_DB_PATH

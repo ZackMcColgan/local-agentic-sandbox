@@ -190,11 +190,13 @@ RUN apk update && \
     rm -rf /var/cache/apk/*
 WORKDIR /app
 
+ARG DEPLOYED_COMMIT_SHA=""
 ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME="0.0.0.0" \
     NEXT_TELEMETRY_DISABLED=1 \
     WORKSPACE_DIR=/workspace \
+    DEPLOYED_COMMIT_SHA=${DEPLOYED_COMMIT_SHA} \
     PATH="/opt/gate-toolchain/node_modules/.bin:${PATH}"
 
 RUN addgroup --system --gid 1001 nodejs && \
