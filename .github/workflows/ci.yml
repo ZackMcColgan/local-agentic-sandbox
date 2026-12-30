@@ -267,3 +267,48 @@ jobs:
             web-ui/playwright-report/
             web-ui/test-results/
           retention-days: 14
+
+  delight-golden-path:
+    name: Delight Golden-Path E2E & Latency Budgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: test-and-typecheck
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (pinned by .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: Install Dependencies
+        run: |
+          npm ci --workspaces || npm install
+
+      - name: Install Playwright Chromium (no apt; runner image carries system deps)
+        working-directory: web-ui
+        run: |
+          npx playwright install chromium
+
+      - name: Build Web UI
+        working-directory: web-ui
+        run: |
+          npm run build
+
+      - name: Run Delight Golden-Path Suite (Phone Portrait)
+        working-directory: web-ui
+        run: |
+          npx playwright test tests/e2e/delightGoldenPath.spec.ts --project=mobile-dark
+
+      - name: Upload Delight Screenshots & Latency Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: delight-golden-path-artifacts
+          path: |
+            web-ui/test-results/delight-latency.json
+            web-ui/test-results/delight-screenshots/
+          retention-days: 30
