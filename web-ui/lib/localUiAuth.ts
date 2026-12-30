@@ -130,8 +130,17 @@ export function isAllowedLocalUiOrigin(req: Request): { ok: true } | { ok: false
   if (originHeader) {
     try {
       const originUrl = new URL(originHeader);
+      const isHttpOrigin = originUrl.protocol === "http:" || originUrl.protocol === "https:";
       const originHost = originUrl.host.toLowerCase();
-      if (originHost !== hostHeader) {
+      // Behind the LAN reverse-proxy bridge (scripts/lan-bridge.js), Host is
+      // rewritten to the internal target (e.g. 127.0.0.1:3001) while Origin
+      // remains the LAN address (e.g. http://192.168.50.254). Allow when both
+      // Host (verified above) and Origin are local/private HTTP(S) hosts and
+      // sec-fetch-site is same-origin, none, or absent.
+      if (
+        !isHttpOrigin ||
+        (originHost !== hostHeader && !isLocalOrPrivateHost(originUrl.hostname))
+      ) {
         return { ok: false, reason: "Cross-origin live view requests are rejected." };
       }
     } catch {
