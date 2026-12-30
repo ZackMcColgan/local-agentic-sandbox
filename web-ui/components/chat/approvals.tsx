@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
-import { Loader2, ShieldAlert } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { AlertCircle, Check, ChevronRight, Clock, Loader2, X } from "lucide-react";
 import type { UiHostApproval } from "../ChatStream";
+import { formatApprovalPresentation } from "@/lib/browserLiveView";
 
 export interface HostApprovalsPanelProps {
   approvals: UiHostApproval[];
@@ -11,154 +12,201 @@ export interface HostApprovalsPanelProps {
     decision: "approved" | "rejected",
     options?: { allowDomainForSession?: boolean }
   ) => void;
+  onDismiss?: (id: string) => void;
+  compact?: boolean;
 }
 
-function getPlainApprovalTitle(approval: UiHostApproval): string {
-  const domain = approval.targetDomain || "";
-  switch (approval.category) {
-    case "cross_domain_navigation":
-      return domain ? `Open ${domain}?` : "Open external site?";
-    case "form_submit":
-      return domain ? `Submit action on ${domain}?` : "Submit page action?";
-    case "file_upload":
-      return domain ? `Upload file to ${domain}?` : "Upload file?";
-    case "cross_lane_taint":
-      return "Run host action after web read?";
-    default:
-      return "Security Approval Required";
-  }
+function formatCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins <= 0) return `${secs}s`;
+  return `${mins}m ${String(secs).padStart(2, "0")}s`;
 }
 
-export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanelProps) {
+export function HostApprovalsPanel({
+  approvals,
+  onDecision,
+  onDismiss,
+  compact = false,
+}: HostApprovalsPanelProps) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const hasLiveCountdown = approvals.some(
+    (a) => a.status === "pending" && typeof a.expiresAt === "number" && a.expiresAt > nowMs
+  );
+
+  useEffect(() => {
+    if (!hasLiveCountdown) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasLiveCountdown]);
+
   if (approvals.length === 0) return null;
 
-  return (
-    <div className="w-full max-w-[840px] space-y-3">
-      {approvals.map((approval) => {
-        const isExpiredPending =
-          approval.status === "pending" &&
-          Boolean(approval.expiresAt && approval.expiresAt <= Date.now());
-        const isPending = approval.status === "pending" && !isExpiredPending;
-        const effectiveStatus = isExpiredPending ? "expired" : approval.status;
-        const title = getPlainApprovalTitle(approval);
+  const rendered = approvals
+    .map((approval) => {
+      const isExpiredPending =
+        approval.status === "pending" &&
+        typeof approval.expiresAt === "number" &&
+        approval.expiresAt <= nowMs;
+      const isPending = approval.status === "pending" && !isExpiredPending;
+      const effectiveStatus = isExpiredPending ? "expired" : approval.status;
+      const isBrowserTool = String(approval.tool || "").startsWith("browser_");
 
-        if (isPending) {
-          return (
-            <div
-              key={approval.id}
-              data-testid="host-approval-card"
-              className="w-full rounded-2xl border border-zinc-500/40 bg-white dark:bg-zinc-900 shadow-md p-4 sm:p-5 space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
+      if (isPending) {
+        const copy = formatApprovalPresentation(approval);
+        const remainingMs =
+          typeof approval.expiresAt === "number" ? Math.max(0, approval.expiresAt - nowMs) : null;
+        const isExpiringSoon = remainingMs !== null && remainingMs <= 60_000;
+        const hasDetails = Boolean(
+          copy.detailsText ||
+          approval.targetDomain ||
+          approval.elementRef ||
+          approval.args?.cwd ||
+          approval.args?.recursive
+        );
+
+        return (
+          <section
+            key={approval.id}
+            data-testid="host-approval-card"
+            aria-label={copy.title}
+            className={`w-full rounded-2xl border border-stone-200 dark:border-white/[0.11] bg-stone-50 dark:bg-zinc-900 shadow-sm ${
+              compact ? "p-3.5 space-y-3" : "p-4 sm:p-5 space-y-3.5"
+            }`}
+          >
+            {/* Title + subtle countdown / coalesced pill */}
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <ShieldAlert className="h-4 w-4 text-zinc-600 dark:text-zinc-400 shrink-0" />
-                  <span className="text-xs font-bold tracking-wide text-zinc-800 dark:text-zinc-200">
-                    {title}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-[11px] font-mono font-medium text-slate-700 dark:text-zinc-300">
-                    {approval.tool}
-                  </span>
+                  <h3 className="text-[15px] leading-snug font-semibold text-stone-900 dark:text-zinc-50">
+                    {copy.title}
+                  </h3>
                   {approval.coalescedCount && approval.coalescedCount > 1 && (
                     <span
                       data-testid="host-approval-coalesced-badge"
-                      className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[11px] font-semibold"
+                      className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-semibold"
                     >
                       {approval.coalescedCount} actions
                     </span>
                   )}
                 </div>
-                {approval.expiresAt && (
-                  <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono">
-                    Expires:{" "}
-                    {new Date(approval.expiresAt).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </span>
-                )}
+                <p className="text-[13px] leading-relaxed text-stone-700 dark:text-zinc-300">
+                  {copy.body}
+                </p>
               </div>
 
-              <div className="text-xs text-slate-700 dark:text-zinc-300 font-medium">
-                {approval.riskReason}
-              </div>
-
-              {(approval.args?.command ||
-                approval.args?.path ||
-                approval.targetUrl ||
-                approval.args?.url ||
-                approval.args?.filePath) && (
-                <div className="rounded-xl bg-slate-950 p-3 overflow-x-auto text-xs text-zinc-200 font-mono">
-                  <pre className="whitespace-pre-wrap break-all">
-                    <code>
-                      {String(
-                        approval.args?.command ||
-                          approval.args?.path ||
-                          approval.targetUrl ||
-                          approval.args?.url ||
-                          approval.args?.filePath
-                      )}
-                    </code>
-                  </pre>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                {approval.targetDomain && (
-                  <span className="px-2 py-0.5 rounded-md bg-zinc-500/10 text-zinc-700 dark:text-zinc-300 border border-zinc-500/20 font-mono">
-                    domain: {approval.targetDomain}
-                  </span>
-                )}
-                {approval.elementRef && (
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 font-mono">
-                    element: {approval.elementRef}
-                    {approval.elementName ? ` "${approval.elementName}"` : ""}
-                  </span>
-                )}
-                {approval.args?.cwd && (
-                  <span className="text-slate-500 dark:text-zinc-400 font-mono">
-                    cwd:{" "}
-                    <span className="text-slate-700 dark:text-zinc-200">{approval.args.cwd}</span>
-                  </span>
-                )}
-                {approval.args?.recursive && (
-                  <span className="px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 font-mono font-semibold">
-                    recursive: true
-                  </span>
-                )}
-              </div>
-
-              {Array.isArray(approval.formSummary) && approval.formSummary.length > 0 && (
-                <div className="rounded-lg bg-slate-50 dark:bg-zinc-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-300 space-y-1">
-                  <div className="font-semibold text-slate-700 dark:text-zinc-200">
-                    Form fields summary:
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {approval.formSummary.map((field, idx) => (
-                      <span
-                        key={`${field.label}-${idx}`}
-                        className="px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-mono"
-                      >
-                        {field.label}: {field.filled ? "filled" : "empty"}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
-                <button
-                  type="button"
-                  data-testid="host-deny-btn"
-                  disabled={approval.isSubmitting}
-                  onClick={() => onDecision(approval.id, "rejected")}
-                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-700 text-xs font-semibold transition-colors disabled:opacity-50"
+              {remainingMs !== null && (
+                <span
+                  data-testid="host-approval-countdown"
+                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0 pt-0.5 ${
+                    isExpiringSoon
+                      ? "text-rose-700 dark:text-rose-300 font-semibold"
+                      : "text-stone-600 dark:text-zinc-400"
+                  }`}
                 >
-                  {approval.isSubmitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1" />
-                  ) : null}
-                  Deny
-                </button>
-                {approval.category === "cross_domain_navigation" && approval.targetDomain && (
+                  <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{formatCountdown(remainingMs)}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Nothing-sent-yet reassurance */}
+            {!copy.body.toLowerCase().includes("nothing sent yet") &&
+              !copy.body.toLowerCase().includes("nothing has") && (
+                <p
+                  data-testid="host-approval-reassurance"
+                  className="text-xs text-stone-600 dark:text-zinc-400"
+                >
+                  {copy.reassurance}
+                </p>
+              )}
+
+            {/* Compact form field pills if present */}
+            {Array.isArray(approval.formSummary) && approval.formSummary.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {approval.formSummary.map((field, idx) => (
+                  <span
+                    key={`${field.label}-${idx}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-800 border border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300 font-mono"
+                  >
+                    <span>{field.label}</span>
+                    {field.filled ? (
+                      <Check
+                        className="h-3 w-3 text-emerald-700 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Native <details> progressive disclosure: closed by default on browser cards, open on shell/host cards */}
+            {hasDetails && (
+              <details
+                open={!isBrowserTool}
+                className="group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black/60 text-xs"
+              >
+                <summary className="list-none cursor-pointer select-none min-h-[44px] px-3 py-2 flex items-center gap-1.5 text-[12px] font-medium text-stone-700 dark:text-zinc-300 hover:text-stone-900 dark:hover:text-zinc-100 rounded-xl focus-visible:outline-2 focus-visible:outline-emerald-500">
+                  <ChevronRight
+                    className="h-3.5 w-3.5 shrink-0 transition-transform duration-150 group-open:rotate-90 text-stone-600 dark:text-zinc-400"
+                    aria-hidden="true"
+                  />
+                  <span>{isBrowserTool ? "Details" : `Command details (${approval.tool})`}</span>
+                </summary>
+                <div className="px-3 pb-3 pt-0.5 space-y-2">
+                  {copy.detailsText && (
+                    <div className="rounded-lg bg-stone-100 dark:bg-black border border-stone-200 dark:border-zinc-800 p-2.5 overflow-x-auto text-[11px] text-stone-800 dark:text-zinc-200 font-mono">
+                      <pre className="whitespace-pre-wrap break-all m-0">
+                        <code>{copy.detailsText}</code>
+                      </pre>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    {approval.targetDomain && (
+                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300">
+                        {approval.targetDomain}
+                      </span>
+                    )}
+                    {approval.elementRef && (
+                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300">
+                        {approval.elementRef}
+                        {approval.elementName ? ` "${approval.elementName}"` : ""}
+                      </span>
+                    )}
+                    {approval.args?.cwd && (
+                      <span className="text-stone-600 dark:text-zinc-400">
+                        cwd: {String(approval.args.cwd)}
+                      </span>
+                    )}
+                    {approval.args?.recursive && (
+                      <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-semibold">
+                        recursive
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </details>
+            )}
+
+            {/* Two-button thumb-zone action row (min 44px touch targets) */}
+            {copy.allowSessionLabel ? (
+              <div className="space-y-2 pt-0.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="host-deny-btn"
+                    disabled={approval.isSubmitting}
+                    onClick={() => onDecision(approval.id, "rejected")}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                  >
+                    {approval.isSubmitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
+                    ) : null}
+                    {copy.secondaryLabel}
+                  </button>
                   <button
                     type="button"
                     data-testid="host-allow-domain-btn"
@@ -166,86 +214,139 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                     onClick={() =>
                       onDecision(approval.id, "approved", { allowDomainForSession: true })
                     }
-                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500 truncate"
                   >
-                    Allow {approval.targetDomain} for session
+                    {copy.allowSessionLabel}
                   </button>
-                )}
+                </div>
                 <button
                   type="button"
                   data-testid="host-approve-btn"
                   disabled={approval.isSubmitting}
                   onClick={() => onDecision(approval.id, "approved")}
-                  className={
-                    approval.category === "cross_domain_navigation" && approval.targetDomain
-                      ? "min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
-                      : "min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
-                  }
+                  className="w-full min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
                 >
-                  {approval.isSubmitting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1" />
-                  ) : null}
-                  {approval.category === "cross_domain_navigation" ? "Allow once" : "Approve"}
+                  {copy.primaryLabel}
                 </button>
               </div>
-            </div>
-          );
-        }
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 pt-0.5">
+                <button
+                  type="button"
+                  data-testid="host-deny-btn"
+                  disabled={approval.isSubmitting}
+                  onClick={() => onDecision(approval.id, "rejected")}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                >
+                  {approval.isSubmitting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
+                  ) : null}
+                  {copy.secondaryLabel}
+                </button>
+                <button
+                  type="button"
+                  data-testid="host-approve-btn"
+                  disabled={approval.isSubmitting}
+                  onClick={() => onDecision(approval.id, "approved")}
+                  className={`min-h-[44px] px-3.5 py-2 rounded-xl text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500 ${
+                    copy.isDestructive
+                      ? "border border-rose-600 bg-rose-600 hover:bg-rose-700 text-white"
+                      : "border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black"
+                  }`}
+                >
+                  {approval.isSubmitting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
+                  ) : null}
+                  {copy.primaryLabel}
+                </button>
+              </div>
+            )}
+          </section>
+        );
+      }
 
-        const receiptDetail =
-          approval.args?.command ||
+      // Resolved browser approvals disappear cleanly (zero permanent EXECUTED blocks in chat).
+      if (isBrowserTool && effectiveStatus === "executed") {
+        return null;
+      }
+
+      const summaryTarget = String(
+        approval.targetDomain ||
+          approval.elementName ||
           approval.args?.path ||
-          approval.targetDomain ||
+          approval.args?.command ||
           approval.targetUrl ||
           approval.args?.url ||
-          approval.elementName ||
-          approval.riskReason;
+          approval.tool
+      );
 
+      // Honest failure row
+      if (effectiveStatus === "error") {
         return (
           <div
             key={approval.id}
             data-testid="host-approval-receipt"
-            className="w-full rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/60 p-3 sm:p-4 text-xs space-y-1.5"
+            role="status"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
-                    effectiveStatus === "executed"
-                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
-                      : effectiveStatus === "denied"
-                        ? "bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20"
-                        : effectiveStatus === "expired"
-                          ? "bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border border-zinc-500/20"
-                          : "bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/20"
-                  }`}
-                >
-                  {effectiveStatus === "executed"
-                    ? "Executed"
-                    : effectiveStatus === "denied"
-                      ? "Denied"
-                      : effectiveStatus === "expired"
-                        ? "Expired"
-                        : "Error"}
-                </span>
-                <span className="font-mono text-slate-700 dark:text-zinc-300 font-semibold">
-                  {approval.tool}
-                </span>
-              </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle
+                className="h-3.5 w-3.5 shrink-0 text-rose-700 dark:text-rose-300"
+                aria-hidden="true"
+              />
+              <span className="font-semibold shrink-0">Failed</span>
+              <span className="truncate text-rose-700 dark:text-rose-300">
+                {approval.error || summaryTarget}
+              </span>
             </div>
-
-            {receiptDetail && (
-              <div className="text-slate-600 dark:text-zinc-400 font-mono text-[11px] truncate">
-                {String(receiptDetail)}
-              </div>
-            )}
-
-            {approval.error && (
-              <div className="text-rose-600 dark:text-rose-400 text-[11px]">{approval.error}</div>
+            {onDismiss && (
+              <button
+                type="button"
+                onClick={() => onDismiss(approval.id)}
+                aria-label="Dismiss failure notice"
+                className="min-h-[44px] min-w-[44px] -my-2 -mr-1.5 inline-flex items-center justify-center rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             )}
           </div>
         );
-      })}
-    </div>
-  );
+      }
+
+      // Collapsed single-line quiet status row (approved host action / declined / expired — NEVER "EXECUTED" block)
+      const statusLabel =
+        effectiveStatus === "executed"
+          ? "Approved"
+          : effectiveStatus === "denied"
+            ? "Declined"
+            : "Expired";
+
+      return (
+        <div
+          key={approval.id}
+          data-testid="host-approval-receipt"
+          className="w-full flex items-center gap-2 px-1 py-0.5 text-xs text-stone-600 dark:text-zinc-400"
+        >
+          {effectiveStatus === "executed" ? (
+            <Check
+              className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+          ) : effectiveStatus === "expired" ? (
+            <Clock className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400" aria-hidden="true" />
+          ) : (
+            <X className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400" aria-hidden="true" />
+          )}
+          <span className="font-medium text-stone-700 dark:text-zinc-300 shrink-0">
+            {statusLabel}
+          </span>
+          <span className="truncate font-mono text-[11px]">{summaryTarget}</span>
+        </div>
+      );
+    })
+    .filter(Boolean);
+
+  if (rendered.length === 0) return null;
+
+  return <div className="w-full max-w-[840px] space-y-2.5">{rendered}</div>;
 }
