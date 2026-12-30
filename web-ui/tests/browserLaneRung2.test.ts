@@ -57,6 +57,7 @@ import {
   getPendingApprovals,
   getThreadBrowserDomains,
 } from "../lib/hostMode";
+import { resetHostSettingsCache, setHostSettings } from "../lib/hostSettings";
 import {
   parseSnapshotRefMetadata,
   runChatTurn,
@@ -522,7 +523,29 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
         const auditLogPath = path.join(tmpDir, "browser-ops.jsonl");
         const downloadBaseDir = path.join(tmpDir, "downloads");
         const threadsDir = path.join(tmpDir, "threads");
+        const settingsDir = path.join(tmpDir, "settings");
+        const isolatedDedicatedDir = path.join(
+          tmpDir,
+          "local-agentic-sandbox",
+          "browser-profiles",
+          "default"
+        );
         fs.mkdirSync(threadsDir, { recursive: true });
+        fs.mkdirSync(settingsDir, { recursive: true });
+
+        const prevSettingsDir = process.env.SETTINGS_DIR;
+        process.env.SETTINGS_DIR = settingsDir;
+        resetHostSettingsCache();
+        setHostSettings({
+          browserEnabled: true,
+          browserHeadedDefault: false,
+          browserProfileMode: "ephemeral",
+        });
+        cleanupFns.push(() => {
+          if (prevSettingsDir === undefined) delete process.env.SETTINGS_DIR;
+          else process.env.SETTINGS_DIR = prevSettingsDir;
+          resetHostSettingsCache();
+        });
 
         const hostServer = createHostServer({
           port: 0,
@@ -530,6 +553,7 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
           browserAllowLoopbackPorts: [fixture.port],
           browserAuditLogPath: auditLogPath,
           browserDownloadBaseDir: downloadBaseDir,
+          browserDedicatedProfileDir: isolatedDedicatedDir,
         });
         await hostServer.start();
         cleanupFns.push(() => hostServer.stop());
