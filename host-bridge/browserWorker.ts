@@ -2024,68 +2024,178 @@ class BrowserWorkerRuntime {
     } catch {}
 
     try {
-      const probe = await page.evaluate((urls: string[]) => {
-        const g = globalThis as unknown as {
-          document?: {
-            title?: string;
-            body?: { innerText?: string };
-            querySelector?: (sel: string) => unknown;
-            querySelectorAll?: (sel: string) => Iterable<unknown>;
+      const probe = await page.evaluate(
+        ({ urls, status }: { urls: string[]; status?: number }) => {
+          type DomElem = {
+            getAttribute?: (k: string) => string | null;
+            getBoundingClientRect?: () => { width: number; height: number };
+            closest?: (sel: string) => unknown;
           };
-        };
-        const doc = g.document;
-        if (!doc) {
-          return {
-            captchaProvider: "",
-            hasPasswordInput: false,
-            title: "",
-            bodySnippet: "",
+          const g = globalThis as unknown as {
+            getComputedStyle?: (el: unknown) => {
+              display?: string;
+              visibility?: string;
+              opacity?: string;
+            };
+            document?: {
+              title?: string;
+              body?: { innerText?: string };
+              querySelector?: (sel: string) => DomElem | null;
+              querySelectorAll?: (sel: string) => Iterable<DomElem>;
+            };
           };
-        }
-        const title = (doc.title || "").slice(0, 200);
-        const bodySnippet = (doc.body?.innerText || "").slice(0, 1500);
-        const allUrls = [...urls];
-        const scripts = doc.querySelectorAll?.("script[src], iframe[src]") || [];
-        for (const el of scripts) {
-          const src = (el as { getAttribute?: (k: string) => string | null }).getAttribute?.("src");
-          if (src) allUrls.push(src);
-        }
-        const joinedUrls = allUrls.join("\n").toLowerCase();
+          const doc = g.document;
+          if (!doc) {
+            return {
+              captchaProvider: "",
+              hasPasswordInput: false,
+              title: "",
+              bodySnippet: "",
+            };
+          }
+          const title = (doc.title || "").slice(0, 200);
+          const fullBodyText = (doc.body?.innerText || "").trim();
+          const bodySnippet = fullBodyText.slice(0, 1500);
+          const bodyLen = fullBodyText.length;
 
-        let captchaProvider = "";
-        if (
-          joinedUrls.includes("challenges.cloudflare.com") ||
-          Boolean(
-            doc.querySelector?.(
-              '.cf-turnstile, input[name="cf-turnstile-response"], #challenge-running, #challenge-stage'
-            )
-          )
-        ) {
-          captchaProvider = "Cloudflare Turnstile";
-        } else if (
-          joinedUrls.includes("google.com/recaptcha") ||
-          joinedUrls.includes("recaptcha.net") ||
-          Boolean(doc.querySelector?.('.g-recaptcha, textarea[name="g-recaptcha-response"]'))
-        ) {
-          captchaProvider = "Google reCAPTCHA";
-        } else if (
-          joinedUrls.includes("hcaptcha.com") ||
-          Boolean(doc.querySelector?.('.h-captcha, textarea[name="h-captcha-response"]'))
-        ) {
-          captchaProvider = "hCaptcha";
-        } else if (joinedUrls.includes("arkoselabs.com") || joinedUrls.includes("funcaptcha.com")) {
-          captchaProvider = "Arkose/FunCaptcha";
-        } else if (
-          /just a moment|verify you are human|attention required!\s*\|\s*cloudflare|are you a robot/i.test(
-            `${title}\n${bodySnippet}`
-          )
-        ) {
-          captchaProvider = "Bot Challenge Interstitial";
-        }
+          const isElementVisible = (el: DomElem | null | undefined): boolean => {
+            if (!el) return false;
+            try {
+              const style = g.getComputedStyle?.(el);
+              if (style) {
+                if (style.display === "none" || style.visibility === "hidden") return false;
+                if (style.opacity !== undefined && parseFloat(style.opacity) === 0) return false;
+              }
+              const rect = el.getBoundingClientRect?.();
+              if (!rect) return false;
+              return rect.width >= 16 && rect.height >= 16;
+            } catch {
+              return false;
+            }
+          };
 
-        const hasPasswordInput = Boolean(doc.querySelector?.('input[type="password"]'));
-        return { captchaProvider, hasPasswordInput, title, bodySnippet };
-      }, frameUrls);
+          const hasVisibleSelector = (sel: string, skipInvisibleAttr = false): boolean => {
+            const list = doc.querySelectorAll?.(sel) || [];
+            for (const el of list) {
+              if (skipInvisibleAttr) {
+                const sizeAttr = (el.getAttribute?.("data-size") || "").toLowerCase();
+                if (sizeAttr === "invisible") continue;
+                if (el.closest?.(".grecaptcha-badge")) continue;
+              }
+              if (isElementVisible(el)) return true;
+            }
+            return false;
+          };
+
+          const hasSelector = (sel: string, skipInvisibleAttr = false): boolean => {
+            const list = doc.querySelectorAll?.(sel) || [];
+            for (const el of list) {
+              if (skipInvisibleAttr) {
+                const sizeAttr = (el.getAttribute?.("data-size") || "").toLowerCase();
+                if (sizeAttr === "invisible") continue;
+                if (el.closest?.(".grecaptcha-badge")) continue;
+              }
+              return true;
+            }
+            return false;
+          };
+
+          const challengeInterstitialCopy =
+            /just a moment|verify you are human|attention required!\s*\|\s*cloudflare|are you a robot|checking your browser|please complete the security check|unusual traffic from your computer/i.test(
+              `${title}\n${bodySnippet}`
+            );
+          const isChallengeHttpStatus = status === 403 || status === 429 || status === 503;
+          const isInterstitialPage =
+            (challengeInterstitialCopy && bodyLen < 2500) ||
+            (isChallengeHttpStatus && (challengeInterstitialCopy || bodyLen < 800));
+
+          // Inspect iframe elements & loaded frame URLs (never passive <script src> tags).
+          const visibleIframeSrcs: string[] = [];
+          const allIframeSrcs: string[] = [];
+          const iframes = doc.querySelectorAll?.("iframe[src]") || [];
+          for (const el of iframes) {
+            const src = (el.getAttribute?.("src") || "").toLowerCase();
+            if (!src) continue;
+            allIframeSrcs.push(src);
+            if (isElementVisible(el)) {
+              visibleIframeSrcs.push(src);
+            }
+          }
+          const lowerFrameUrls = urls.map((u) => u.toLowerCase());
+
+          const isActiveRecaptchaIframe = (u: string): boolean => {
+            if (!u.includes("google.com/recaptcha") && !u.includes("recaptcha.net")) return false;
+            if (u.includes("size=invisible") || u.includes("badge=")) return false;
+            return u.includes("/bframe") || u.includes("/anchor");
+          };
+
+          let captchaProvider = "";
+
+          // 1. Cloudflare Turnstile / Cloudflare challenge interstitial
+          const hasTurnstileIframe =
+            visibleIframeSrcs.some((u) => u.includes("challenges.cloudflare.com")) ||
+            (isInterstitialPage &&
+              (lowerFrameUrls.some((u) => u.includes("challenges.cloudflare.com")) ||
+                allIframeSrcs.some((u) => u.includes("challenges.cloudflare.com"))));
+          const hasTurnstileWidget =
+            hasVisibleSelector(".cf-turnstile, #challenge-running, #challenge-stage") ||
+            (isInterstitialPage &&
+              hasSelector(
+                '.cf-turnstile, input[name="cf-turnstile-response"], #challenge-running, #challenge-stage'
+              ));
+          if (hasTurnstileIframe || hasTurnstileWidget) {
+            captchaProvider = "Cloudflare Turnstile";
+          }
+
+          // 2. Google reCAPTCHA (strictly visible interactive widget/challenge iframe or interstitial;
+          //    never passive/invisible reCAPTCHA v3 <script src> tags or .grecaptcha-badge)
+          if (!captchaProvider) {
+            const hasRecaptchaChallengeIframe =
+              visibleIframeSrcs.some(isActiveRecaptchaIframe) ||
+              (isInterstitialPage && lowerFrameUrls.some(isActiveRecaptchaIframe));
+            const hasRecaptchaWidget =
+              hasVisibleSelector(".g-recaptcha", true) ||
+              (isInterstitialPage && hasSelector(".g-recaptcha", true));
+            if (hasRecaptchaChallengeIframe || hasRecaptchaWidget) {
+              captchaProvider = "Google reCAPTCHA";
+            }
+          }
+
+          // 3. hCaptcha
+          if (!captchaProvider) {
+            const hasHcaptchaIframe =
+              visibleIframeSrcs.some((u) => u.includes("hcaptcha.com")) ||
+              (isInterstitialPage && lowerFrameUrls.some((u) => u.includes("hcaptcha.com")));
+            const hasHcaptchaWidget =
+              hasVisibleSelector(".h-captcha", true) ||
+              (isInterstitialPage && hasSelector(".h-captcha", true));
+            if (hasHcaptchaIframe || hasHcaptchaWidget) {
+              captchaProvider = "hCaptcha";
+            }
+          }
+
+          // 4. Arkose / FunCaptcha
+          if (!captchaProvider) {
+            const isArkose = (u: string) =>
+              u.includes("arkoselabs.com") || u.includes("funcaptcha.com");
+            if (
+              visibleIframeSrcs.some(isArkose) ||
+              (isInterstitialPage && lowerFrameUrls.some(isArkose))
+            ) {
+              captchaProvider = "Arkose/FunCaptcha";
+            }
+          }
+
+          // 5. Generic bot-challenge interstitial page
+          if (!captchaProvider && isInterstitialPage && challengeInterstitialCopy) {
+            captchaProvider = "Bot Challenge Interstitial";
+          }
+
+          const hasPasswordInput = Boolean(doc.querySelector?.('input[type="password"]'));
+          return { captchaProvider, hasPasswordInput, title, bodySnippet };
+        },
+        { urls: frameUrls, status: httpStatus }
+      );
 
       if (probe.captchaProvider) {
         return {
