@@ -166,6 +166,8 @@ describe("Chat loop guard behavioral tests (POST /api/chat)", () => {
   let origHardCap: string | undefined;
   let origRepeatThreshold: string | undefined;
   let origRepeatNudge: string | undefined;
+  let origHostRunnerUrl: string | undefined;
+  let origHostRunnerSecret: string | undefined;
   let server: http.Server | null = null;
 
   beforeEach(() => {
@@ -178,10 +180,14 @@ describe("Chat loop guard behavioral tests (POST /api/chat)", () => {
     origHardCap = process.env.CHAT_HARD_ROUND_CAP;
     origRepeatThreshold = process.env.CHAT_REPEAT_THRESHOLD;
     origRepeatNudge = process.env.CHAT_REPEAT_NUDGE_THRESHOLD;
+    origHostRunnerUrl = process.env.HOST_RUNNER_URL;
+    origHostRunnerSecret = process.env.HOST_RUNNER_SHARED_SECRET;
     process.env.THREADS_DIR = tmpThreadsDir;
     process.env.LLM_ENGINE = "ollama";
     process.env.MCP_SERVER_URL = "http://127.0.0.1:59997/mcp/sse";
     process.env.BROWSER_MCP_URL = "http://127.0.0.1:59996/browser/sse";
+    process.env.HOST_RUNNER_URL = "http://127.0.0.1:59995";
+    delete process.env.HOST_RUNNER_SHARED_SECRET;
     delete process.env.CHAT_HARD_ROUND_CAP;
     delete process.env.CHAT_REPEAT_THRESHOLD;
     delete process.env.CHAT_REPEAT_NUDGE_THRESHOLD;
@@ -208,6 +214,10 @@ describe("Chat loop guard behavioral tests (POST /api/chat)", () => {
     else process.env.CHAT_REPEAT_THRESHOLD = origRepeatThreshold;
     if (origRepeatNudge === undefined) delete process.env.CHAT_REPEAT_NUDGE_THRESHOLD;
     else process.env.CHAT_REPEAT_NUDGE_THRESHOLD = origRepeatNudge;
+    if (origHostRunnerUrl === undefined) delete process.env.HOST_RUNNER_URL;
+    else process.env.HOST_RUNNER_URL = origHostRunnerUrl;
+    if (origHostRunnerSecret === undefined) delete process.env.HOST_RUNNER_SHARED_SECRET;
+    else process.env.HOST_RUNNER_SHARED_SECRET = origHostRunnerSecret;
     fs.rmSync(tmpThreadsDir, { recursive: true, force: true });
   });
 
@@ -424,85 +434,105 @@ describe("Chat loop guard behavioral tests (POST /api/chat)", () => {
     const store = new ThreadStore(tmpThreadsDir);
     store.createThread({ id: threadId, title: "Approval Resume Cap Test", hostAccess: true });
 
-    const pendingApproval = createPendingApproval(
-      threadId,
-      "host_write_file",
-      { path: approvedPath, content: "ok" },
-      "Test write approval",
-      Date.now(),
-      {
-        category: "cross_lane_taint",
-        taintClass: "file_mutation",
-        taintRememberable: true,
-        webContentTainted: true,
-        ownerKey: threadId,
-      }
-    );
-    const approvalRes = await postHostApproval(
-      new Request("http://localhost/api/host/approvals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approvalId: pendingApproval.id, action: "approved" }),
-      })
-    );
-    assert.equal(approvalRes.status, 200);
-
-    let callCount = 0;
-    const mock = await startMockLlmServer((_req, _body, res) => {
-      callCount += 1;
-      res.writeHead(200, { "Content-Type": "application/x-ndjson" });
-      if (callCount <= 2) {
-        res.write(
-          `${JSON.stringify({
-            message: {
-              role: "assistant",
-              content: `Post-approval step ${callCount}.`,
-              tool_calls: [
-                {
-                  id: `post-call-${callCount}`,
-                  type: "function",
-                  function: {
-                    name: "describe_tool",
-                    arguments: { name: `tool_post_${callCount}` },
-                  },
-                },
-              ],
-            },
-            done: false,
-          })}\n`
-        );
-        res.write(
-          `${JSON.stringify({
-            message: { role: "assistant", content: "" },
-            done: true,
-            done_reason: "tool_calls",
-            prompt_eval_count: 40,
-            eval_count: 10,
-          })}\n`
-        );
-      } else {
-        res.write(
-          `${JSON.stringify({
-            message: { role: "assistant", content: "Resumed and completed without cap loss." },
-            done: false,
-          })}\n`
-        );
-        res.write(
-          `${JSON.stringify({
-            message: { role: "assistant", content: "" },
-            done: true,
-            done_reason: "stop",
-            prompt_eval_count: 50,
-            eval_count: 10,
-          })}\n`
-        );
-      }
-      res.end();
+    const hostRunnerCalls: Array<{
+      url?: string;
+      tool?: unknown;
+      approvalHeader?: string | string[];
+    }> = [];
+    const mockHostRunner = await startMockLlmServer((req, body, res) => {
+      hostRunnerCalls.push({
+        url: req.url,
+        tool: body.tool,
+        approvalHeader: req.headers["x-host-approval-id"],
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, success: true, bytesWritten: 2 }));
     });
-    server = mock.server;
-    process.env.LLM_BASE_URL = mock.baseUrl;
+    process.env.HOST_RUNNER_URL = mockHostRunner.baseUrl;
 
     try {
+      const pendingApproval = createPendingApproval(
+        threadId,
+        "host_write_file",
+        { path: approvedPath, content: "ok" },
+        "Test write approval",
+        Date.now(),
+        {
+          category: "cross_lane_taint",
+          taintClass: "file_mutation",
+          taintRememberable: true,
+          webContentTainted: true,
+          ownerKey: threadId,
+        }
+      );
+      const approvalRes = await postHostApproval(
+        new Request("http://localhost/api/host/approvals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ approvalId: pendingApproval.id, action: "approved" }),
+        })
+      );
+      assert.equal(approvalRes.status, 200);
+      assert.equal(hostRunnerCalls.length, 1);
+      assert.equal(hostRunnerCalls[0].url, "/execute");
+      assert.equal(hostRunnerCalls[0].tool, "host_write_file");
+      assert.equal(hostRunnerCalls[0].approvalHeader, pendingApproval.id);
+
+      let callCount = 0;
+      const mock = await startMockLlmServer((_req, _body, res) => {
+        callCount += 1;
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        if (callCount <= 2) {
+          res.write(
+            `${JSON.stringify({
+              message: {
+                role: "assistant",
+                content: `Post-approval step ${callCount}.`,
+                tool_calls: [
+                  {
+                    id: `post-call-${callCount}`,
+                    type: "function",
+                    function: {
+                      name: "describe_tool",
+                      arguments: { name: `tool_post_${callCount}` },
+                    },
+                  },
+                ],
+              },
+              done: false,
+            })}\n`
+          );
+          res.write(
+            `${JSON.stringify({
+              message: { role: "assistant", content: "" },
+              done: true,
+              done_reason: "tool_calls",
+              prompt_eval_count: 40,
+              eval_count: 10,
+            })}\n`
+          );
+        } else {
+          res.write(
+            `${JSON.stringify({
+              message: { role: "assistant", content: "Resumed and completed without cap loss." },
+              done: false,
+            })}\n`
+          );
+          res.write(
+            `${JSON.stringify({
+              message: { role: "assistant", content: "" },
+              done: true,
+              done_reason: "stop",
+              prompt_eval_count: 50,
+              eval_count: 10,
+            })}\n`
+          );
+        }
+        res.end();
+      });
+      server = mock.server;
+      process.env.LLM_BASE_URL = mock.baseUrl;
+
       const req = new NextRequest("http://localhost/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -522,6 +552,7 @@ describe("Chat loop guard behavioral tests (POST /api/chat)", () => {
       assert.match(String(done.content || ""), /Resumed and completed without cap loss/i);
     } finally {
       clearTurnTaintGrants(threadId);
+      await new Promise<void>((resolve) => mockHostRunner.server.close(() => resolve()));
     }
   });
 

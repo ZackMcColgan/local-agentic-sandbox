@@ -80,11 +80,20 @@ describe("Phase C — Test Gate & Tiering Suite", () => {
 
   it("runs change-aware tests within the 90-second budget and reports honest test outcomes", () => {
     const startTime = Date.now();
-
-    const gateOutcome = runTestGate({
-      changedFiles: ["web-ui/lib/toolParser.ts"],
-      budgetSeconds: 90,
-    });
+    // Avoid propagating c8's NODE_V8_COVERAGE into nested tsc/tsx subprocesses,
+    // which inflates runtime ~2.7x standalone and pushes parallel CI runs over 90s.
+    const origNodeV8Coverage = process.env.NODE_V8_COVERAGE;
+    delete process.env.NODE_V8_COVERAGE;
+    let gateOutcome;
+    try {
+      gateOutcome = runTestGate({
+        changedFiles: ["web-ui/lib/toolParser.ts"],
+        budgetSeconds: 90,
+      });
+    } finally {
+      if (origNodeV8Coverage === undefined) delete process.env.NODE_V8_COVERAGE;
+      else process.env.NODE_V8_COVERAGE = origNodeV8Coverage;
+    }
 
     const elapsedSeconds = (Date.now() - startTime) / 1000;
 
