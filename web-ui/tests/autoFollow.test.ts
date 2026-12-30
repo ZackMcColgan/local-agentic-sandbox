@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   AUTO_FOLLOW_THRESHOLD_PX,
   computeFollowState,
+  hasUserScrolledUp,
+  isUpwardTouchDrag,
   shouldAutoScrollOnUpdate,
 } from "../lib/autoFollow";
 
@@ -53,5 +55,17 @@ describe("autoFollow — scroll follow & floating Live pill", () => {
       }),
       false
     );
+  });
+
+  it("detects deliberate upward scroll delta and upward touch drag even before threshold", () => {
+    assert.equal(hasUserScrolledUp(900, 880), true);
+    assert.equal(hasUserScrolledUp(900, 898), false);
+    assert.equal(hasUserScrolledUp(900, 920), false);
+
+    // Touch dragging finger down (increasing clientY) scrolls history UP
+    assert.equal(isUpwardTouchDrag(null, 300), false);
+    assert.equal(isUpwardTouchDrag(300, 315), true);
+    assert.equal(isUpwardTouchDrag(300, 301), false);
+    assert.equal(isUpwardTouchDrag(300, 260), false);
   });
 });

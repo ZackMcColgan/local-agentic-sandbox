@@ -267,8 +267,8 @@ describe("uir-0 — header diet in ChatStream", () => {
     );
     assert.ok(src.includes("RECOVERED"), "recovered banner label present");
     assert.ok(
-      src.includes('data-testid="turn-done-chip"'),
-      "done chip replaces the header at turn end"
+      src.includes('data-testid="turn-summary-toggle"'),
+      "collapsed quiet turn summary line replaces the done chip at turn end"
     );
   });
 

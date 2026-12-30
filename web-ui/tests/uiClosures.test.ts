@@ -210,7 +210,14 @@ describe("U-F8 — ThreadSummary streamingChars, host_replace_string label, pers
         "Duplicate CanvasDiffCard must not render below ActivityTimeline"
       );
 
-      // Open from ActivityTimeline must pass the persisted pre-image diff with removed lines
+      // Open from expanded ActivityTimeline must pass the persisted pre-image diff with removed lines
+      const summaryToggle = div.querySelector(
+        '[data-testid="turn-summary-toggle"]'
+      ) as HTMLButtonElement | null;
+      assert.ok(summaryToggle, "Completed turn must render collapsed summary toggle");
+      act(() => {
+        summaryToggle.click();
+      });
       const openBtn = div.querySelector('[data-testid="open-in-canvas-btn"]') as HTMLElement | null;
       assert.ok(openBtn, "ActivityTimeline must render Open button");
       act(() => {

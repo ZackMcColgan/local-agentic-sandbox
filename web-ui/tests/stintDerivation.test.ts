@@ -4,7 +4,11 @@ import React from "react";
 import { renderToString } from "react-dom/server";
 import fs from "node:fs";
 import path from "node:path";
-import { deriveStintMetrics, formatStintDuration } from "../lib/stintDerivation";
+import {
+  deriveStintMetrics,
+  formatCompactTurnSummary,
+  formatStintDuration,
+} from "../lib/stintDerivation";
 import { StintCard } from "../components/StintCard";
 
 describe("stintDerivation — pure thread-record metrics", () => {
@@ -135,5 +139,37 @@ describe("stintDerivation — pure thread-record metrics", () => {
   it("guard: StintCard.tsx never uses banned zinc-500 text classes", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../components/StintCard.tsx"), "utf8");
     assert.equal(/\btext-zinc-500\b/.test(src), false);
+  });
+
+  it("formatCompactTurnSummary formats quiet collapsed line with action counts, failure count, and honest stats", () => {
+    const traces = Array.from({ length: 11 }, (_, i) => ({
+      tool: "host_run_powershell",
+      args: { command: `cmd-${i}` },
+      result: i === 4 ? { ok: false, error: "Permission denied" } : { ok: true },
+      isError: i === 4,
+      durationMs: 100,
+    }));
+    const metrics = deriveStintMetrics({
+      durationMs: 42_000,
+      outputTokens: 1204,
+      roundPromptTokens: [4000],
+      roundGenerationMs: [5800],
+      traces,
+    });
+    const summary = formatCompactTurnSummary({ traces, metrics });
+    assert.equal(summary.actionCount, 11);
+    assert.equal(summary.failedCount, 1);
+    assert.equal(summary.isExpandable, true);
+    assert.ok(summary.label.includes("11 actions"));
+    assert.ok(summary.label.includes("1 failed"));
+    assert.ok(summary.label.includes("1 round"));
+    assert.ok(summary.label.includes("42s"));
+    assert.ok(summary.label.includes("1.2k tok"));
+    assert.ok(summary.label.includes("tok/s"));
+
+    // No stats fabricated when omitted
+    const minimal = formatCompactTurnSummary({ traces: [], metrics: null, hasThought: true });
+    assert.equal(minimal.label, "Thought");
+    assert.equal(minimal.isExpandable, true);
   });
 });

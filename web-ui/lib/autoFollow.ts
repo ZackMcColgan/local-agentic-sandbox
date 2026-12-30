@@ -38,3 +38,28 @@ export function shouldAutoScrollOnUpdate(input: {
 }): boolean {
   return input.isFollowPinned && input.isStreaming && !input.isUserScrolledUp;
 }
+
+/**
+ * Detects deliberate upward scroll intent (e.g. trackpad, keyboard, scrollbar drag,
+ * or touch momentum) even while a programmatic scroll animation or pin write is active.
+ */
+export function hasUserScrolledUp(
+  prevScrollTop: number,
+  nextScrollTop: number,
+  tolerancePx = 4
+): boolean {
+  return nextScrollTop < prevScrollTop - tolerancePx;
+}
+
+/**
+ * Detects upward history-browsing gesture from vertical touch drag delta.
+ * Dragging the finger down on screen (clientY increases) scrolls content up.
+ */
+export function isUpwardTouchDrag(
+  prevTouchY: number | null,
+  nextTouchY: number,
+  tolerancePx = 2
+): boolean {
+  if (prevTouchY === null) return false;
+  return nextTouchY > prevTouchY + tolerancePx;
+}

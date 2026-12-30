@@ -2,7 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import React from "react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { GlobalWindow } from "happy-dom";
 import { renderToString } from "react-dom/server";
 import { NextRequest } from "next/server";
 import {
@@ -150,7 +152,7 @@ describe("Fix 3 (U3, U17) — Coalesced per-file cards, host_replace_string, sin
     assert.equal(extracted[0].removedLines, 2);
   });
 
-  it("(e) a tool call present in both live preview and settled trace renders exactly once; duplicate surfaces & LiveActivityHeader retired", () => {
+  it("(e) a tool call present in both live preview and settled trace renders exactly once; duplicate surfaces & LiveActivityHeader retired", async () => {
     const sharedTrace = {
       tool: "workspace_run_command",
       args: { command: "npm test" },
@@ -162,51 +164,83 @@ describe("Fix 3 (U3, U17) — Coalesced per-file cards, host_replace_string, sin
     const merged = mergeLiveAndSettledTraces([sharedTrace], [sharedTrace]);
     assert.equal(merged.length, 1, "Duplicate live + settled trace must merge to 1");
 
-    const html = renderToString(
-      React.createElement(
-        CanvasProvider,
-        null,
-        React.createElement(ChatMessageItem, {
-          message: {
-            id: "a1",
-            role: "assistant",
-            content: "Tests passed.",
-            traces: [sharedTrace],
-            status: "streaming",
-          },
-          idx: 0,
-          copiedMessageId: null,
-          lastLinkedTaskMsgIndex: -1,
-          lastAssistantIndex: 0,
-          liveTurnTraces: [sharedTrace],
-          isLoading: true,
-          isStoppingTask: false,
-          activeAssistantMsgId: "a1",
-          completedTurnMsgId: null,
-          streamStatus: null,
-          turnStartedAtMs: Date.now() - 1000,
-          lastActivityAtMs: Date.now(),
-          expandedTraces: {},
-          expandedProofs: {},
-          hasResolvedDetachedTurn: false,
-          activeModel: "test-model",
-          onPreviewImage: () => {},
-          onCopyToClipboard: () => {},
-          onRetry: () => {},
-          onToggleProof: () => {},
-          onToggleTraces: () => {},
-          onRunControlAction: () => {},
-        })
-      )
+    const win = new GlobalWindow();
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+      true;
+    globalThis.window = win as unknown as Window & typeof globalThis;
+    globalThis.document = win.document as unknown as Document;
+    const container = win.document.createElement("div") as unknown as HTMLDivElement;
+    win.document.body.appendChild(
+      container as unknown as Parameters<typeof win.document.body.appendChild>[0]
     );
+    const root = createRoot(container);
 
-    const toolRowMatches = html.match(/aria-label="Tool: workspace_run_command"/g) || [];
-    assert.equal(
-      toolRowMatches.length,
-      1,
-      `Tool call must render exactly once live and settled, got ${toolRowMatches.length}`
-    );
-    assert.ok(!html.includes("Details · Expand Proof"), "Legacy proof cards must be retired");
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            CanvasProvider,
+            null,
+            React.createElement(ChatMessageItem, {
+              message: {
+                id: "a1",
+                role: "assistant",
+                content: "Tests passed.",
+                traces: [sharedTrace],
+                status: "streaming",
+              },
+              idx: 0,
+              copiedMessageId: null,
+              lastLinkedTaskMsgIndex: -1,
+              lastAssistantIndex: 0,
+              liveTurnTraces: [sharedTrace],
+              isLoading: true,
+              isStoppingTask: false,
+              activeAssistantMsgId: "a1",
+              completedTurnMsgId: null,
+              streamStatus: null,
+              turnStartedAtMs: Date.now() - 1000,
+              lastActivityAtMs: Date.now(),
+              expandedTraces: {},
+              expandedProofs: {},
+              hasResolvedDetachedTurn: false,
+              activeModel: "test-model",
+              onPreviewImage: () => {},
+              onCopyToClipboard: () => {},
+              onRetry: () => {},
+              onToggleProof: () => {},
+              onToggleTraces: () => {},
+              onRunControlAction: () => {},
+            })
+          )
+        );
+      });
+
+      const toggle = container.querySelector(
+        '[data-testid="turn-summary-toggle"]'
+      ) as HTMLButtonElement | null;
+      assert.ok(toggle, "Streaming turn renders quiet summary toggle");
+      assert.ok(toggle!.textContent?.includes("1 action"), "Deduped count must be 1 action");
+      await act(async () => {
+        toggle!.click();
+      });
+
+      const html = container.innerHTML;
+      const toolRowMatches = html.match(/aria-label="Tool: workspace_run_command"/g) || [];
+      assert.equal(
+        toolRowMatches.length,
+        1,
+        `Tool call must render exactly once live and settled, got ${toolRowMatches.length}`
+      );
+      assert.ok(!html.includes("Details · Expand Proof"), "Legacy proof cards must be retired");
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      const g = globalThis as unknown as Partial<Record<"window" | "document", unknown>>;
+      delete g.window;
+      delete g.document;
+    }
 
     // LiveActivityHeader.tsx must be deleted and ChatStream must not render legacy live-trace-rows
     const webUiRoot = path.resolve(__dirname, "..");

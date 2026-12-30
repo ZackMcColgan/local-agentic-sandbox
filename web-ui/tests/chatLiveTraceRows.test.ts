@@ -508,9 +508,14 @@ describe("trace duplication and live-trace scoping", () => {
         () =>
           chatStreamClosed &&
           !container.querySelector('[data-testid="stop-button"]') &&
-          getToolButtons().length > 0,
-        "stream to settle and render trace rows"
+          Boolean(container.querySelector('[data-testid="turn-summary-toggle"]')),
+        "stream to settle and render summary toggle"
       );
+      await act(async () => {
+        (
+          container.querySelector('[data-testid="turn-summary-toggle"]') as HTMLButtonElement
+        ).click();
+      });
       await act(async () => {
         await Promise.resolve();
       });
@@ -655,14 +660,19 @@ describe("trace duplication and live-trace scoping", () => {
         }
       });
 
-      // Wait for t1's trace to actually render and the stream to settle before switching threads.
+      // Wait for t1's stream to settle, then expand its quiet summary line to inspect the trace row.
       await waitForCondition(
         () =>
           chatStreamClosed &&
           !container.querySelector('[data-testid="stop-button"]') &&
-          getToolButtons().length > 0,
-        "t1 search_web trace button to render and stream to settle"
+          Boolean(container.querySelector('[data-testid="turn-summary-toggle"]')),
+        "t1 stream to settle and render summary toggle"
       );
+      await act(async () => {
+        (
+          container.querySelector('[data-testid="turn-summary-toggle"]') as HTMLButtonElement
+        ).click();
+      });
       const beforeSwitch = getToolButtons();
       assert.equal(beforeSwitch.length, 1, "Thread 1 must render its trace row before switching");
       assert.ok((beforeSwitch[0].getAttribute("aria-label") || "").includes("search_web"));

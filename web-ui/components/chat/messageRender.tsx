@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import {
+  AlertCircle,
   Sparkles,
   Copy,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   FileText,
   FileCode,
   ExternalLink,
   Download,
+  GitPullRequest,
   RefreshCw,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -35,7 +38,6 @@ import { isMarkupOnlyToolCall, TURN_TOOL_MARKUP_MARKER } from "../../lib/toolCal
 import {
   getServedByNote,
   extractFileWriteDiffsFromTraces,
-  formatElapsedDuration,
   formatMessageTimestamp,
   coalesceTurnDiffs,
 } from "../../lib/chatUtils";
@@ -48,7 +50,14 @@ import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
-import { extractWriteDiffFromTrace, type TimelineWriteDiff } from "../../lib/activityTimeline";
+import {
+  extractTraceError,
+  extractTraceOutput,
+  extractWriteDiffFromTrace,
+  traceToTimelineRow,
+  type TimelineWriteDiff,
+} from "../../lib/activityTimeline";
+import { deriveStintMetrics, formatCompactTurnSummary } from "../../lib/stintDerivation";
 import type { ChatMessage } from "../ChatStream";
 
 // UI-014: long user briefs (>320 chars or >6 lines) collapse behind a
@@ -159,7 +168,6 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   isLoading,
   isStoppingTask,
   activeAssistantMsgId,
-  completedTurnMsgId,
   hasResolvedDetachedTurn,
   activeModel,
   onPreviewImage,
@@ -203,12 +211,85 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
     ]
   );
 
-  const showDoneChip = Boolean(
-    !isTaskHostMessage &&
-    !streamModel.isStreaming &&
-    completedTurnMsgId === m.id &&
-    typeof m.durationMs === "number"
+  const isWelcome = m.id === "initial-welcome" || m.id === "welcome";
+
+  // Hybrid A Minimal + C Cards: stats and traces collapse into one quiet line per turn,
+  // auto-collapsing when streaming finishes. Active task runs keep their live checklist visible.
+  const [isDetailsExpanded, setIsDetailsExpanded] = useState(false);
+  const prevIsStreamingRef = useRef(streamModel.isStreaming);
+  useEffect(() => {
+    if (prevIsStreamingRef.current && !streamModel.isStreaming) {
+      setIsDetailsExpanded(false);
+    }
+    prevIsStreamingRef.current = streamModel.isStreaming;
+  }, [streamModel.isStreaming]);
+
+  const stintMetrics = useMemo(
+    () => (streamModel.stintInput ? deriveStintMetrics(streamModel.stintInput) : null),
+    [streamModel.stintInput]
   );
+
+  const hasThoughtContent = Boolean(
+    (streamModel.thinkingSegments &&
+      streamModel.thinkingSegments.some((s) => s && s.text && s.text.trim().length > 0)) ||
+    (m.thought && m.thought.trim().length > 0)
+  );
+
+  const turnSummary = useMemo(
+    () =>
+      formatCompactTurnSummary({
+        traces: streamModel.traces,
+        metrics: stintMetrics,
+        isStreaming: streamModel.isStreaming,
+        hasThought: hasThoughtContent,
+        thinkingDurationMs:
+          streamModel.traces.length === 0 &&
+          hasThoughtContent &&
+          !streamModel.isStreaming &&
+          streamModel.roundGenerationMs?.length
+            ? streamModel.roundGenerationMs.reduce((sum, v) => sum + (v > 0 ? v : 0), 0)
+            : undefined,
+      }),
+    [
+      streamModel.traces,
+      stintMetrics,
+      streamModel.isStreaming,
+      hasThoughtContent,
+      streamModel.roundGenerationMs,
+    ]
+  );
+
+  const failedTraceRows = useMemo(() => {
+    if (!Array.isArray(streamModel.traces) || streamModel.traces.length === 0) return [];
+    const rows = [];
+    for (let i = 0; i < streamModel.traces.length; i += 1) {
+      const t = streamModel.traces[i];
+      if (!t || t.status === "running") continue;
+      if (t.isError === true || t.status === "error" || extractTraceError(t.result, t.isError)) {
+        rows.push(traceToTimelineRow(t, i));
+      }
+    }
+    return rows;
+  }, [streamModel.traces]);
+
+  const isActiveTaskStream = Boolean(
+    isTaskHostMessage &&
+    activeTask &&
+    (streamModel.isStreaming || activeTask.status === "parked" || activeTask.status === "paused")
+  );
+  const showCollapsedTurnSummary = Boolean(
+    !isUser &&
+    !isWelcome &&
+    !isActiveTaskStream &&
+    (turnSummary.label.length > 0 || streamModel.showStream || stintMetrics)
+  );
+  const showLiveSummaryHeader = Boolean(
+    streamModel.isStreaming &&
+    !isActiveTaskStream &&
+    streamModel.traces.length > 0 &&
+    turnSummary.label.length > 0
+  );
+  const suppressInlineStream = Boolean(showCollapsedTurnSummary && !isDetailsExpanded);
 
   const fileDiffCards = useMemo(() => {
     if (isUser || isSupersededTaskMessage) return [];
@@ -392,44 +473,157 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             </div>
           )}
 
-          {/* Single unified conversational stream for ALL turns (chat and task threads alike) */}
-          {(streamModel.showStream ||
+          {/* Single unified conversational stream — hybrid A Minimal + C Cards */}
+          {(showCollapsedTurnSummary ||
+            showLiveSummaryHeader ||
+            streamModel.showStream ||
             streamModel.showThinkingPlaceholder ||
-            showDoneChip ||
             Boolean(isTaskHostMessage && activeTask)) && (
             <div className="w-full space-y-2">
-              {showDoneChip && (
-                <div
-                  data-testid="turn-done-chip"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300 w-fit"
-                >
-                  <span>{`✓ DONE · ${streamModel.traces.length} ${streamModel.traces.length === 1 ? "trace" : "traces"} · ${formatElapsedDuration(Math.round((m.durationMs as number) / 1000))}`}</span>
+              {(showCollapsedTurnSummary || showLiveSummaryHeader) && turnSummary.label && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {turnSummary.isExpandable ? (
+                    <button
+                      type="button"
+                      data-testid="turn-summary-toggle"
+                      aria-expanded={isDetailsExpanded}
+                      onClick={() => setIsDetailsExpanded((v) => !v)}
+                      className="w-fit max-w-full min-h-[44px] sm:min-h-[32px] -my-1.5 sm:my-0 inline-flex items-center gap-1.5 py-1 rounded-lg text-[11px] font-mono text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-500 text-left"
+                    >
+                      {streamModel.isStreaming ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        />
+                      ) : turnSummary.failedCount > 0 ? (
+                        <AlertCircle
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+                        />
+                      ) : (
+                        <Check
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0"
+                        />
+                      )}
+                      <span className="leading-snug">{turnSummary.label}</span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className={`h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400 transition-transform duration-150 ${
+                          isDetailsExpanded ? "rotate-90" : ""
+                        }`}
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      data-testid="turn-summary-line"
+                      className="w-fit max-w-full inline-flex items-center gap-1.5 py-0.5 text-[12px] font-mono text-stone-600 dark:text-zinc-400"
+                    >
+                      <span>{turnSummary.label}</span>
+                    </div>
+                  )}
+
+                  {!isDetailsExpanded && stintMetrics?.pr && (
+                    <a
+                      data-testid="stint-pr-chip"
+                      href={stintMetrics.pr.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-700 hover:border-emerald-500 dark:bg-emerald-950/40 dark:border-emerald-500/60 dark:text-emerald-400 dark:hover:border-emerald-400 text-[11px] font-mono font-semibold"
+                    >
+                      <GitPullRequest className="h-3 w-3" aria-hidden="true" />
+                      <span>PR #{stintMetrics.pr.number}</span>
+                    </a>
+                  )}
                 </div>
               )}
-              {streamModel.showThinkingPlaceholder && (
+
+              {/* Failed actions stay immediately visible with reason even while collapsed */}
+              {suppressInlineStream && failedTraceRows.length > 0 && (
+                <div data-testid="turn-failed-actions" className="space-y-1.5">
+                  {failedTraceRows.map((row) => {
+                    const detailsText = extractTraceOutput(row.traceResult) || row.errorSummary;
+                    return (
+                      <div
+                        key={row.id}
+                        data-testid="turn-failed-action-row"
+                        className="rounded-xl border border-rose-300 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2 text-xs space-y-1"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertCircle
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 mt-0.5 text-rose-600 dark:text-rose-400 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-medium text-rose-800 dark:text-rose-200 break-words">
+                              {row.label}
+                            </span>
+                            {row.errorSummary && (
+                              <p className="mt-0.5 text-[11px] font-mono text-rose-700 dark:text-rose-300 break-words">
+                                {row.errorSummary}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {detailsText && detailsText !== row.errorSummary && (
+                          <details className="pl-5 text-[11px]">
+                            <summary className="cursor-pointer select-none font-mono text-rose-700 dark:text-rose-400 hover:underline">
+                              Output
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-black p-2 font-mono text-[11px] text-rose-800 dark:text-rose-300 break-words">
+                              {detailsText}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {streamModel.showThinkingPlaceholder && !suppressInlineStream && (
                 <ThinkingPreviewBlock
                   thought={undefined}
                   isStreaming={true}
                   hasContent={streamModel.hasSummaryContent}
                 />
               )}
-              {streamModel.showStream && (
-                <ActivityTimeline
-                  traces={streamModel.traces}
-                  thinkingSegments={streamModel.thinkingSegments}
-                  roundNarrations={streamModel.roundNarrations}
-                  roundGenerationMs={streamModel.roundGenerationMs}
-                  streamEvents={streamModel.streamEvents}
-                  persistedDiffs={m.diffs}
-                  planProse={streamModel.planProse}
-                  milestones={streamModel.milestones}
-                  milestoneGoal={isTaskHostMessage && activeTask ? activeTask.goal : undefined}
-                  taskStatusLabel={streamModel.taskStatusLabel}
-                  isStreaming={streamModel.isStreaming}
-                  hasContent={streamModel.hasSummaryContent}
-                  onOpenCanvasDiff={onOpenCanvasDiff}
-                />
-              )}
+
+              {!suppressInlineStream &&
+                (streamModel.showStream || (isDetailsExpanded && streamModel.stintInput)) && (
+                  <div
+                    data-testid={showCollapsedTurnSummary ? "turn-summary-details" : undefined}
+                    className={
+                      showCollapsedTurnSummary
+                        ? "ml-2 pl-3 border-l border-stone-200 dark:border-zinc-800 space-y-2.5"
+                        : "space-y-2"
+                    }
+                  >
+                    {streamModel.showStream && (
+                      <ActivityTimeline
+                        traces={streamModel.traces}
+                        thinkingSegments={streamModel.thinkingSegments}
+                        roundNarrations={streamModel.roundNarrations}
+                        roundGenerationMs={streamModel.roundGenerationMs}
+                        streamEvents={streamModel.streamEvents}
+                        persistedDiffs={m.diffs}
+                        planProse={streamModel.planProse}
+                        milestones={streamModel.milestones}
+                        milestoneGoal={
+                          isTaskHostMessage && activeTask ? activeTask.goal : undefined
+                        }
+                        taskStatusLabel={streamModel.taskStatusLabel}
+                        isStreaming={streamModel.isStreaming}
+                        hasContent={streamModel.hasSummaryContent}
+                        onOpenCanvasDiff={onOpenCanvasDiff}
+                      />
+                    )}
+                    {showCollapsedTurnSummary && isDetailsExpanded && streamModel.stintInput && (
+                      <StintCard {...streamModel.stintInput} />
+                    )}
+                  </div>
+                )}
+
               {isTaskHostMessage && activeTask && (
                 <TaskTimelineControls
                   task={activeTask}
@@ -487,7 +681,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   {renderedContent ? (
                     <div
                       data-testid="assistant-summary-content"
-                      className="text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
+                      className="w-full text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
                     >
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
@@ -786,8 +980,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
               </div>
             )}
 
-          {/* Unified closing stint card attachment for all settled turns */}
-          {streamModel.stintInput && <StintCard {...streamModel.stintInput} />}
+          {/* Diff Cards stay visible when expanded or standalone */}
 
           {/* Partial output stopped indicator */}
           {m.isStopped && (

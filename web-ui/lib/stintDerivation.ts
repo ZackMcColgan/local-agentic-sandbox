@@ -4,6 +4,7 @@
  */
 
 import {
+  extractTraceError,
   extractWriteDiffFromTrace,
   hasWriteDiffStats,
   type TimelineTraceInput,
@@ -243,5 +244,88 @@ export function deriveStintMetrics(input: StintRecordInput): StintMetrics | null
     ...(files ? { files } : {}),
     ...(tests ? { tests } : {}),
     ...(pr ? { pr } : {}),
+  };
+}
+
+export interface CompactTurnSummaryInput {
+  traces?: TimelineTraceInput[];
+  metrics: StintMetrics | null;
+  isStreaming?: boolean;
+  hasThought?: boolean;
+  thinkingDurationMs?: number;
+}
+
+export interface CompactTurnSummary {
+  label: string;
+  actionCount: number;
+  failedCount: number;
+  isExpandable: boolean;
+}
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1)}k tok`;
+  }
+  return `${Math.round(tokens)} tok`;
+}
+
+/**
+ * Formats the single quiet collapsed summary line for a turn (hybrid A Minimal + C Cards):
+ * e.g. "11 actions · 1 round · 42s · 1.2k tok · 207 tok/s"
+ * or   "11 actions · 2 failed · 42s"
+ * Never fabricates missing timings, tokens, or speed.
+ */
+export function formatCompactTurnSummary(input: CompactTurnSummaryInput): CompactTurnSummary {
+  const traces = Array.isArray(input.traces) ? input.traces : [];
+  const actionCount = traces.length;
+  let failedCount = 0;
+  for (const t of traces) {
+    if (t.status === "running") continue;
+    if (t.isError === true || t.status === "error" || extractTraceError(t.result, t.isError)) {
+      failedCount += 1;
+    }
+  }
+
+  const parts: string[] = [];
+  if (actionCount > 0) {
+    parts.push(`${actionCount} ${actionCount === 1 ? "action" : "actions"}`);
+    if (failedCount > 0) {
+      parts.push(`${failedCount} failed`);
+    }
+  } else if (input.hasThought) {
+    if (input.isStreaming) {
+      parts.push("Thinking…");
+    } else if (typeof input.thinkingDurationMs === "number" && input.thinkingDurationMs > 0) {
+      parts.push(`Thought for ${formatStintDuration(input.thinkingDurationMs)}`);
+    } else {
+      parts.push("Thought");
+    }
+  }
+
+  const m = input.metrics;
+  if (m) {
+    if (m.rounds !== undefined) {
+      parts.push(`${m.rounds} ${m.rounds === 1 ? "round" : "rounds"}`);
+    }
+    if (m.durationMs !== undefined) {
+      parts.push(formatStintDuration(m.durationMs));
+    }
+    if (m.outputTokens !== undefined) {
+      parts.push(formatCompactTokens(m.outputTokens));
+    }
+    if (m.avgTokPerSec !== undefined) {
+      parts.push(`${Math.round(m.avgTokPerSec)} tok/s`);
+    }
+  }
+
+  const isExpandable = Boolean(
+    actionCount > 0 || input.hasThought || (m && (m.files || m.tests || m.pr))
+  );
+
+  return {
+    label: parts.join(" · "),
+    actionCount,
+    failedCount,
+    isExpandable,
   };
 }

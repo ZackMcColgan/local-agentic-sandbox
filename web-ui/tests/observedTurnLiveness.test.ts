@@ -479,12 +479,12 @@ describe("Fix 1 — Live client end-state tests (observed controls, SSE ping, au
         (scrollEl as unknown as Record<string, { onScroll?: () => void }>)[propsKey].onScroll?.();
       });
 
-      // Floating "Live" pill must now appear (NOT "Latest"!)
+      // Floating "Latest" pill must now appear
       const pill = container.querySelector('[data-testid="live-follow-pill"]') as HTMLButtonElement;
-      assert.ok(pill, "Floating Live pill must appear after scrolling up");
+      assert.ok(pill, "Floating Latest pill must appear after scrolling up");
       assert.ok(
-        (pill.textContent || "").includes("Live"),
-        `Observed streaming pill must read 'Live', got: ${pill.textContent}`
+        (pill.textContent || "").includes("Latest"),
+        `Observed streaming pill must read 'Latest', got: ${pill.textContent}`
       );
 
       // Another trace arrives while scrolled up -> scrollTop must STAY at 500 (disengaged)

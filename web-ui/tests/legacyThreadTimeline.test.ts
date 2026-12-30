@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { GlobalWindow } from "happy-dom";
 import { ChatMessageItem } from "../components/chat/messageRender";
 import { resolveTurnTimelinePresentation } from "../lib/activityTimeline";
 import type { ChatMessage } from "../components/ChatStream";
@@ -38,8 +40,46 @@ function makeProps(message: ChatMessage) {
   };
 }
 
+async function renderExpandedMessage(message: ChatMessage): Promise<{
+  collapsedHtml: string;
+  expandedHtml: string;
+}> {
+  const collapsedHtml = renderToStaticMarkup(
+    React.createElement(ChatMessageItem, makeProps(message))
+  );
+  const win = new GlobalWindow();
+  (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = win as unknown as Window & typeof globalThis;
+  globalThis.document = win.document as unknown as Document;
+  const container = win.document.createElement("div") as unknown as HTMLDivElement;
+  win.document.body.appendChild(
+    container as unknown as Parameters<typeof win.document.body.appendChild>[0]
+  );
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(React.createElement(ChatMessageItem, makeProps(message)));
+    });
+    const toggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(toggle, "Legacy turn must render collapsed quiet summary toggle");
+    await act(async () => {
+      toggle!.click();
+    });
+    return { collapsedHtml, expandedHtml: container.innerHTML };
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+    const g = globalThis as unknown as Partial<Record<"window" | "document", unknown>>;
+    delete g.window;
+    delete g.document;
+  }
+}
+
 describe("Legacy stored threads render in the current ActivityTimeline presentation", () => {
-  it("projects a legacy thought-only stored message (no thinkingSegments, no traces) into ActivityTimeline without mutating it", () => {
+  it("projects a legacy thought-only stored message (no thinkingSegments, no traces) into ActivityTimeline without mutating it", async () => {
     const legacyMessage: ChatMessage = Object.freeze({
       id: "assistant-legacy-1",
       role: "assistant" as const,
@@ -69,20 +109,25 @@ describe("Legacy stored threads render in the current ActivityTimeline presentat
     assert.equal(legacyMessage.thinkingSegments, undefined, "stored record must not be mutated");
     assert.equal(legacyMessage.roundGenerationMs, undefined, "stored record must not be mutated");
 
-    const html = renderToStaticMarkup(
-      React.createElement(ChatMessageItem, makeProps(legacyMessage))
-    );
-    const timelineIdx = html.indexOf('data-testid="activity-timeline"');
-    const panelIdx = html.indexOf('data-testid="thinking-panel"');
-    const summaryIdx = html.indexOf('data-testid="assistant-summary-content"');
+    const { collapsedHtml, expandedHtml } = await renderExpandedMessage(legacyMessage);
+    assert.ok(collapsedHtml.includes('data-testid="turn-summary-toggle"'));
+    assert.ok(collapsedHtml.includes("Thought for 9s"));
+    assert.ok(!collapsedHtml.includes('data-testid="activity-timeline"'));
 
-    assert.ok(timelineIdx >= 0, "legacy stored turn must render inside ActivityTimeline");
+    const timelineIdx = expandedHtml.indexOf('data-testid="activity-timeline"');
+    const panelIdx = expandedHtml.indexOf('data-testid="thinking-panel"');
+    const summaryIdx = expandedHtml.indexOf('data-testid="assistant-summary-content"');
+
+    assert.ok(
+      timelineIdx >= 0,
+      "legacy stored turn must render inside ActivityTimeline when expanded"
+    );
     assert.ok(panelIdx > timelineIdx, "thinking row must render inline inside ActivityTimeline");
     assert.ok(summaryIdx > timelineIdx, "ActivityTimeline must precede assistant summary content");
-    assert.ok(html.includes("Thought for 9s"));
+    assert.ok(expandedHtml.includes("Thought for 9s"));
   });
 
-  it("projects a legacy stored message with traces and flat thought into a single ActivityTimeline rail", () => {
+  it("projects a legacy stored message with traces and flat thought into a single ActivityTimeline rail", async () => {
     const legacyWithTraces: ChatMessage = Object.freeze({
       id: "assistant-legacy-2",
       role: "assistant" as const,
@@ -100,22 +145,21 @@ describe("Legacy stored threads render in the current ActivityTimeline presentat
       ]) as unknown as ChatMessage["traces"],
     });
 
-    const html = renderToStaticMarkup(
-      React.createElement(ChatMessageItem, makeProps(legacyWithTraces))
-    );
-    const timelineMatches = html.match(/data-testid="activity-timeline"/g) || [];
-    const panelMatches = html.match(/data-testid="thinking-panel"/g) || [];
+    const { collapsedHtml, expandedHtml } = await renderExpandedMessage(legacyWithTraces);
+    assert.ok(collapsedHtml.includes("1 action"));
+    const timelineMatches = expandedHtml.match(/data-testid="activity-timeline"/g) || [];
+    const panelMatches = expandedHtml.match(/data-testid="thinking-panel"/g) || [];
     assert.equal(timelineMatches.length, 1, "must render exactly one ActivityTimeline");
     assert.equal(panelMatches.length, 1, "must not duplicate thinking panel outside timeline");
     assert.ok(
-      html.indexOf('data-testid="thinking-panel"') >
-        html.indexOf('data-testid="activity-timeline"'),
+      expandedHtml.indexOf('data-testid="thinking-panel"') >
+        expandedHtml.indexOf('data-testid="activity-timeline"'),
       "thinking panel must sit inside ActivityTimeline, not detached above it"
     );
-    assert.ok(html.includes("Read package.json"));
+    assert.ok(expandedHtml.includes("Read package.json"));
   });
 
-  it("does not fabricate thinking duration from wall-clock durationMs on legacy messages without thinkingDurationMs", () => {
+  it("does not fabricate thinking duration from wall-clock durationMs on legacy messages without thinkingDurationMs", async () => {
     const legacyNoTiming: ChatMessage = Object.freeze({
       id: "assistant-legacy-3",
       role: "assistant" as const,
@@ -136,10 +180,16 @@ describe("Legacy stored threads render in the current ActivityTimeline presentat
     assert.equal(resolved.useTimeline, true);
     assert.equal(resolved.roundGenerationMs, undefined);
 
-    const html = renderToStaticMarkup(
-      React.createElement(ChatMessageItem, makeProps(legacyNoTiming))
+    const { collapsedHtml, expandedHtml } = await renderExpandedMessage(legacyNoTiming);
+    assert.ok(collapsedHtml.includes('data-testid="turn-summary-toggle"'));
+    assert.ok(
+      !collapsedHtml.includes("Thought for "),
+      "must not fabricate duration from durationMs"
     );
-    assert.ok(html.includes('data-testid="activity-timeline"'));
-    assert.ok(!html.includes("Thought for "), "must not fabricate duration from durationMs");
+    assert.ok(expandedHtml.includes('data-testid="activity-timeline"'));
+    assert.ok(
+      !expandedHtml.includes("Thought for "),
+      "must not fabricate duration from durationMs"
+    );
   });
 });

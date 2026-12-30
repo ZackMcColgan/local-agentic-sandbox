@@ -148,6 +148,16 @@ describe("Unified conversational stream — record-level projection & rendering"
       );
     });
 
+    // Completed chat turn starts collapsed to one quiet summary line
+    const chatSummaryToggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(chatSummaryToggle, "Chat turn must render collapsed summary toggle");
+    assert.equal(container.querySelector('[data-testid="activity-timeline"]'), null);
+    await act(async () => {
+      chatSummaryToggle!.click();
+    });
+
     const chatSurface = container
       .querySelector('[data-testid="activity-timeline"]')
       ?.getAttribute("data-stream-surface");
@@ -242,6 +252,15 @@ describe("Unified conversational stream — record-level projection & rendering"
           ],
         })
       );
+    });
+
+    // Completed task turn also starts collapsed to one quiet summary line
+    const taskSummaryToggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(taskSummaryToggle, "Settled task turn must render collapsed summary toggle");
+    await act(async () => {
+      taskSummaryToggle!.click();
     });
 
     assert.equal(
@@ -770,8 +789,19 @@ describe("Unified conversational stream — record-level projection & rendering"
       );
     });
 
+    const settledToggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(settledToggle, "Settled task must auto-collapse to one quiet summary line");
+    assert.ok(
+      container.querySelector('[data-testid="stint-pr-chip"]')?.textContent?.includes("PR #303")
+    );
+    await act(async () => {
+      settledToggle!.click();
+    });
+
     const stint = container.querySelector('[data-testid="stint-card"]');
-    assert.ok(stint, "Settled task must close with StintCard");
+    assert.ok(stint, "Expanded settled task must reveal StintCard");
     assert.ok(stint.textContent?.includes("4"));
     assert.match(stint.textContent || "", /2\.4k/i);
     assert.ok(stint.textContent?.includes("14 passed"));
