@@ -23,9 +23,9 @@ import {
   ArrowDown,
   PanelLeft,
   FolderGit2,
-  Monitor,
 } from "lucide-react";
 import { BrowserLivePanel } from "./BrowserLivePanel";
+import { BrowserDockPill } from "./browser/BrowserDockPill";
 import { ExecutionTraceItem } from "./ExecutionTrace";
 import type { CompletionStamp, VerificationGap } from "@/lib/finishVerification";
 import { copyText } from "../lib/clipboard";
@@ -475,6 +475,7 @@ export function ChatStream({
 
   // Rehydration of browser lane settings, per-thread profile mode, and pending handoffs
   useEffect(() => {
+    setBrowserHandoff(null);
     let active = true;
     const url = threadId
       ? `/api/host/browser?threadId=${encodeURIComponent(threadId)}`
@@ -1755,6 +1756,7 @@ export function ChatStream({
   const runApprovalContinuation = async (approvalId: string) => {
     const targetThreadId = activeThreadId || threadId;
     setIsLoading(true);
+    setLiveTokPerSec(null);
     setStreamStatus("Continuing after host approval...");
     setErrorMsg(null);
     turnStartedAtRef.current = Date.now();
@@ -1831,6 +1833,7 @@ export function ChatStream({
       }
     } finally {
       setIsLoading(false);
+      setLiveTokPerSec(null);
       setStreamStatus(null);
       abortControllerRef.current = null;
       activeAssistantMsgIdRef.current = null;
@@ -1840,6 +1843,7 @@ export function ChatStream({
   const handleBrowserTakeOver = async () => {
     const targetThreadId = activeThreadId || threadId || "general";
     if (browserTakeoverPending) return;
+    setShowBrowserLivePanel(true);
     setBrowserTakeoverPending(true);
     setErrorMsg(null);
     try {
@@ -1926,11 +1930,18 @@ export function ChatStream({
     }
   };
 
+  const handleDismissApproval = (approvalId: string) => {
+    setHostApprovals((prev) => prev.filter((item) => item.id !== approvalId));
+  };
+
   const handleApprovalDecision = async (
     approvalId: string,
     action: "approved" | "rejected",
     decisionOptions?: { allowDomainForSession?: boolean }
   ) => {
+    const targetItem = hostApprovals.find((item) => item.id === approvalId);
+    const isBrowserApproval = Boolean(targetItem && String(targetItem.tool || "").startsWith("browser_"));
+
     setHostApprovals((prev) =>
       prev.map((item) => (item.id === approvalId ? { ...item, isSubmitting: true } : item))
     );
@@ -1954,7 +1965,6 @@ export function ChatStream({
             item.id === approvalId ? { ...item, status: "expired", isSubmitting: false } : item
           )
         );
-        runApprovalContinuation(approvalId);
         return;
       }
 
@@ -1967,12 +1977,13 @@ export function ChatStream({
             : typeof data.result?.error === "string"
               ? data.result.error
               : undefined;
+        const nextStatus = execFailed ? "error" : action === "approved" ? "executed" : "denied";
         setHostApprovals((prev) =>
           prev.map((item) =>
             item.id === approvalId
               ? {
                   ...item,
-                  status: execFailed ? "error" : action === "approved" ? "executed" : "denied",
+                  status: nextStatus,
                   result: data.result,
                   ...(execFailed && execErr ? { error: execErr } : {}),
                   isSubmitting: false,
@@ -1980,6 +1991,11 @@ export function ChatStream({
               : item
           )
         );
+        if (isBrowserApproval && (nextStatus === "executed" || nextStatus === "denied")) {
+          setTimeout(() => {
+            setHostApprovals((prev) => prev.filter((item) => item.id !== approvalId));
+          }, 2500);
+        }
         runApprovalContinuation(approvalId);
         return;
       }
@@ -2993,23 +3009,12 @@ export function ChatStream({
               !activeSimulation &&
               hostDisconnectChipVisible({ hostAccess, runnerState, runnerAvailable })
             );
-            const hasBrowserActivity = Boolean(
-              browserHandoff ||
-              liveTurnTraces.some((t) => String(t.tool || "").startsWith("browser_")) ||
-              messages.some((m) =>
-                (m.traces || []).some((t) => String(t.tool || "").startsWith("browser_"))
-              )
-            );
-            const showBrowserControls = Boolean(
-              !activeSimulation && hostAccess && browserEnabled && hasBrowserActivity
-            );
             const hasStripItems = Boolean(
               hasSupervisorBadge ||
               activeSimulation ||
               hasScopeBadge ||
               threadCompaction ||
-              showDisconnectChip ||
-              showBrowserControls
+              showDisconnectChip
             );
             if (!hasStripItems) return null;
             return (
@@ -3085,46 +3090,6 @@ export function ChatStream({
                     <span className="min-[420px]:hidden">DISCONNECTED</span>
                     <span className="sr-only">HOST DISCONNECTED</span>
                   </button>
-                )}
-                {showBrowserControls && (
-                  <div className="inline-flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      data-testid="browser-liveview-btn"
-                      aria-pressed={showBrowserLivePanel}
-                      onClick={() => setShowBrowserLivePanel((prev) => !prev)}
-                      className={`min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center gap-1.5 rounded-full text-[11px] font-semibold border transition-colors ${
-                        showBrowserLivePanel
-                          ? "bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700"
-                          : "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
-                      }`}
-                      title="Watch the active Chromium session live and take over with mouse/keyboard"
-                    >
-                      <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Live View</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="browser-profile-pill"
-                      onClick={handleToggleThreadBrowserProfile}
-                      className="min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center rounded-full text-[11px] font-semibold bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
-                      title="Toggle per-thread browser profile mode (Dedicated vs Ephemeral)"
-                    >
-                      Profile: {browserProfileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
-                    </button>
-                    {!browserHandoff && (
-                      <button
-                        type="button"
-                        data-testid="browser-takeover-btn"
-                        disabled={browserTakeoverPending}
-                        onClick={handleBrowserTakeOver}
-                        className="min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors disabled:opacity-50"
-                        title="Pause browser automation and take over in the Chromium window"
-                      >
-                        {browserTakeoverPending ? "Taking over..." : "Take Over"}
-                      </button>
-                    )}
-                  </div>
                 )}
               </div>
             );
@@ -3337,60 +3302,64 @@ export function ChatStream({
                   </div>
                 )}
 
-              {/* Browser Handoff Banner (CAPTCHA / Login / Credential / Owner Takeover) */}
-              {browserHandoff && (
+              {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
+              {browserHandoff && !showBrowserLivePanel && (
                 <div
                   data-testid="browser-handoff-banner"
-                  className="w-full max-w-[840px] rounded-2xl border border-emerald-500/40 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
+                  className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-stone-50 dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">
-                        Browser Handoff Active
-                        {browserHandoff.code ? ` (${browserHandoff.code})` : ""}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0"
+                      />
+                      <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                        {browserHandoff.code === "OWNER_TAKEOVER"
+                          ? "You're in control"
+                          : "Paused for you"}
                       </div>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
-                        {(browserHandoff.profileMode || browserProfileMode) === "dedicated"
-                          ? "Dedicated profile"
-                          : "Ephemeral"}
-                      </span>
-                      {browserHandoff.headed !== false && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
-                          Headed window
-                        </span>
-                      )}
                     </div>
-                    <button
-                      type="button"
-                      data-testid="browser-handoff-resume-btn"
-                      disabled={browserResuming}
-                      onClick={handleBrowserResume}
-                      className="min-h-[34px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
-                    >
-                      {browserResuming ? "Resuming..." : "Resume"}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowBrowserLivePanel(true)}
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-xs font-semibold transition-colors"
+                      >
+                        Open view
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="browser-handoff-resume-btn"
+                        disabled={browserResuming}
+                        onClick={handleBrowserResume}
+                        className="min-h-[44px] px-4 py-2 rounded-xl border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-xs font-semibold transition-colors disabled:opacity-50"
+                      >
+                        {browserResuming ? "Resuming..." : "Resume"}
+                      </button>
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-700 dark:text-zinc-200">
+                  <div className="text-xs text-stone-700 dark:text-zinc-300">
                     {browserHandoff.reason}
                   </div>
                   {browserHandoff.url && (
-                    <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 truncate">
+                    <div className="text-[11px] font-mono text-stone-600 dark:text-zinc-400 truncate">
                       {browserHandoff.url}
                     </div>
-                  )}
-                  {browserHandoff.thumbnailBase64 && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={`data:image/jpeg;base64,${browserHandoff.thumbnailBase64}`}
-                      alt="Browser handoff viewport preview"
-                      className="max-h-48 rounded-lg border border-zinc-500/30 object-contain"
-                    />
                   )}
                 </div>
               )}
 
-              {/* Host Mode Approvals (Cards & Receipts) */}
-              <HostApprovalsPanel approvals={hostApprovals} onDecision={handleApprovalDecision} />
+              {/* Host Mode Approvals — suppress browser_* cards in chat while BrowserLivePanel is open */}
+              <HostApprovalsPanel
+                approvals={
+                  showBrowserLivePanel
+                    ? hostApprovals.filter((a) => !String(a.tool || "").startsWith("browser_"))
+                    : hostApprovals
+                }
+                onDecision={handleApprovalDecision}
+                onDismiss={handleDismissApproval}
+              />
 
               {/* Standalone turn status slot only when isLoading is true and no assistant ThinkingPanel is rendered at the tail */}
               {isLoading &&
@@ -3515,6 +3484,48 @@ export function ChatStream({
 
           {/* Docked Material 3 Single Input Bar matching Item 3, 4, 5, 6 & Mockup 1 & 4 */}
           <div className="sticky bottom-0 z-20 p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white/95 dark:bg-black/95 border-t border-slate-200/80 dark:border-zinc-800 backdrop-blur-md">
+            {/* Single-surface Browser Dock Pill (auto-hides on non-browser threads and when surface is open) */}
+            {(() => {
+              const pendingBrowserApprovals = hostApprovals.filter(
+                (a) =>
+                  String(a.tool || "").startsWith("browser_") &&
+                  a.status === "pending" &&
+                  (!a.expiresAt || a.expiresAt > Date.now())
+              );
+              const isLiveBrowserTurn = Boolean(
+                isTurnLive &&
+                liveTurnTraces.some((t) => String(t.tool || "").startsWith("browser_"))
+              );
+              const hasAnyBrowserTrace = Boolean(
+                isLiveBrowserTurn ||
+                messages.some((m) =>
+                  (m.traces || []).some((t) => String(t.tool || "").startsWith("browser_"))
+                )
+              );
+              const hasBrowserPresence = Boolean(
+                !activeSimulation &&
+                hostAccess &&
+                browserEnabled &&
+                (browserHandoff || pendingBrowserApprovals.length > 0 || hasAnyBrowserTrace)
+              );
+              const activeBrowserUrl =
+                pendingBrowserApprovals[0]?.targetUrl ||
+                pendingBrowserApprovals[0]?.args?.url ||
+                browserHandoff?.url ||
+                null;
+              return (
+                <BrowserDockPill
+                  visible={hasBrowserPresence}
+                  isOpen={showBrowserLivePanel}
+                  isActing={isLiveBrowserTurn}
+                  pendingApprovalCount={pendingBrowserApprovals.length}
+                  handoff={browserHandoff}
+                  activeUrl={activeBrowserUrl}
+                  profileMode={browserProfileMode}
+                  onOpen={() => setShowBrowserLivePanel(true)}
+                />
+              );
+            })()}
             {/* CHAT-STEER: Pending Steer indicator above composer */}
             {pendingSteers.length > 0 && (
               <div
@@ -3817,12 +3828,17 @@ export function ChatStream({
           profileMode={browserProfileMode}
           onClose={() => setShowBrowserLivePanel(false)}
           onApprovalDecision={handleApprovalDecision}
+          onDismissApproval={handleDismissApproval}
+          onToggleProfileMode={handleToggleThreadBrowserProfile}
           onTakeoverStarted={(nextHandoff) => setBrowserHandoff(nextHandoff)}
           onResumeCompleted={async (continuationId) => {
             setBrowserHandoff(null);
             if (continuationId) {
               await runApprovalContinuation(continuationId);
             }
+          }}
+          onSendMessage={(text) => {
+            void handleSend(text);
           }}
         />
         <ArtifactCanvasPane />

@@ -823,10 +823,10 @@ export function BrowserLivePanel({
                 >
                   <button
                     type="button"
-                    role="menuitem"
+                    role="menuitemcheckbox"
                     data-testid="browser-live-privacy-btn"
                     disabled={isBusyAction}
-                    aria-pressed={privacyBlurred}
+                    aria-checked={privacyBlurred}
                     onClick={handleTogglePrivacy}
                     className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left text-xs font-medium text-stone-800 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors"
                   >

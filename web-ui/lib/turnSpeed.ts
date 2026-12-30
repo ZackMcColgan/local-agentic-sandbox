@@ -228,8 +228,9 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
     tokPerSec = genMs > 0 ? computeAverageTokPerSec(input.outputTokens, genMs) : null;
   }
 
+  const isQueuedState = /^queued\b/i.test(actionLabel);
   const tokPerSecLabel =
-    tokPerSec !== null && tokPerSec > 0 ? `${tokPerSec.toFixed(1)} tok/s` : null;
+    !isQueuedState && tokPerSec !== null && tokPerSec > 0 ? `${tokPerSec.toFixed(1)} tok/s` : null;
 
   return {
     visible: true,
