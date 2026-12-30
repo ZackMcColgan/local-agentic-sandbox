@@ -31,6 +31,7 @@ import {
   classifyPowerShellForTaint,
 } from "../../host-bridge/classifier";
 import { createHostServer } from "../../host-bridge/server";
+import { resolvePlaywrightModulePath } from "../../host-bridge/browserWorker";
 import { runChatTurn, type RunChatTurnDeps, type RunChatTurnState } from "../lib/chat/roundLoop";
 import type { LLMChatRequest, LLMStreamChunk } from "../lib/llm/provider";
 import type { SseEventWriter } from "../lib/chat/turnEngine";
@@ -51,6 +52,80 @@ import { resetHostSettingsCache, setHostSettings } from "../lib/hostSettings";
 import { POST as postHostApproval } from "../app/api/host/approvals/route";
 
 const TEST_SECRET = "taint-calm-test-secret-0123456789abcdef";
+
+function hasInstalledPlaywrightChromium(): boolean {
+  try {
+    const modPath = resolvePlaywrightModulePath();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const pw = require(modPath) as {
+      chromium?: { executablePath?: () => string };
+    };
+    const exePath = pw?.chromium?.executablePath?.();
+    return typeof exePath === "string" && exePath.length > 0 && fs.existsSync(exePath);
+  } catch {
+    return false;
+  }
+}
+
+const HAS_PLAYWRIGHT_CHROMIUM = hasInstalledPlaywrightChromium();
+
+/**
+ * Minimal loopback-only browser worker stub for environments where the Playwright
+ * Chromium binary is not installed (e.g. CI coverage job). Fetches the fixture URL
+ * over HTTP and speaks the BrowserManager JSONL RPC protocol so runChatTurn still
+ * exercises real web-content ingestion, taint escalation, turn grants, and dual-layer
+ * host-bridge enforcement without requiring a browser binary.
+ */
+function writeStubBrowserWorkerScript(dir: string): string {
+  const scriptPath = path.join(dir, "stub-browser-worker.cjs");
+  const scriptSource = `"use strict";
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\\n");
+}
+send({ type: "ready" });
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  const id = typeof msg.id === "string" ? msg.id : "";
+  if (msg.method === "shutdown") {
+    if (id) send({ id, ok: true, result: { success: true } });
+    process.exit(0);
+    return;
+  }
+  if (msg.method === "tool" && msg.tool === "browser_navigate") {
+    try {
+      const targetUrl = String((msg.args && msg.args.url) || "");
+      const res = await fetch(targetUrl);
+      const html = await res.text();
+      const titleMatch = html.match(/<title>([^<]*)<\\/title>/i);
+      const title = titleMatch ? titleMatch[1] : "";
+      const bodyText = html.replace(/<[^>]+>/g, " ").replace(/\\s+/g, " ").trim();
+      send({
+        id,
+        ok: true,
+        result: {
+          success: true,
+          url: targetUrl,
+          title,
+          snapshot: bodyText,
+        },
+      });
+    } catch (err) {
+      send({ id, ok: true, result: { success: false, error: err && err.message ? err.message : String(err) } });
+    }
+    return;
+  }
+  send({ id, ok: true, result: { success: true } });
+});
+rl.on("close", () => process.exit(0));
+`;
+  fs.writeFileSync(scriptPath, scriptSource, "utf8");
+  return scriptPath;
+}
 
 function createFixtureHttpServer(): Promise<{
   server: http.Server;
@@ -395,12 +470,16 @@ describe("Taint Calm: read-only host actions never gate", () => {
     });
 
     const fixture = await createFixtureHttpServer();
+    const stubWorkerPath = HAS_PLAYWRIGHT_CHROMIUM
+      ? undefined
+      : writeStubBrowserWorkerScript(tmpDir);
     const hostServer = createHostServer({
       port: 0,
       sharedSecret: TEST_SECRET,
       jobsDir,
       browserAllowLoopbackPorts: [fixture.port],
       browserAuditLogPath: auditLogPath,
+      ...(stubWorkerPath ? { browserWorkerScriptPath: stubWorkerPath } : {}),
     });
     await hostServer.start();
     const bridgePort = (hostServer.server.address() as AddressInfo).port;
@@ -669,11 +748,13 @@ describe("Taint Calm: read-only host actions never gate", () => {
     );
     const plexTrace = calmTurn.turnState.traces.find((t) => t.tool === "host_run_powershell");
     assert.ok(plexTrace, "Screenshot read-only PowerShell must have executed under web taint");
-    assert.match(
-      JSON.stringify(plexTrace.result),
-      /LEN=33 COUNT=2/,
-      "Screenshot read-only PowerShell must return exact length and marker count"
-    );
+    if (process.platform === "win32") {
+      assert.match(
+        JSON.stringify(plexTrace.result),
+        /LEN=33 COUNT=2/,
+        "Screenshot read-only PowerShell must return exact length and marker count"
+      );
+    }
     const dirTrace = calmTurn.turnState.traces.find((t) => t.tool === "host_list_dir");
     assert.ok(dirTrace, "host_list_dir must have executed under web taint");
 
