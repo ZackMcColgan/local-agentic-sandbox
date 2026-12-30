@@ -21,10 +21,11 @@ import { JobStore, runAsyncJob, resolveAsyncTimeoutSeconds } from "./jobStore";
 import {
   BrowserManager,
   isBrowserTool,
+  VIEWER_BACKPRESSURE_BUFFER_BYTES,
   type BrowserExecuteMeta,
   type BrowserRequestPolicy,
 } from "./browserManager";
-import type { BrowserProfileMode } from "./browserWorker";
+import type { BrowserProfileMode, LiveInputEvent } from "./browserWorker";
 import {
   executeGitVerb,
   resolveDefaultGitOpsLogPath,
@@ -149,6 +150,9 @@ export function createHostServer(options: HostServerOptions = {}) {
     defaultProfileMode: options.browserDefaultProfileMode,
     defaultHeaded: options.browserDefaultHeaded,
   });
+
+  // Track active live SSE responses so server.stop() terminates cleanly with zero dangling streams.
+  const activeLiveStreams = new Set<() => void>();
 
   // Synchronous /execute calls keyed by ownerKey so POST /jobs/cancel-owner
   // also cancels in-flight direct-executor host_run_powershell process trees.
@@ -383,6 +387,275 @@ export function createHostServer(options: HostServerOptions = {}) {
       return;
     }
 
+    // 3e. GET /browser/live/status route (Browser Live View current status & recent actions)
+    if (req.method === "GET" && url.pathname === "/browser/live/status") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const ownerKey = url.searchParams.get("ownerKey") || undefined;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(browserManager.getLiveStatus(ownerKey)));
+      return;
+    }
+
+    // 3f. GET /browser/live/stream route (CDP Screencast SSE stream; zero CORS; stops cleanly on close)
+    if (req.method === "GET" && url.pathname === "/browser/live/stream") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const ownerKey = url.searchParams.get("ownerKey") || undefined;
+      const parseOptNum = (name: string): number | undefined => {
+        const raw = url.searchParams.get(name);
+        if (!raw) return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : undefined;
+      };
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.flushHeaders?.();
+
+      let closed = false;
+      let viewerHandle: ReturnType<typeof browserManager.subscribeLiveViewer> | null = null;
+      let heartbeatTimer: NodeJS.Timeout | null = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        activeLiveStreams.delete(cleanup);
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        try {
+          viewerHandle?.close();
+        } catch {}
+        viewerHandle = null;
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.end();
+          } catch {}
+        }
+      };
+
+      activeLiveStreams.add(cleanup);
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+
+      viewerHandle = browserManager.subscribeLiveViewer(
+        ownerKey,
+        (eventName, payload) => {
+          if (closed || res.writableEnded || res.destroyed) {
+            cleanup();
+            return false;
+          }
+          // Backpressure drops frames, NEVER actions or state transitions
+          if (
+            eventName === "frame" &&
+            (res.writableNeedDrain || res.writableLength > VIEWER_BACKPRESSURE_BUFFER_BYTES)
+          ) {
+            return false;
+          }
+          try {
+            res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+            return true;
+          } catch {
+            cleanup();
+            return false;
+          }
+        },
+        {
+          fps: parseOptNum("fps"),
+          quality: parseOptNum("quality"),
+          maxWidth: parseOptNum("maxWidth"),
+          maxHeight: parseOptNum("maxHeight"),
+        }
+      );
+
+      heartbeatTimer = setInterval(() => {
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+        try {
+          res.write(`: heartbeat ${Date.now()}\n\n`);
+        } catch {
+          cleanup();
+        }
+      }, 15_000);
+      if (typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+      return;
+    }
+
+    // 3g. POST /browser/live/takeover route (start/end owner takeover, privacy pause, approval badge)
+    if (req.method === "POST" && url.pathname === "/browser/live/takeover") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      req.on("data", (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 64 * 1024) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Payload too large" }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", async () => {
+        let body: {
+          ownerKey?: string;
+          action?: string;
+          reason?: string;
+          credentialPrivacy?: boolean;
+          paused?: boolean;
+          waitingApproval?: boolean;
+          threadId?: string;
+        };
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON body" }));
+          return;
+        }
+
+        const action = typeof body.action === "string" ? body.action.trim() : "";
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
+        try {
+          if (action === "start") {
+            const out = await browserManager.startTakeover(ownerKey, {
+              reason: typeof body.reason === "string" ? body.reason : undefined,
+              credentialPrivacy: body.credentialPrivacy === true,
+              threadId: typeof body.threadId === "string" ? body.threadId : undefined,
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(out));
+            return;
+          }
+          if (action === "end") {
+            const out = await browserManager.endTakeover(ownerKey, {
+              threadId: typeof body.threadId === "string" ? body.threadId : undefined,
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(out));
+            return;
+          }
+          if (action === "privacy") {
+            const out = await browserManager.setLivePrivacy(
+              ownerKey,
+              body.paused === true,
+              typeof body.reason === "string" ? body.reason : undefined
+            );
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify(out));
+            return;
+          }
+          if (action === "approval_state") {
+            browserManager.setWaitingApproval(ownerKey, body.waitingApproval === true);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({ success: true, waitingApproval: body.waitingApproval === true })
+            );
+            return;
+          }
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error:
+                'Invalid takeover action (expected "start", "end", "privacy", or "approval_state")',
+            })
+          );
+        } catch (err: unknown) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              success: false,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+      });
+      return;
+    }
+
+    // 3h. POST /browser/live/input route (CDP Input dispatch during takeover; NEVER logs keystrokes)
+    if (req.method === "POST" && url.pathname === "/browser/live/input") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      req.on("data", (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > 64 * 1024) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Payload too large" }));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", async () => {
+        let body: { ownerKey?: string; event?: LiveInputEvent };
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON body" }));
+          return;
+        }
+        if (!body.event || typeof body.event !== "object" || typeof body.event.kind !== "string") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "event object with kind is required" }));
+          return;
+        }
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
+        const result = await browserManager.dispatchLiveInput(ownerKey, body.event);
+        const status = result.success ? 200 : result.httpStatus || 500;
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result));
+      });
+      return;
+    }
+
     // 4. POST /execute route
     if (req.method === "POST" && url.pathname === "/execute") {
       // PRE-PARSE authentication check: verify before reading body
@@ -482,6 +755,11 @@ export function createHostServer(options: HostServerOptions = {}) {
             error: browserClassification.reason,
           });
           if (browserClassification.code === "CREDENTIAL_FIELD_BLOCKED") {
+            void browserManager.setLivePrivacy(
+              ownerKey,
+              true,
+              "Credential field blocked — live frame paused and blurred for privacy."
+            );
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
@@ -489,6 +767,7 @@ export function createHostServer(options: HostServerOptions = {}) {
                 ok: false,
                 code: browserClassification.code,
                 handoffRequired: true,
+                privacyBlurred: true,
                 error: browserClassification.reason,
               })
             );
@@ -524,6 +803,7 @@ export function createHostServer(options: HostServerOptions = {}) {
 
           if (!approvalToken || typeof approvalToken !== "string" || !approvalToken.trim()) {
             if (isBrowserTool(tool)) {
+              browserManager.setWaitingApproval(ownerKey, true);
               browserManager.appendAuditLog({
                 ts: new Date().toISOString(),
                 threadId: body.browserPolicy?.threadId,
@@ -1047,6 +1327,12 @@ export function createHostServer(options: HostServerOptions = {}) {
       }),
     stop: () =>
       new Promise<void>((resolve) => {
+        for (const closeStream of Array.from(activeLiveStreams)) {
+          try {
+            closeStream();
+          } catch {}
+        }
+        activeLiveStreams.clear();
         cancelAllSyncExecutions();
         jobStore.interruptActive();
         void browserManager.shutdown().finally(() => {

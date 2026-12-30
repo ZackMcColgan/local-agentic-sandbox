@@ -23,8 +23,53 @@ import {
   type BrowserClassificationContext,
   type BrowserElementMetadata,
 } from "./browserClassifier";
-import { resolveDefaultDedicatedProfileDir, type BrowserProfileMode } from "./browserWorker";
+import {
+  clampScreencastOptions,
+  DEFAULT_VIEWPORT,
+  isCredentialPrivacyHandoff,
+  MAX_SCREENCAST_FRAME_BYTES,
+  resolveDefaultDedicatedProfileDir,
+  type BrowserProfileMode,
+  type LiveInputEvent,
+  type ScreencastOptions,
+} from "./browserWorker";
 import { parseAllowedLoopbackPorts } from "./ssrfGuard";
+
+export type BrowserLiveSessionState =
+  "idle" | "agent_acting" | "waiting_approval" | "handoff" | "owner_takeover";
+
+export interface BrowserLiveStatusSnapshot {
+  ownerKey: string;
+  sessionActive: boolean;
+  sessionState: BrowserLiveSessionState;
+  screencastActive: boolean;
+  viewerCount: number;
+  privacyBlurred: boolean;
+  privacyReason?: string;
+  takeoverActive: boolean;
+  handoffActive: boolean;
+  waitingApproval: boolean;
+  url: string | null;
+  title: string;
+  tabId: string | null;
+  headed: boolean;
+  profileMode: BrowserProfileMode;
+  viewportWidth: number;
+  viewportHeight: number;
+  framesSent: number;
+  framesDropped: number;
+  recentActions: BrowserAuditLogEntry[];
+}
+
+export interface BrowserLiveViewerHandle {
+  id: string;
+  ownerKey: string;
+  onEvent: (eventName: string, payload: Record<string, unknown>) => boolean;
+  close: () => void;
+}
+
+export const VIEWER_BACKPRESSURE_BUFFER_BYTES = 128 * 1024;
+const MAX_RECENT_ACTIONS_PER_OWNER = 40;
 
 export const BROWSER_RUNG1_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_navigate",
@@ -165,8 +210,21 @@ interface OwnerSessionState {
   refs: Map<string, BrowserElementMetadata>;
   currentUrl?: string;
   currentDomain?: string;
+  currentTitle: string;
+  currentTabId: string | null;
   activeElementInForm: boolean;
   handoffActive: boolean;
+  takeoverActive: boolean;
+  waitingApproval: boolean;
+  agentActing: boolean;
+  privacyBlurred: boolean;
+  privacyReason?: string;
+  recentActions: BrowserAuditLogEntry[];
+  framesSent: number;
+  framesDropped: number;
+  lastFrameAt: number;
+  screencastActive: boolean;
+  screencastOptions: Required<ScreencastOptions>;
 }
 
 interface PendingRpc {
@@ -327,6 +385,7 @@ export class BrowserManager {
   private readonly defaultHeaded: boolean;
   private readonly sessions = new Map<string, WorkerSession>();
   private readonly ownerStates = new Map<string, OwnerSessionState>();
+  private readonly liveViewers = new Map<string, Set<BrowserLiveViewerHandle>>();
   private readonly crashedRecoveryUrls = new Map<string, string>();
   private readonly reaperTimer: NodeJS.Timeout;
 
@@ -380,12 +439,420 @@ export class BrowserManager {
         allowedDomains: new Set<string>(),
         enforceAllowlist: false,
         refs: new Map<string, BrowserElementMetadata>(),
+        currentTitle: "",
+        currentTabId: null,
         activeElementInForm: false,
         handoffActive: false,
+        takeoverActive: false,
+        waitingApproval: false,
+        agentActing: false,
+        privacyBlurred: false,
+        recentActions: [],
+        framesSent: 0,
+        framesDropped: 0,
+        lastFrameAt: 0,
+        screencastActive: false,
+        screencastOptions: clampScreencastOptions(),
       };
       this.ownerStates.set(owner, state);
     }
     return state;
+  }
+
+  public computeSessionState(ownerKey?: string): BrowserLiveSessionState {
+    const owner = this.normalizeOwner(ownerKey);
+    const hasSession = this.sessions.has(owner);
+    if (!hasSession) return "idle";
+    const state = this.ownerStates.get(owner);
+    if (!state) return "agent_acting";
+    if (state.takeoverActive) return "owner_takeover";
+    if (state.handoffActive) return "handoff";
+    if (state.waitingApproval) return "waiting_approval";
+    return "agent_acting";
+  }
+
+  public getLiveViewerCount(ownerKey?: string): number {
+    if (ownerKey !== undefined) {
+      return this.liveViewers.get(this.normalizeOwner(ownerKey))?.size ?? 0;
+    }
+    let total = 0;
+    for (const set of this.liveViewers.values()) {
+      total += set.size;
+    }
+    return total;
+  }
+
+  public getLiveStatus(ownerKey?: string): BrowserLiveStatusSnapshot {
+    const owner = this.normalizeOwner(ownerKey);
+    const session = this.sessions.get(owner);
+    const state = this.ownerStates.get(owner);
+    const viewerCount = this.liveViewers.get(owner)?.size ?? 0;
+    return {
+      ownerKey: owner,
+      sessionActive: Boolean(session),
+      sessionState: this.computeSessionState(owner),
+      screencastActive: Boolean(session && state?.screencastActive && viewerCount > 0),
+      viewerCount,
+      privacyBlurred: Boolean(state?.privacyBlurred),
+      ...(state?.privacyReason ? { privacyReason: state.privacyReason } : {}),
+      takeoverActive: Boolean(state?.takeoverActive),
+      handoffActive: Boolean(state?.handoffActive),
+      waitingApproval: Boolean(state?.waitingApproval),
+      url: session ? state?.currentUrl || session.lastUrl || null : null,
+      title: session ? state?.currentTitle || "" : "",
+      tabId: session ? (state?.currentTabId ?? null) : null,
+      headed: session ? session.headed : this.defaultHeaded,
+      profileMode: session ? session.profileMode : this.defaultProfileMode,
+      viewportWidth: DEFAULT_VIEWPORT.width,
+      viewportHeight: DEFAULT_VIEWPORT.height,
+      framesSent: state?.framesSent ?? 0,
+      framesDropped: state?.framesDropped ?? 0,
+      recentActions: state ? [...state.recentActions] : [],
+    };
+  }
+
+  private emitToLiveViewers(
+    owner: string,
+    eventName: string,
+    payload: Record<string, unknown>,
+    isFrame = false
+  ): void {
+    const viewers = this.liveViewers.get(owner);
+    if (!viewers || viewers.size === 0) return;
+    const state = this.ownerStates.get(owner);
+    for (const viewer of Array.from(viewers)) {
+      try {
+        const accepted = viewer.onEvent(eventName, payload);
+        if (!accepted && isFrame && state) {
+          state.framesDropped += 1;
+        }
+      } catch {
+        if (isFrame && state) {
+          state.framesDropped += 1;
+        }
+      }
+    }
+  }
+
+  private broadcastLiveState(owner: string): void {
+    if ((this.liveViewers.get(owner)?.size ?? 0) === 0) return;
+    const status = this.getLiveStatus(owner);
+    const { recentActions: _omitActions, ...compactStatus } = status;
+    this.emitToLiveViewers(owner, "state", compactStatus as unknown as Record<string, unknown>);
+  }
+
+  private async syncWorkerScreencast(
+    owner: string,
+    action: "start" | "stop" | "privacy",
+    opts?: { paused?: boolean; reason?: string }
+  ): Promise<void> {
+    const session = this.sessions.get(owner);
+    const state = this.getOrCreateOwnerState(owner);
+    if (!session) {
+      state.screencastActive = false;
+      return;
+    }
+    try {
+      const rpcArgs: Record<string, unknown> = { action };
+      if (action === "start") {
+        rpcArgs.fps = state.screencastOptions.fps;
+        rpcArgs.quality = state.screencastOptions.quality;
+        rpcArgs.maxWidth = state.screencastOptions.maxWidth;
+        rpcArgs.maxHeight = state.screencastOptions.maxHeight;
+      } else if (action === "privacy") {
+        rpcArgs.paused = opts?.paused === true;
+        if (opts?.reason) rpcArgs.reason = opts.reason;
+      }
+      const res = await this.sendRpc(session, "screencast", undefined, rpcArgs);
+      state.screencastActive = res.screencastActive === true;
+      if (typeof res.privacyBlurred === "boolean") {
+        state.privacyBlurred = res.privacyBlurred;
+      }
+    } catch {
+      if (action === "stop") {
+        state.screencastActive = false;
+      }
+    }
+    this.broadcastLiveState(owner);
+  }
+
+  public subscribeLiveViewer(
+    ownerKey: string | undefined,
+    onEvent: (eventName: string, payload: Record<string, unknown>) => boolean,
+    options?: ScreencastOptions
+  ): BrowserLiveViewerHandle {
+    const owner = this.normalizeOwner(ownerKey);
+    const state = this.getOrCreateOwnerState(owner);
+    if (options) {
+      state.screencastOptions = clampScreencastOptions(options);
+    }
+
+    let bucket = this.liveViewers.get(owner);
+    if (!bucket) {
+      bucket = new Set<BrowserLiveViewerHandle>();
+      this.liveViewers.set(owner, bucket);
+    }
+
+    let closed = false;
+    const handle: BrowserLiveViewerHandle = {
+      id: `viewer-${crypto.randomUUID()}`,
+      ownerKey: owner,
+      onEvent,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        const currentBucket = this.liveViewers.get(owner);
+        if (currentBucket) {
+          currentBucket.delete(handle);
+          if (currentBucket.size === 0) {
+            this.liveViewers.delete(owner);
+            const curState = this.ownerStates.get(owner);
+            if (curState) {
+              curState.screencastActive = false;
+            }
+            // Immediately stop CDP screencast when last viewer closes (zero frame/CPU leak)
+            void this.syncWorkerScreencast(owner, "stop");
+          }
+        }
+      },
+    };
+
+    const wasEmpty = bucket.size === 0;
+    bucket.add(handle);
+
+    // Send initial full status snapshot including recent audit actions
+    try {
+      const snapshot = this.getLiveStatus(owner);
+      onEvent("state", snapshot as unknown as Record<string, unknown>);
+    } catch {}
+
+    // Stream ONLY when a viewer is open AND a browser session is active
+    if (this.sessions.has(owner) && (wasEmpty || !state.screencastActive)) {
+      if (state.privacyBlurred) {
+        void this.syncWorkerScreencast(owner, "privacy", {
+          paused: true,
+          reason: state.privacyReason,
+        });
+      } else {
+        void this.syncWorkerScreencast(owner, "start");
+      }
+    }
+
+    return handle;
+  }
+
+  public setWaitingApproval(ownerKey: string | undefined, waiting: boolean): void {
+    const owner = this.normalizeOwner(ownerKey);
+    const state = this.getOrCreateOwnerState(owner);
+    if (state.waitingApproval === waiting) return;
+    state.waitingApproval = waiting;
+    this.broadcastLiveState(owner);
+  }
+
+  public async setLivePrivacy(
+    ownerKey: string | undefined,
+    paused: boolean,
+    reason?: string
+  ): Promise<{ success: boolean; privacyBlurred: boolean; privacyReason?: string }> {
+    const owner = this.normalizeOwner(ownerKey);
+    const state = this.getOrCreateOwnerState(owner);
+    state.privacyBlurred = paused;
+    state.privacyReason = paused
+      ? reason?.trim() || "Screencast paused and blurred during credential entry handoff."
+      : undefined;
+    if (this.sessions.has(owner)) {
+      await this.syncWorkerScreencast(owner, "privacy", {
+        paused,
+        reason: state.privacyReason,
+      });
+    } else {
+      this.broadcastLiveState(owner);
+    }
+    return {
+      success: true,
+      privacyBlurred: state.privacyBlurred,
+      ...(state.privacyReason ? { privacyReason: state.privacyReason } : {}),
+    };
+  }
+
+  public async startTakeover(
+    ownerKey: string | undefined,
+    opts?: { reason?: string; credentialPrivacy?: boolean; threadId?: string }
+  ): Promise<Record<string, unknown>> {
+    const owner = this.normalizeOwner(ownerKey);
+    const session = this.sessions.get(owner);
+    const state = this.getOrCreateOwnerState(owner);
+
+    const reason =
+      opts?.reason?.trim() ||
+      "Owner took over the browser session. Use mouse/keyboard in the Live View or headed window, then click Resume.";
+    const privacy =
+      opts?.credentialPrivacy === true || isCredentialPrivacyHandoff(undefined, reason);
+
+    state.takeoverActive = true;
+    state.handoffActive = true;
+    state.agentActing = false;
+    state.waitingApproval = false;
+    if (privacy) {
+      state.privacyBlurred = true;
+      state.privacyReason = "Screencast paused and blurred during credential entry handoff.";
+    }
+
+    let workerRes: Record<string, unknown> | undefined;
+    if (session) {
+      try {
+        workerRes = await this.sendRpc(session, "tool", "browser_session", {
+          op: "handoff",
+          reason,
+          credentialPrivacy: privacy,
+        });
+        if (typeof workerRes.url === "string") state.currentUrl = workerRes.url;
+        if (typeof workerRes.title === "string") state.currentTitle = workerRes.title;
+        if (typeof workerRes.tabId === "string") state.currentTabId = workerRes.tabId;
+        if (workerRes.privacyBlurred === true) {
+          state.privacyBlurred = true;
+        }
+      } catch {}
+    }
+
+    // Audit log records takeover_start, NEVER keystrokes
+    this.appendAuditLog({
+      ts: new Date().toISOString(),
+      threadId: opts?.threadId,
+      ownerKey: owner,
+      sessionId: session?.sessionId,
+      tool: "browser_live",
+      action: "takeover_start",
+      domain: state.currentDomain,
+      url: state.currentUrl,
+      gated: false,
+      decision: "approved",
+      outcome: "ok",
+    });
+
+    this.broadcastLiveState(owner);
+
+    return {
+      success: true,
+      takeoverActive: true,
+      sessionActive: Boolean(session),
+      sessionState: this.computeSessionState(owner),
+      privacyBlurred: state.privacyBlurred,
+      ...(state.privacyReason ? { privacyReason: state.privacyReason } : {}),
+      url: state.currentUrl || null,
+      title: state.currentTitle,
+      ...(workerRes ? { result: workerRes } : {}),
+    };
+  }
+
+  public async endTakeover(
+    ownerKey: string | undefined,
+    opts?: { threadId?: string }
+  ): Promise<Record<string, unknown>> {
+    const owner = this.normalizeOwner(ownerKey);
+    const session = this.sessions.get(owner);
+    const state = this.getOrCreateOwnerState(owner);
+
+    state.takeoverActive = false;
+    state.handoffActive = false;
+    state.privacyBlurred = false;
+    state.privacyReason = undefined;
+
+    let workerRes: Record<string, unknown> | undefined;
+    if (session) {
+      try {
+        workerRes = await this.sendRpc(session, "tool", "browser_session", {
+          op: "resume",
+        });
+        if (typeof workerRes.url === "string") state.currentUrl = workerRes.url;
+        if (typeof workerRes.title === "string") state.currentTitle = workerRes.title;
+        if (typeof workerRes.tabId === "string") state.currentTabId = workerRes.tabId;
+      } catch {}
+      if ((this.liveViewers.get(owner)?.size ?? 0) > 0) {
+        await this.syncWorkerScreencast(owner, "start");
+      }
+    }
+
+    // Audit log records takeover_end, NEVER keystrokes
+    this.appendAuditLog({
+      ts: new Date().toISOString(),
+      threadId: opts?.threadId,
+      ownerKey: owner,
+      sessionId: session?.sessionId,
+      tool: "browser_live",
+      action: "takeover_end",
+      domain: state.currentDomain,
+      url: state.currentUrl,
+      gated: false,
+      decision: "approved",
+      outcome: "ok",
+    });
+
+    this.broadcastLiveState(owner);
+
+    return {
+      success: true,
+      takeoverActive: false,
+      resumed: true,
+      sessionActive: Boolean(session),
+      sessionState: this.computeSessionState(owner),
+      privacyBlurred: false,
+      url: state.currentUrl || null,
+      title: state.currentTitle,
+      ...(workerRes ? { result: workerRes } : {}),
+    };
+  }
+
+  public async dispatchLiveInput(
+    ownerKey: string | undefined,
+    event: LiveInputEvent
+  ): Promise<{
+    success: boolean;
+    httpStatus?: number;
+    kind?: string;
+    privacyBlurred?: boolean;
+    error?: string;
+  }> {
+    const owner = this.normalizeOwner(ownerKey);
+    const session = this.sessions.get(owner);
+    if (!session) {
+      return {
+        success: false,
+        httpStatus: 404,
+        error: "No active browser session for live input.",
+      };
+    }
+    const state = this.getOrCreateOwnerState(owner);
+    if (!state.takeoverActive && !state.handoffActive) {
+      return {
+        success: false,
+        httpStatus: 409,
+        error: "Owner takeover must be active before dispatching mouse/keyboard input.",
+      };
+    }
+
+    try {
+      // NEVER log event payloads or keystrokes to audit log or console
+      const res = await this.sendRpc(session, "input", undefined, { event });
+      if (res.privacyBlurred === true && !state.privacyBlurred) {
+        state.privacyBlurred = true;
+        state.privacyReason =
+          "Credential field focused — live frame paused and blurred for privacy.";
+        this.broadcastLiveState(owner);
+      }
+      return {
+        success: res.success === true,
+        kind: typeof res.kind === "string" ? res.kind : event.kind,
+        privacyBlurred: state.privacyBlurred,
+        ...(typeof res.error === "string" ? { error: res.error } : {}),
+      };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        httpStatus: 500,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   public getAuditLogPath(): string {
@@ -417,6 +884,29 @@ export class BrowserManager {
         ...(entry.error ? { error: entry.error.slice(0, 500) } : {}),
       };
       fs.appendFileSync(this.auditLogPath, `${JSON.stringify(sanitized)}\n`, "utf8");
+      // Keep an in-memory recent action ring buffer per owner for the Live View action feed
+      // (skipping noisy status polls; never storing typed text or keystrokes).
+      if (
+        entry.ownerKey &&
+        entry.ownerKey !== "__system__" &&
+        !(sanitized.tool === "browser_session" && sanitized.action === "status")
+      ) {
+        const ownerState = this.ownerStates.get(entry.ownerKey);
+        if (ownerState) {
+          ownerState.recentActions.push(sanitized);
+          if (ownerState.recentActions.length > MAX_RECENT_ACTIONS_PER_OWNER) {
+            ownerState.recentActions.splice(
+              0,
+              ownerState.recentActions.length - MAX_RECENT_ACTIONS_PER_OWNER
+            );
+          }
+          this.emitToLiveViewers(
+            entry.ownerKey,
+            "action",
+            sanitized as unknown as Record<string, unknown>
+          );
+        }
+      }
     } catch {}
   }
 
@@ -620,6 +1110,64 @@ export class BrowserManager {
           resolveReady();
           continue;
         }
+        if (msg.type === "screencast_frame") {
+          const viewers = this.liveViewers.get(ownerKey);
+          const ownerState = this.ownerStates.get(ownerKey);
+          if (!viewers || viewers.size === 0) {
+            // Defense-in-depth: stop screencast if frames arrive after all viewers closed
+            void this.syncWorkerScreencast(ownerKey, "stop");
+            continue;
+          }
+          if (ownerState?.privacyBlurred) {
+            continue;
+          }
+          const now = Date.now();
+          const minIntervalMs = ownerState
+            ? Math.max(100, Math.floor(1000 / ownerState.screencastOptions.fps))
+            : 125;
+          const approxBytes = typeof msg.bytes === "number" ? msg.bytes : 0;
+          if (
+            approxBytes > MAX_SCREENCAST_FRAME_BYTES ||
+            (ownerState && now - ownerState.lastFrameAt < minIntervalMs - 15)
+          ) {
+            if (ownerState) ownerState.framesDropped += 1;
+            continue;
+          }
+          if (ownerState) {
+            ownerState.screencastActive = true;
+            ownerState.lastFrameAt = now;
+            ownerState.framesSent += 1;
+            if (typeof msg.url === "string" && msg.url) ownerState.currentUrl = msg.url;
+            if (typeof msg.title === "string") ownerState.currentTitle = msg.title;
+            if (typeof msg.tabId === "string") ownerState.currentTabId = msg.tabId;
+          }
+          this.emitToLiveViewers(
+            ownerKey,
+            "frame",
+            {
+              ...msg,
+              sessionState: this.computeSessionState(ownerKey),
+            },
+            true
+          );
+          continue;
+        }
+        if (msg.type === "screencast_status") {
+          const ownerState = this.ownerStates.get(ownerKey);
+          if (ownerState) {
+            ownerState.screencastActive = msg.active === true;
+            if (typeof msg.privacyBlurred === "boolean") {
+              ownerState.privacyBlurred = msg.privacyBlurred;
+            }
+            if (typeof msg.privacyReason === "string") {
+              ownerState.privacyReason = msg.privacyReason;
+            }
+            if (typeof msg.url === "string" && msg.url) ownerState.currentUrl = msg.url;
+            if (typeof msg.title === "string") ownerState.currentTitle = msg.title;
+          }
+          this.broadcastLiveState(ownerKey);
+          continue;
+        }
         const id = typeof msg.id === "string" ? msg.id : "";
         const pending = id ? session.pending.get(id) : undefined;
         if (!pending) continue;
@@ -641,6 +1189,16 @@ export class BrowserManager {
       if (this.sessions.get(ownerKey) === session) {
         this.sessions.delete(ownerKey);
       }
+      const ownerState = this.ownerStates.get(ownerKey);
+      if (ownerState) {
+        ownerState.screencastActive = false;
+        ownerState.agentActing = false;
+        ownerState.takeoverActive = false;
+        ownerState.handoffActive = false;
+        ownerState.privacyBlurred = false;
+        ownerState.privacyReason = undefined;
+      }
+      this.broadcastLiveState(ownerKey);
       if (!session.intentionalClose && session.lastUrl) {
         this.crashedRecoveryUrls.set(ownerKey, session.lastUrl);
       }
@@ -665,7 +1223,7 @@ export class BrowserManager {
 
   private async sendRpc(
     session: WorkerSession,
-    method: "tool" | "shutdown",
+    method: "tool" | "screencast" | "input" | "shutdown",
     tool?: string,
     args?: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
@@ -761,6 +1319,26 @@ export class BrowserManager {
         : this.defaultProfileMode;
     const requestedHeaded: boolean =
       typeof policy?.headed === "boolean" ? policy.headed : this.defaultHeaded;
+
+    // Agent pause invariant: while owner takeover is active, agent browser actions are paused
+    // until the owner clicks Resume (only status, resume, and close are permitted).
+    if (
+      state.takeoverActive &&
+      !(
+        tool === "browser_session" &&
+        (args.op === "status" || args.op === "resume" || args.op === "close")
+      )
+    ) {
+      return {
+        success: false,
+        ok: false,
+        code: "OWNER_TAKEOVER_ACTIVE",
+        status: "handoff",
+        handoffRequired: true,
+        error:
+          "Browser session is under owner takeover. Agent execution is paused until the owner clicks Resume.",
+      };
+    }
 
     // Avoid spawning Chromium for status/close on an idle owner.
     if (tool === "browser_session" && args.op === "status" && !this.sessions.has(owner)) {
@@ -864,6 +1442,14 @@ export class BrowserManager {
       }
 
       session = this.spawnSession(owner, effectiveProfileMode, effectiveHeaded);
+      // If a live viewer is already open for this owner, start screencast on the newly spawned session.
+      if ((this.liveViewers.get(owner)?.size ?? 0) > 0 && !state.privacyBlurred) {
+        void session.ready.then(() => {
+          if ((this.liveViewers.get(owner)?.size ?? 0) > 0 && !state.privacyBlurred) {
+            void this.syncWorkerScreencast(owner, "start");
+          }
+        });
+      }
       const recoveryUrl = this.crashedRecoveryUrls.get(owner);
       if (recoveryUrl) {
         this.crashedRecoveryUrls.delete(owner);
@@ -887,12 +1473,17 @@ export class BrowserManager {
           ? `https://${execMeta.targetDomain}/`
           : undefined;
 
+    state.waitingApproval = false;
+    state.agentActing = true;
+    this.broadcastLiveState(owner);
+
     try {
       const rawResult = await this.sendRpc(session, "tool", tool, {
         ...args,
         _policy: buildWorkerPolicy(session.sessionId, oneTimeApprovedUrl),
       });
       session.lastActivityAt = Date.now();
+      state.agentActing = false;
 
       // Update server-side cached element metadata & page URL for dual-layer classification,
       // then strip internal _refMeta / _activeElementInForm before returning to caller.
@@ -931,8 +1522,56 @@ export class BrowserManager {
           }
         }
       }
+      if (typeof result.title === "string") {
+        state.currentTitle = result.title;
+      }
+      if (typeof result.tabId === "string") {
+        state.currentTabId = result.tabId;
+      }
 
-      state.handoffActive = result.status === "handoff" || result.handoffRequired === true;
+      const wasTakeover = state.takeoverActive;
+      if (tool === "browser_session" && args.op === "resume") {
+        state.handoffActive = false;
+        state.takeoverActive = false;
+        state.privacyBlurred = false;
+        state.privacyReason = undefined;
+        if (wasTakeover) {
+          this.appendAuditLog({
+            ts: new Date().toISOString(),
+            threadId: policy?.threadId,
+            ownerKey: owner,
+            sessionId: session.sessionId,
+            tool: "browser_live",
+            action: "takeover_end",
+            domain: state.currentDomain,
+            url: state.currentUrl,
+            gated: false,
+            decision: "approved",
+            outcome: "ok",
+          });
+        }
+        if ((this.liveViewers.get(owner)?.size ?? 0) > 0) {
+          void this.syncWorkerScreencast(owner, "start");
+        }
+      } else {
+        state.handoffActive = result.status === "handoff" || result.handoffRequired === true;
+        if (
+          result.privacyBlurred === true ||
+          isCredentialPrivacyHandoff(
+            typeof result.code === "string" ? result.code : undefined,
+            typeof result.reason === "string"
+              ? result.reason
+              : typeof result.error === "string"
+                ? result.error
+                : undefined
+          )
+        ) {
+          state.privacyBlurred = true;
+          state.privacyReason = "Screencast paused and blurred during credential entry handoff.";
+        }
+      }
+
+      this.broadcastLiveState(owner);
 
       const outcome: "ok" | "error" | "blocked" =
         result.success === true
@@ -966,6 +1605,8 @@ export class BrowserManager {
       }
       return result;
     } catch (err: unknown) {
+      state.agentActing = false;
+      this.broadcastLiveState(owner);
       const msg = err instanceof Error ? err.message : String(err);
       this.appendAuditLog({
         ts: new Date().toISOString(),
@@ -996,6 +1637,16 @@ export class BrowserManager {
     if (this.sessions.get(session.ownerKey) === session) {
       this.sessions.delete(session.ownerKey);
     }
+    const ownerState = this.ownerStates.get(session.ownerKey);
+    if (ownerState) {
+      ownerState.screencastActive = false;
+      ownerState.agentActing = false;
+      ownerState.takeoverActive = false;
+      ownerState.handoffActive = false;
+      ownerState.privacyBlurred = false;
+      ownerState.privacyReason = undefined;
+    }
+    this.broadcastLiveState(session.ownerKey);
     for (const [id, pending] of session.pending.entries()) {
       session.pending.delete(id);
       clearTimeout(pending.timer);
@@ -1013,7 +1664,10 @@ export class BrowserManager {
     this.crashedRecoveryUrls.delete(owner);
     this.ownerStates.delete(owner);
     const session = this.sessions.get(owner);
-    if (!session) return [];
+    if (!session) {
+      this.broadcastLiveState(owner);
+      return [];
+    }
     const cancelledId = session.sessionId;
     this.terminateSession(session);
     return [cancelledId];
@@ -1048,5 +1702,13 @@ export class BrowserManager {
     for (const session of Array.from(this.sessions.values())) {
       this.terminateSession(session);
     }
+    for (const bucket of Array.from(this.liveViewers.values())) {
+      for (const viewer of Array.from(bucket)) {
+        try {
+          viewer.close();
+        } catch {}
+      }
+    }
+    this.liveViewers.clear();
   }
 }

@@ -76,6 +76,82 @@
       }
     },
     {
+      "method": "GET",
+      "path": "/browser/live/status",
+      "auth": true,
+      "query": ["ownerKey"],
+      "response": {
+        "200": [
+          "ownerKey",
+          "sessionActive",
+          "sessionState",
+          "screencastActive",
+          "viewerCount",
+          "privacyBlurred",
+          "takeoverActive",
+          "handoffActive",
+          "waitingApproval",
+          "url",
+          "title",
+          "tabId",
+          "headed",
+          "profileMode",
+          "viewportWidth",
+          "viewportHeight",
+          "framesSent",
+          "framesDropped",
+          "recentActions"
+        ],
+        "401": ["error"]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/browser/live/stream",
+      "auth": true,
+      "query": ["ownerKey", "fps", "quality", "maxWidth", "maxHeight"],
+      "response": {
+        "200": ["text/event-stream"],
+        "401": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/browser/live/takeover",
+      "auth": true,
+      "request": [
+        "ownerKey",
+        "action",
+        "reason",
+        "credentialPrivacy",
+        "paused",
+        "waitingApproval",
+        "threadId"
+      ],
+      "response": {
+        "200": ["success", "takeoverActive", "sessionState", "privacyBlurred"],
+        "400": ["error"],
+        "401": ["error"],
+        "413": ["error"],
+        "500": ["error"]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/browser/live/input",
+      "auth": true,
+      "request": ["ownerKey", "event"],
+      "response": {
+        "200": ["success", "kind", "privacyBlurred"],
+        "400": ["error"],
+        "401": ["error"],
+        "404": ["error"],
+        "409": ["error"],
+        "413": ["error"],
+        "500": ["error"]
+      }
+    },
+    {
       "method": "POST",
       "path": "/execute",
       "auth": true,
