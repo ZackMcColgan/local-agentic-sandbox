@@ -511,7 +511,7 @@ export function BrowserLivePanel({
     <aside
       data-testid="browser-live-panel"
       aria-label="Browser live view"
-      className="fixed inset-0 z-40 lg:static lg:inset-auto lg:z-auto w-full lg:w-[460px] xl:w-[540px] shrink-0 flex flex-col bg-white dark:bg-zinc-950 border-l border-stone-200 dark:border-zinc-800 h-full overflow-hidden"
+      className="fixed inset-0 z-40 lg:static lg:inset-auto lg:z-auto w-full lg:w-[460px] xl:w-[540px] shrink-0 flex flex-col bg-white dark:bg-black border-l border-stone-200 dark:border-zinc-800 h-full overflow-hidden"
     >
       {/* Header bar */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900 shrink-0">
@@ -614,7 +614,7 @@ export function BrowserLivePanel({
       </div>
 
       {/* URL & Title bar */}
-      <div className="px-3.5 py-2 border-b border-stone-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950 shrink-0 space-y-0.5">
+      <div className="px-3.5 py-2 border-b border-stone-200/80 dark:border-zinc-800 bg-white dark:bg-black shrink-0 space-y-0.5">
         <div className="flex items-center justify-between gap-2">
           <div
             data-testid="browser-live-title"
