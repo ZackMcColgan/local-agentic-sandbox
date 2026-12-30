@@ -59,6 +59,58 @@ export function resolveTurnStatusPhase(input: TurnStatusInput): string | null {
   return TURN_PHASE_PREPARING;
 }
 
+export interface SynthesisFallbackTraceLike {
+  tool?: string;
+  args?: Record<string, unknown>;
+  result?: unknown;
+  isError?: boolean;
+}
+
+function summarizeTraceTarget(args?: Record<string, unknown>): string {
+  if (!args || typeof args !== "object") return "";
+  for (const key of ["path", "file", "filePath", "command", "query", "url", "name", "target"]) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim()) {
+      const cleaned = val.trim().replace(/\s+/g, " ");
+      return cleaned.length > 80 ? `${cleaned.slice(0, 77)}...` : cleaned;
+    }
+  }
+  return "";
+}
+
+/**
+ * Builds usable fallback prose when post-tool synthesis returns empty after retry.
+ * Prefers the model's last substantive narration text; otherwise formats a concise
+ * summary of completed tool traces. Never emits a bare `[Turn incomplete]` dead-end.
+ */
+export function buildSynthesisFallbackText(input: {
+  lastSubstantiveText?: string;
+  traces?: readonly SynthesisFallbackTraceLike[];
+}): string {
+  const substantive = cleanResidualToolTags(input.lastSubstantiveText || "").trim();
+  if (substantive) {
+    return `${substantive}\n\n*(Note: Final summary pass returned empty; showing the last substantive progress update above.)*`;
+  }
+
+  const traces = Array.isArray(input.traces) ? input.traces : [];
+  if (traces.length > 0) {
+    const maxItems = 8;
+    const lines = traces.slice(-maxItems).map((t) => {
+      const toolName = (t.tool || "tool").trim();
+      const target = summarizeTraceTarget(t.args);
+      const outcome = t.isError ? "error" : "ok";
+      return target ? `- ${toolName} (${target}): ${outcome}` : `- ${toolName}: ${outcome}`;
+    });
+    const prefix =
+      traces.length > maxItems
+        ? `Completed ${traces.length} tool calls (final summary pass returned empty; showing latest ${maxItems}):`
+        : `Completed ${traces.length} tool ${traces.length === 1 ? "call" : "calls"} (final summary pass returned empty):`;
+    return `${prefix}\n${lines.join("\n")}\n\nReview the tool traces above or send a follow-up message to continue.`;
+  }
+
+  return "Tool execution finished, though the final summary pass returned empty. Review the tool traces above or send a follow-up message to continue.";
+}
+
 export interface TurnCompletionResult {
   cleanedContent: string;
   turnStatus: "completed" | "incomplete" | undefined;
@@ -67,28 +119,36 @@ export interface TurnCompletionResult {
 
 /**
  * Pure turn completion evaluator implementing Never-Silent Turns (CHAT-1)
- * and message incomplete status flagging (CHAT-3).
+ * and fallback synthesis recovery when tool traces exist.
  */
 export function evaluateTurnCompletion({
   content,
   round,
   maxToolRounds,
   tracesCount,
+  lastSubstantiveText,
+  traces,
 }: {
   content?: string;
   round: number;
   maxToolRounds: number;
   tracesCount: number;
+  lastSubstantiveText?: string;
+  traces?: readonly SynthesisFallbackTraceLike[];
 }): TurnCompletionResult {
   let cleanedContent = cleanResidualToolTags(content || "");
   let turnStatus: "completed" | "incomplete" | undefined = undefined;
 
   if (!cleanedContent) {
-    turnStatus = "incomplete";
     if (round >= maxToolRounds) {
+      turnStatus = "incomplete";
       cleanedContent = `⚠️ [Turn paused: Tool execution limit reached (${round} rounds). Traces captured above; synthesis returned no text.]`;
     } else if (tracesCount > 0) {
-      cleanedContent = `⚠️ [Turn incomplete: Tool execution concluded without synthesis text. Traces captured above.]`;
+      cleanedContent = buildSynthesisFallbackText({
+        lastSubstantiveText,
+        traces,
+      });
+      turnStatus = "completed";
     } else if (content?.trim()) {
       cleanedContent = content.trim();
       turnStatus = undefined;
