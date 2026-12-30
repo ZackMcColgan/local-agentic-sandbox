@@ -2,7 +2,7 @@
 
 This document defines the golden-path test matrix, 2026-12-30 owner screenshot
 regressions, screenshot baselines, and hermetic test-environment latency budgets
-for Sandy's web UI (`web-ui/tests/e2e/delightGoldenPath.spec.ts` and
+for the web UI (`web-ui/tests/e2e/delightGoldenPath.spec.ts` and
 `web-ui/tests/delightRegressions.test.ts`).
 
 ## Latency Budgets (Hermetic Test Environment)
