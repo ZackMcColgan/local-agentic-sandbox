@@ -946,21 +946,25 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("hostVisionLoop.test.ts"),
     tests: ["tests/hostVisionLoop.test.ts"],
   },
-  // Browser lane Rung 1: ephemeral headless Chromium worker, SSRF guard, multimodal chat screenshot stripping
+  // Browser lane Rung 1-2: ephemeral headless Chromium worker, browser_act, approvals, taint, SSRF guard
   {
     match: (p) =>
       p.includes("host-bridge/browserWorker") ||
       p.includes("host-bridge/browserManager") ||
+      p.includes("host-bridge/browserClassifier") ||
       p.includes("host-bridge/ssrfGuard") ||
       p.includes("host-bridge/server") ||
       p.includes("host-bridge/protocol-contract") ||
       p.includes("lib/hostMode") ||
       p.includes("lib/chat/roundLoop") ||
+      p.includes("app/api/host/approvals") ||
+      p.includes("components/chat/approvals") ||
       p.includes("lib/llm/provider") ||
       p.includes("lib/agent/tools") ||
       p.includes("lib/agent/context") ||
-      p.includes("browserLaneRung1.test.ts"),
-    tests: ["tests/browserLaneRung1.test.ts"],
+      p.includes("browserLaneRung1.test.ts") ||
+      p.includes("browserLaneRung2.test.ts"),
+    tests: ["tests/browserLaneRung1.test.ts", "tests/browserLaneRung2.test.ts"],
   },
   // Approval token binding (Board #131): tokens bound to exact tool + payload
   {
