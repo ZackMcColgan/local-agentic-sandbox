@@ -1,7 +1,10 @@
-export const DEFAULT_CHAT_REPEAT_THRESHOLD = 3;
-export const DEFAULT_CHAT_HARD_ROUND_CAP = 40;
+export const DEFAULT_CHAT_REPEAT_NUDGE_THRESHOLD = 4;
+export const DEFAULT_CHAT_REPEAT_THRESHOLD = 8;
+/** Interactive chat turns have no default hard round cap (null = unlimited). */
+export const DEFAULT_CHAT_HARD_ROUND_CAP: number | null = null;
 
 export type ChatLoopGuardReason = "repetition" | "hard-round-cap";
+export type ChatLoopGuardAction = "none" | "nudge" | "pause" | "block";
 
 export interface ChatLoopGuardToolCallLike {
   name?: string;
@@ -14,15 +17,19 @@ export interface ChatLoopGuardToolCallLike {
 
 export interface ChatLoopGuardDecision {
   blocked: boolean;
+  action: ChatLoopGuardAction;
   reason?: ChatLoopGuardReason;
   marker?: string;
+  nudgeMessage?: string;
   repeats?: number;
   rounds?: number;
 }
 
 export interface ChatLoopGuardOptions {
+  repeatNudgeThreshold?: number;
   repeatThreshold?: number;
-  hardRoundCap?: number;
+  /** Explicit round cap override; null/undefined disables hard round capping. */
+  hardRoundCap?: number | null;
   env?: Record<string, string | undefined>;
 }
 
@@ -35,6 +42,21 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return parsed;
 }
 
+function parseOptionalPositiveInt(raw: string | undefined): number | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
+export function resolveChatRepeatNudgeThreshold(
+  env: Record<string, string | undefined> = process.env
+): number {
+  return parsePositiveInt(env.CHAT_REPEAT_NUDGE_THRESHOLD, DEFAULT_CHAT_REPEAT_NUDGE_THRESHOLD);
+}
+
 export function resolveChatRepeatThreshold(
   env: Record<string, string | undefined> = process.env
 ): number {
@@ -43,8 +65,8 @@ export function resolveChatRepeatThreshold(
 
 export function resolveChatHardRoundCap(
   env: Record<string, string | undefined> = process.env
-): number {
-  return parsePositiveInt(env.CHAT_HARD_ROUND_CAP, DEFAULT_CHAT_HARD_ROUND_CAP);
+): number | null {
+  return parseOptionalPositiveInt(env.CHAT_HARD_ROUND_CAP);
 }
 
 function canonicalizeJsonValue(value: unknown): unknown {
@@ -104,43 +126,99 @@ export function canonicalizeChatRoundSignature(input: {
 }
 
 export interface ChatLoopGuard {
+  readonly repeatNudgeThreshold: number;
   readonly repeatThreshold: number;
-  readonly hardRoundCap: number;
+  readonly hardRoundCap: number | null;
   checkHardRoundCap(round: number): ChatLoopGuardDecision;
   recordRound(input: {
     text?: string;
     toolCalls?: readonly ChatLoopGuardToolCallLike[];
   }): ChatLoopGuardDecision;
+  /** Reverts the most recently recorded round (e.g. when pausing for owner approval). */
+  undoLastRound(): void;
+  /** Resets the streak (e.g. when tool outputs change and confirm forward progress). */
+  reset(): void;
 }
 
+interface GuardSnapshot {
+  lastCombinedSignature: string | null;
+  consecutiveSignatureRepeats: number;
+  nudgeSentForStreak: boolean;
+  roundsRecorded: number;
+}
+
+/**
+ * Creates a strictly turn-scoped loop guard. Never stores state across turns
+ * or approval continuations.
+ *
+ * - Interactive chat turns have no default hard round cap (`hardRoundCap: null`).
+ * - Repetition detection matches the combined (normalizedText + toolCalls)
+ *   signature only, so brief repeated narration alongside distinct tool calls
+ *   is never misclassified as a loop.
+ * - First response is a nudge to change approach (`repeatNudgeThreshold`, default 4).
+ * - Terminal block fires only after sustained zero-progress repetition within
+ *   the current turn (`repeatThreshold`, default 8).
+ */
 export function createChatLoopGuard(options: ChatLoopGuardOptions = {}): ChatLoopGuard {
   const env = options.env ?? process.env;
-  const repeatThreshold = Math.max(2, options.repeatThreshold ?? resolveChatRepeatThreshold(env));
-  const hardRoundCap = Math.max(1, options.hardRoundCap ?? resolveChatHardRoundCap(env));
+  const rawRepeatThreshold = options.repeatThreshold ?? resolveChatRepeatThreshold(env);
+  const repeatThreshold = Math.max(2, rawRepeatThreshold);
+  const rawNudgeThreshold =
+    options.repeatNudgeThreshold ??
+    (options.repeatThreshold !== undefined
+      ? Math.max(2, Math.ceil(repeatThreshold / 2))
+      : resolveChatRepeatNudgeThreshold(env));
+  const repeatNudgeThreshold = Math.min(Math.max(2, rawNudgeThreshold), repeatThreshold);
+  const rawHardRoundCap =
+    options.hardRoundCap !== undefined ? options.hardRoundCap : resolveChatHardRoundCap(env);
+  const hardRoundCap =
+    typeof rawHardRoundCap === "number" && Number.isFinite(rawHardRoundCap) && rawHardRoundCap > 0
+      ? Math.max(1, Math.floor(rawHardRoundCap))
+      : null;
 
   let lastCombinedSignature: string | null = null;
   let consecutiveSignatureRepeats = 0;
-  let lastNormalizedText: string | null = null;
-  let consecutiveTextRepeats = 0;
+  let nudgeSentForStreak = false;
+  let roundsRecorded = 0;
+  let previousSnapshot: GuardSnapshot | null = null;
+
+  const captureSnapshot = (): GuardSnapshot => ({
+    lastCombinedSignature,
+    consecutiveSignatureRepeats,
+    nudgeSentForStreak,
+    roundsRecorded,
+  });
+
+  const resetState = (): void => {
+    lastCombinedSignature = null;
+    consecutiveSignatureRepeats = 0;
+    nudgeSentForStreak = false;
+    previousSnapshot = null;
+  };
 
   return {
+    repeatNudgeThreshold,
     repeatThreshold,
     hardRoundCap,
 
     checkHardRoundCap(round: number): ChatLoopGuardDecision {
-      if (round >= hardRoundCap) {
+      if (hardRoundCap !== null && round >= hardRoundCap) {
         return {
-          blocked: true,
+          blocked: false,
+          action: "pause",
           reason: "hard-round-cap",
           rounds: round,
-          marker: `⚠️ [Turn blocked: Hard round cap reached (${hardRoundCap} rounds).]`,
+          marker: `⚠️ [Turn paused: Explicit round limit reached (${hardRoundCap} rounds). Progress is saved above; send a message to continue.]`,
         };
       }
-      return { blocked: false };
+      return { blocked: false, action: "none" };
     },
 
     recordRound(input): ChatLoopGuardDecision {
-      const { normalizedText, combinedSignature } = canonicalizeChatRoundSignature(input);
+      previousSnapshot = captureSnapshot();
+      roundsRecorded += 1;
+
+      const { combinedSignature } = canonicalizeChatRoundSignature(input);
 
       if (combinedSignature) {
         if (combinedSignature === lastCombinedSignature) {
@@ -148,35 +226,54 @@ export function createChatLoopGuard(options: ChatLoopGuardOptions = {}): ChatLoo
         } else {
           lastCombinedSignature = combinedSignature;
           consecutiveSignatureRepeats = 1;
+          nudgeSentForStreak = false;
         }
       } else {
         lastCombinedSignature = null;
         consecutiveSignatureRepeats = 0;
+        nudgeSentForStreak = false;
       }
 
-      if (normalizedText) {
-        if (normalizedText === lastNormalizedText) {
-          consecutiveTextRepeats += 1;
-        } else {
-          lastNormalizedText = normalizedText;
-          consecutiveTextRepeats = 1;
-        }
-      } else {
-        lastNormalizedText = null;
-        consecutiveTextRepeats = 0;
+      // A single-round turn can never trigger repetition blocking or nudging.
+      if (roundsRecorded < 2) {
+        return { blocked: false, action: "none" };
       }
 
-      const maxRepeats = Math.max(consecutiveSignatureRepeats, consecutiveTextRepeats);
-      if (maxRepeats >= repeatThreshold) {
+      if (consecutiveSignatureRepeats >= repeatThreshold && roundsRecorded >= repeatThreshold) {
         return {
           blocked: true,
+          action: "block",
           reason: "repetition",
-          repeats: maxRepeats,
-          marker: `⚠️ [Turn blocked: Repetition loop detected — identical assistant text/tool-call signature repeated ${maxRepeats} consecutive rounds.]`,
+          repeats: consecutiveSignatureRepeats,
+          marker: `⚠️ [Turn blocked: Repetition loop detected — identical assistant text/tool-call signature repeated ${consecutiveSignatureRepeats} consecutive rounds with no progress.]`,
         };
       }
 
-      return { blocked: false };
+      if (consecutiveSignatureRepeats >= repeatNudgeThreshold && !nudgeSentForStreak) {
+        nudgeSentForStreak = true;
+        return {
+          blocked: false,
+          action: "nudge",
+          reason: "repetition",
+          repeats: consecutiveSignatureRepeats,
+          nudgeMessage: `[LOOP CHECK]: You have produced the exact same response and tool calls for ${consecutiveSignatureRepeats} consecutive rounds without new progress. Stop repeating that step and try a different approach, tool, or arguments, or summarize what is blocking you.`,
+        };
+      }
+
+      return { blocked: false, action: "none" };
+    },
+
+    undoLastRound(): void {
+      if (!previousSnapshot) return;
+      lastCombinedSignature = previousSnapshot.lastCombinedSignature;
+      consecutiveSignatureRepeats = previousSnapshot.consecutiveSignatureRepeats;
+      nudgeSentForStreak = previousSnapshot.nudgeSentForStreak;
+      roundsRecorded = previousSnapshot.roundsRecorded;
+      previousSnapshot = null;
+    },
+
+    reset(): void {
+      resetState();
     },
   };
 }

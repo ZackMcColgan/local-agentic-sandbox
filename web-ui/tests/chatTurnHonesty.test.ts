@@ -9,22 +9,43 @@ import { ChatStream } from "../components/ChatStream";
 
 describe("PACKAGE 2 (CHAT-1 & CHAT-3): Never-silent turns & message incomplete status", () => {
   describe("CHAT-1: Ban the canned 'Executed <tools>.' fallback & enforce honest turn completeness", () => {
-    it("never produces 'Executed <tools>.' when tool traces exist but synthesis returned no text", () => {
+    it("never produces 'Executed <tools>.' or [Turn incomplete] dead-end when tool traces exist but synthesis returned no text", () => {
       const result = evaluateTurnCompletion({
         content: "",
         round: 2,
         maxToolRounds: 8,
         tracesCount: 3,
+        lastSubstantiveText: "Inspected src/index.ts and located the config parser.",
       });
 
       assert.notEqual(result.cleanedContent, "Executed workspace_read_file.");
       assert.ok(!result.cleanedContent.startsWith("Executed "));
-      assert.equal(
-        result.cleanedContent,
-        "⚠️ [Turn incomplete: Tool execution concluded without synthesis text. Traces captured above.]"
+      assert.ok(!result.cleanedContent.includes("⚠️ [Turn incomplete:"));
+      assert.ok(
+        result.cleanedContent.includes("Inspected src/index.ts and located the config parser.")
       );
-      assert.equal(result.turnStatus, "incomplete");
-      assert.equal(result.isIncomplete, true);
+      assert.equal(result.turnStatus, "completed");
+      assert.equal(result.isIncomplete, undefined);
+    });
+
+    it("falls back to tool summary when no narration text exists and synthesis returned empty", () => {
+      const result = evaluateTurnCompletion({
+        content: "",
+        round: 2,
+        maxToolRounds: 8,
+        tracesCount: 2,
+        traces: [
+          { tool: "workspace_read_file", args: { path: "src/app.ts" }, isError: false },
+          { tool: "workspace_grep", args: { query: "loopGuard" }, isError: false },
+        ],
+      });
+
+      assert.ok(!result.cleanedContent.startsWith("Executed "));
+      assert.ok(!result.cleanedContent.includes("⚠️ [Turn incomplete:"));
+      assert.ok(result.cleanedContent.includes("workspace_read_file (src/app.ts): ok"));
+      assert.ok(result.cleanedContent.includes("workspace_grep (loopGuard): ok"));
+      assert.equal(result.turnStatus, "completed");
+      assert.equal(result.isIncomplete, undefined);
     });
 
     it("marks turn as incomplete with pause warning when round reaches maxToolRounds and synthesis returned no text", () => {

@@ -188,7 +188,7 @@ test("Empty post-tool synthesis retries once and lands a real summary", async ()
   assert.ok(raw.includes("retrying once"), "retry status event must be emitted");
 });
 
-test("Double-empty synthesis ends honestly: work persisted, resumable stamp, incomplete status", async () => {
+test("Double-empty synthesis falls back to last substantive narration text without [Turn incomplete] dead-end", async () => {
   const toolCall = {
     id: "call-1",
     type: "function",
@@ -208,15 +208,50 @@ test("Double-empty synthesis ends honestly: work persisted, resumable stamp, inc
     completionCount >= 4,
     `retry must fire even when pass 1 is empty (expected >= 4 completions, got ${completionCount})`
   );
-  assert.equal(asst!.status, "incomplete");
-  assert.ok(asst!.content.includes("⚠️ [Turn incomplete:"), "honest incomplete stamp required");
+  assert.equal(asst!.status, "completed");
   assert.ok(
-    /Work persisted above; the summary failed\./.test(asst!.content),
-    `stamp must state work persisted + summary failed, got: ${asst!.content}`
+    !asst!.content.includes("⚠️ [Turn incomplete:"),
+    `must not strand with [Turn incomplete] dead-end, got: ${asst!.content}`
   );
   assert.ok(
-    /resumable|resume this thread/i.test(asst!.content),
-    `stamp must state the thread is resumable, got: ${asst!.content}`
+    asst!.content.includes("Reading patterns first."),
+    `fallback must include the model's last substantive text, got: ${asst!.content}`
+  );
+  assert.ok(raw.includes("retrying once"), "retry status event must be emitted");
+});
+
+test("Double-empty synthesis with no narration falls back to concise tool summary", async () => {
+  const toolCall = {
+    id: "call-1",
+    type: "function",
+    function: { name: "workspace_get_tree", arguments: "{}" },
+  };
+  const script = [
+    { content: "", toolCalls: [toolCall], evalCount: 40 },
+    { content: "" },
+    { content: "" },
+    { content: "" }, // retry also empty
+  ];
+
+  const { asst, raw, completionCount } = await runTurn(script);
+
+  assert.ok(asst, "assistant message must exist");
+  assert.ok(
+    completionCount >= 4,
+    `retry must fire even when pass 1 is empty (expected >= 4 completions, got ${completionCount})`
+  );
+  assert.equal(asst!.status, "completed");
+  assert.ok(
+    !asst!.content.includes("⚠️ [Turn incomplete:"),
+    `must not strand with [Turn incomplete] dead-end, got: ${asst!.content}`
+  );
+  assert.ok(
+    asst!.content.includes("workspace_get_tree"),
+    `fallback must summarize executed tools, got: ${asst!.content}`
+  );
+  assert.ok(
+    !asst!.content.startsWith("Executed "),
+    "must not emit banned 'Executed <tools>.' string"
   );
   assert.ok(raw.includes("retrying once"), "retry status event must be emitted");
 });

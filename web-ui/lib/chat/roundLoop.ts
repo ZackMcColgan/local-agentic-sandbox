@@ -77,6 +77,7 @@ import {
 } from "@/lib/microElision";
 import { evaluateMarkupRound, evaluateZeroTraceTripwire } from "@/lib/toolCallIntegrity";
 import { createChatLoopGuard, type ChatLoopGuardReason } from "@/lib/chat/loopGuard";
+import { buildSynthesisFallbackText } from "@/lib/chatStatus";
 import { verifyEvidenceLinkedSummary } from "@/lib/evidenceLinkedSummaries";
 import {
   evaluateEvidenceCompletion,
@@ -567,7 +568,7 @@ export interface RunChatTurnDeps {
   /** Optional override for TOOL_ROUND_BACKSTOP (defaults to TOOL_ROUND_BACKSTOP). */
   roundBackstop?: number;
   /** Optional override for the chat loop guard hard round cap (defaults to 40). */
-  hardRoundCap?: number;
+  hardRoundCap?: number | null;
   /** Optional override for the chat loop guard repetition threshold (defaults to 3). */
   repeatThreshold?: number;
   /** Opt-in evidence completion gate (backward-compatible default off). */
@@ -1205,6 +1206,13 @@ export async function runChatTurn(
       repeatThreshold: deps.repeatThreshold,
     });
     let loopGuardBlocked: { reason: ChatLoopGuardReason; marker: string } | null = null;
+    let loopGuardPaused: { reason: ChatLoopGuardReason; marker: string } | null = null;
+    let lastToolResultsSignature: string | null = null;
+    const fallbackToolTraces: Array<{
+      tool: string;
+      args?: Record<string, unknown>;
+      isError?: boolean;
+    }> = [];
     let groundingDirectivePending = false;
     let consecutiveFailures = 0;
     let consecutiveMarkupFailures = 0;
@@ -1273,7 +1281,9 @@ export async function runChatTurn(
 
     while (true) {
       if (turnAbortController.signal.aborted) break;
-      if (hostSettings.jobChunkingEnabled) {
+      const hasExplicitChunkBudget =
+        chunkBudget?.maxRounds !== undefined || chunkBudget?.maxDurationMs !== undefined;
+      if (hostSettings.jobChunkingEnabled && hasExplicitChunkBudget) {
         const chunkResult = await handleLiveTurnChunkBudget({
           roundsUsed: round,
           elapsedMs: Date.now() - chunkLoopStartMs,
@@ -1549,6 +1559,13 @@ export async function runChatTurn(
         break;
       }
       const capCheck = chatLoopGuard.checkHardRoundCap(round);
+      if (capCheck.action === "pause" && capCheck.reason && capCheck.marker) {
+        loopGuardPaused = { reason: capCheck.reason, marker: capCheck.marker };
+        honestEndMarker = capCheck.marker;
+        toolLoopStopReason = "loop-guard";
+        await sendEvent({ type: "status", status: capCheck.marker });
+        break;
+      }
       if (capCheck.blocked && capCheck.reason && capCheck.marker) {
         loopGuardBlocked = { reason: capCheck.reason, marker: capCheck.marker };
         toolLoopStopReason = "loop-guard";
@@ -1956,17 +1973,37 @@ export async function runChatTurn(
         break;
       }
 
-      // CHAT-LOOP-GUARD: abort immediately when identical assistant text or
-      // tool-call signature repeats consecutively past the threshold.
+      // CHAT-LOOP-GUARD: turn-scoped repetition check. First response is a nudge
+      // to change approach; terminal block fires only after sustained zero-progress
+      // repetition within the current turn.
       const repeatCheck = chatLoopGuard.recordRound({
         text: fullRoundContent,
         toolCalls,
       });
+      let pendingLoopNudgeDirective = "";
       if (repeatCheck.blocked && repeatCheck.reason && repeatCheck.marker) {
         loopGuardBlocked = { reason: repeatCheck.reason, marker: repeatCheck.marker };
         toolLoopStopReason = "loop-guard";
         await sendEvent({ type: "status", status: repeatCheck.marker });
         break;
+      }
+      if (repeatCheck.action === "nudge" && repeatCheck.nudgeMessage) {
+        await sendEvent({
+          type: "status",
+          status: `Repeating pattern detected (${repeatCheck.repeats} rounds) — nudging model to change approach...`,
+        });
+        if (!toolCalls || toolCalls.length === 0) {
+          conversationMessages.push({
+            role: "assistant",
+            content: fullRoundContent,
+          });
+          appendRoundDirective(repeatCheck.nudgeMessage);
+          groundingDirectivePending = true;
+          lastRoundTools = [];
+          round++;
+          continue;
+        }
+        pendingLoopNudgeDirective = repeatCheck.nudgeMessage;
       }
 
       if (!toolCalls || toolCalls.length === 0) {
@@ -2141,6 +2178,10 @@ export async function runChatTurn(
           bufferedRoundDirectives.push(directive);
         }
       };
+      if (pendingLoopNudgeDirective) {
+        bufferRoundDirective(pendingLoopNudgeDirective);
+      }
+      const roundToolOutcomeParts: string[] = [];
 
       const commitExecutedToolResult = async (params: {
         toolCallId?: string;
@@ -2185,6 +2226,14 @@ export async function runChatTurn(
         }
 
         traces.push(traceItem);
+        try {
+          const rawOutcome = typeof result === "string" ? result : JSON.stringify(result ?? null);
+          roundToolOutcomeParts.push(
+            `${toolName}:${isExecutionError ? "err" : "ok"}:${rawOutcome.slice(0, 512)}`
+          );
+        } catch {
+          roundToolOutcomeParts.push(`${toolName}:${isExecutionError ? "err" : "ok"}`);
+        }
 
         await sendEvent({
           type: "trace",
@@ -2740,6 +2789,7 @@ export async function runChatTurn(
                   content: `Tool \'${toolName}\' is temporarily unavailable (client disconnected or service unreachable). Please proceed without it or explain to the user.`,
                 });
                 emittedToolIndices.add(batch.index);
+                fallbackToolTraces.push({ tool: toolName, args: toolArgs, isError: true });
                 await sendEvent({
                   type: "trace",
                   trace: {
@@ -3340,6 +3390,9 @@ export async function runChatTurn(
       }
 
       if (pausedForApproval) {
+        // Approval waits do not consume rounds and do not count toward repetition/cap checks.
+        round = Math.max(0, round - 1);
+        chatLoopGuard.undoLastRound();
         if (!currentAssistantMessage.content.trim()) {
           const pauseText = `Paused for owner approval: ${approvalPauseReason}`;
           currentAssistantMessage.content = pauseText;
@@ -3350,6 +3403,8 @@ export async function runChatTurn(
       }
 
       if (pausedForBrowserHandoff) {
+        round = Math.max(0, round - 1);
+        chatLoopGuard.undoLastRound();
         if (!currentAssistantMessage.content.trim()) {
           const pauseText = `Paused for browser handoff: ${browserHandoffPauseReason} Complete the action in the browser window, then click Resume to continue.`;
           currentAssistantMessage.content = pauseText;
@@ -3357,6 +3412,14 @@ export async function runChatTurn(
           await sendEvent({ type: "token", token: pauseText });
         }
         break;
+      }
+
+      if (roundToolOutcomeParts.length > 0) {
+        const currentOutcomeSig = roundToolOutcomeParts.join("|");
+        if (lastToolResultsSignature !== null && currentOutcomeSig !== lastToolResultsSignature) {
+          chatLoopGuard.reset();
+        }
+        lastToolResultsSignature = currentOutcomeSig;
       }
 
       if (
@@ -3456,6 +3519,7 @@ export async function runChatTurn(
       !turnAbortController.signal.aborted &&
       !honestEndMarker &&
       !loopGuardBlocked &&
+      !loopGuardPaused &&
       !pausedForApproval &&
       !pausedForBrowserHandoff &&
       hasOutputHeadroomForSynthesis &&
@@ -3675,8 +3739,14 @@ export async function runChatTurn(
       }
     }
 
-    // SYNTHESIS-RETRY: honest end-of-turn stamp for a failed synthesis (retry exhausted).
-    const EMPTY_SYNTHESIS_STAMP = `⚠️ [Turn incomplete: Tool execution concluded without synthesis text. Traces captured above.] Work persisted above; the summary failed. The thread is resumable — resume this thread to continue.`;
+    // SYNTHESIS-RETRY: fallback to last substantive narration or tool summary
+    // when both synthesis passes return empty (never a bare [Turn incomplete] dead-end).
+    const lastNarrationText =
+      roundNarrations.length > 0 ? roundNarrations[roundNarrations.length - 1]?.text || "" : "";
+    const synthesisFallbackText = buildSynthesisFallbackText({
+      lastSubstantiveText: lastNarrationText || carriedToolRoundProse || carriedLengthContent || "",
+      traces: traces.length > 0 ? traces : fallbackToolTraces,
+    });
     // U1: Intermediate tool-round commentary is persisted separately in `roundNarrations`
     // (attached to each round in the timeline), keeping `currentAssistantMessage.content`
     // strictly for the model's closing summary words.
@@ -3701,11 +3771,12 @@ export async function runChatTurn(
             : "";
 
     if (!cleanedContent) {
-      turnStatus = "incomplete";
       if (loopPaused) {
+        turnStatus = "incomplete";
         cleanedContent = `${pauseNote} Traces captured above; synthesis returned no text.`;
-      } else if (traces.length > 0) {
-        cleanedContent = EMPTY_SYNTHESIS_STAMP;
+      } else if (traces.length > 0 || synthesisReturnedEmpty) {
+        cleanedContent = synthesisFallbackText;
+        turnStatus = "completed";
       } else if (currentAssistantMessage.content?.trim()) {
         cleanedContent = currentAssistantMessage.content.trim();
         turnStatus = undefined;
@@ -3718,15 +3789,13 @@ export async function runChatTurn(
       cleanedContent = `${cleanedContent}\n\n${pauseNote}`;
     }
 
-    // SYNTHESIS-RETRY: if BOTH synthesis passes returned no text, the turn ends honestly —
-    // whatever landed above is persisted, status is incomplete, and the stamp says the
-    // summary failed and the thread is resumable (never a silent "completed").
-    if (synthesisReturnedEmpty) {
-      turnStatus = "incomplete";
-      if (!cleanedContent.includes(EMPTY_SYNTHESIS_STAMP)) {
-        cleanedContent = cleanedContent.trim()
-          ? `${cleanedContent}\n\n${EMPTY_SYNTHESIS_STAMP}`
-          : EMPTY_SYNTHESIS_STAMP;
+    // SYNTHESIS-RETRY: if BOTH synthesis passes returned no text, fall back to
+    // the model's last substantive text or a concise tool summary instead of a
+    // bare [Turn incomplete] dead-end.
+    if (synthesisReturnedEmpty && !cleanedContent.trim()) {
+      cleanedContent = synthesisFallbackText;
+      if (!turnStatus) {
+        turnStatus = "completed";
       }
     }
 
@@ -3955,7 +4024,11 @@ export async function runChatTurn(
             blockedReason: loopGuardBlocked.marker,
             loopGuardReason: loopGuardBlocked.reason,
           }
-        : {}),
+        : loopGuardPaused
+          ? {
+              loopGuardReason: loopGuardPaused.reason,
+            }
+          : {}),
       ...(finalCompletionStamp ? { completionStamp: finalCompletionStamp } : {}),
       roundPromptTokens,
       roundGenerationMs: roundGenerationMs.length > 0 ? roundGenerationMs : undefined,

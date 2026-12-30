@@ -101,7 +101,10 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
     return server;
   }
 
-  async function runChunkBudgetTurn(jobChunkingEnabled: boolean) {
+  async function runChunkBudgetTurn(
+    jobChunkingEnabled: boolean,
+    chunkBudget?: { maxRounds?: number }
+  ) {
     const tmpThreadsDir = path.resolve(
       process.cwd(),
       "tmp-chunk-gate-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6)
@@ -147,6 +150,7 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
         id: threadId,
         title: "Chunk Gate Test Thread",
         isTest: true,
+        ...(chunkBudget ? { chunkBudget } : {}),
       } as unknown as Parameters<typeof store.createThread>[0]);
 
       const { NextRequest } = await import("next/server");
@@ -188,8 +192,8 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
     }
   }
 
-  it("(a) switch OFF + turn exceeding budget completes with NO chunk marker and NO handoff file", async () => {
-    const { sseOutput, handoffExists } = await runChunkBudgetTurn(false);
+  it("(a) switch OFF + turn exceeding explicit budget completes with NO chunk marker and NO handoff file", async () => {
+    const { sseOutput, handoffExists } = await runChunkBudgetTurn(false, { maxRounds: 25 });
     assert.equal(
       handoffExists,
       false,
@@ -205,11 +209,28 @@ describe("Phase 2: Chat Route Job Chunking Global Gate", () => {
     );
   });
 
-  it("(b) switch ON + same turn chunks as today", async () => {
-    const { sseOutput } = await runChunkBudgetTurn(true);
+  it("(b) switch ON + explicit chunkBudget chunks as configured", async () => {
+    const { sseOutput } = await runChunkBudgetTurn(true, { maxRounds: 25 });
     assert.ok(
       sseOutput.includes("[[CHUNK_COMPLETE]]"),
-      "SSE output MUST contain [[CHUNK_COMPLETE]] marker when jobChunkingEnabled is true"
+      "SSE output MUST contain [[CHUNK_COMPLETE]] marker when jobChunkingEnabled is true and explicit chunkBudget is set"
+    );
+  });
+
+  it("(b2) switch ON + interactive chat turn with NO explicit chunkBudget does NOT chunk at 25 rounds", async () => {
+    const { sseOutput, handoffExists } = await runChunkBudgetTurn(true);
+    assert.equal(
+      handoffExists,
+      false,
+      "Interactive chat turn without explicit chunkBudget must NOT write a handoff file"
+    );
+    assert.ok(
+      !sseOutput.includes("[[CHUNK_COMPLETE]]"),
+      "Interactive chat turn without explicit chunkBudget must NOT chunk at 25 rounds"
+    );
+    assert.ok(
+      sseOutput.includes("Completed without chunking."),
+      "Interactive chat turn without explicit chunkBudget must complete normally"
     );
   });
 
