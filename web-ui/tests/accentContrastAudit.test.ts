@@ -164,10 +164,14 @@ describe("Design Lock #1: Single emerald (#10b981) accent repo-wide", () => {
   const AMBER_YELLOW_CLASSES =
     /\b(?:[a-z0-9-:\/\[\]]+:)?(?:text|bg|border|ring|stroke|fill|from|to|via)-(?:amber|yellow)-\d{2,3}(?:\/\d+)?\b/g;
 
-  // Genuine host-disconnect indicators are the sole sanctioned amber sites.
+  // Sanctioned amber sites:
+  // 1) Genuine host-disconnect indicators (ChatStream, hostCard)
+  // 2) Owner-approved 2026-12-30 browser UI mock (ui-mock.png): paused/approval status dot & PAUSED badge
   const DISCONNECT_AMBER_ALLOWLIST = new Set([
     "components/ChatStream.tsx",
     "components/settings/hostCard.ts",
+    "components/BrowserLivePanel.tsx",
+    "components/browser/BrowserDockPill.tsx",
   ]);
 
   it("contains zero blue/sky/cyan/indigo/purple/violet accent classes across web-ui/components and web-ui/app", () => {

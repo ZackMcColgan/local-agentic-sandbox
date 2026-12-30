@@ -141,3 +141,30 @@ html[data-theme="light"] .surface-card {
     animation: none;
   }
 }
+
+/* Single-surface browser container queries & progressive <details> disclosure */
+.browser-surface-container {
+  container-type: inline-size;
+}
+
+.browser-history-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.browser-history-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.browser-history-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .browser-history-disclosure::details-content {
+    transition:
+      block-size 0.2s ease,
+      content-visibility 0.2s allow-discrete;
+  }
+}
