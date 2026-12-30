@@ -106,6 +106,9 @@ export interface ViewShellProps {
   onSelectThread: (threadId: string) => void;
   onBackToList: () => void;
   onNewThread: () => void | Promise<void>;
+  onNewTempThread?: () => void;
+  isTemporary?: boolean;
+  onToggleTemporary?: (next: boolean) => void;
   onDeleteThread: (threadId: string) => void | Promise<void>;
   onEnsureThread: (initialTitle: string) => Promise<string | null>;
   onThreadUpdated: (updatedThread: Partial<Thread> & { id: string }) => void;
@@ -204,6 +207,9 @@ export function ViewShell({
   onSelectThread,
   onBackToList,
   onNewThread,
+  onNewTempThread,
+  isTemporary = false,
+  onToggleTemporary,
   onDeleteThread,
   onEnsureThread,
   onThreadUpdated,
@@ -255,6 +261,7 @@ export function ViewShell({
         activeView={activeNavView}
         onNavigate={onNavigate}
         onNewSession={onNewThread}
+        onNewTempSession={onNewTempThread}
         pendingSkillsCount={pendingSkillsCount}
         threads={threads}
         selectedThreadId={selectedThreadId}
@@ -442,6 +449,7 @@ export function ViewShell({
                 activeNavView={activeNavView}
                 onSelectThread={onSelectThread}
                 onNewThread={onNewThread}
+                onNewTempThread={onNewTempThread}
                 onDeleteThread={onDeleteThread}
                 onNavigate={onNavigate}
                 onOpenDrawer={() => onSetDrawerOpen(true)}
@@ -469,7 +477,11 @@ export function ViewShell({
                   agentMode={agentMode}
                   reasoningEffort={reasoningEffort}
                   threadId={currentThread?.id}
-                  threadTitle={currentThread?.title || "New session"}
+                  isTemporary={isTemporary}
+                  onToggleTemporary={onToggleTemporary}
+                  threadTitle={
+                    isTemporary ? "Temporary chat" : currentThread?.title || "New session"
+                  }
                   activeTurn={activeTurn}
                   threadUpdatedAt={threadUpdatedAt ?? currentThread?.updatedAt ?? null}
                   builderActivity={builderActivity ?? currentThread?.builderActivity ?? null}
@@ -510,7 +522,11 @@ export function ViewShell({
                   onOpenDrawer={() => onSetDrawerOpen(true)}
                   onLaunchTask={onLaunchTask}
                   onNewThread={onNewThread}
-                  onDeleteThread={() => currentThread && onDeleteThread(currentThread.id)}
+                  onDeleteThread={() =>
+                    isTemporary
+                      ? onToggleTemporary?.(false)
+                      : currentThread && onDeleteThread(currentThread.id)
+                  }
                   onDeployRun={onDeployRun}
                   onEnsureThread={onEnsureThread}
                   onViewSecurityTelemetry={() => onSetViewMode("security")}

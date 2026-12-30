@@ -1404,6 +1404,8 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/shakeoutFixes.test.ts",
       "tests/threadDelete.test.ts",
       "tests/threadDeleteUi.test.ts",
+      "tests/tempModeAndDelete.test.ts",
+      "tests/e2e/tempModeAndDelete.spec.ts",
       "tests/projectsNavAndWorkflow.test.ts",
       "tests/selfDeployWiring.test.ts",
       "tests/threadsDeleteTouch.test.ts",
@@ -1429,6 +1431,17 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/projectMorningReportIntegration.test.ts",
       "tests/projectsViewExtraction.test.ts",
     ],
+  },
+  // Temporary mode & per-thread delete
+  {
+    match: (p) =>
+      p.includes("lib/telemetry") ||
+      p.includes("tempModeAndDelete") ||
+      p.includes("components/ThreadsSidebar") ||
+      p.includes("components/NavigationDrawer") ||
+      p.includes("app/api/threads") ||
+      p.includes("app/api/host/approvals"),
+    tests: ["tests/tempModeAndDelete.test.ts", "tests/e2e/tempModeAndDelete.spec.ts"],
   },
   // Memory profile & durable facts
   {

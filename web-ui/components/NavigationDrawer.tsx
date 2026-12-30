@@ -15,6 +15,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   Trash2,
+  EyeOff,
 } from "lucide-react";
 import { Thread } from "@/lib/threads/threadStore";
 import { deriveThreadDisplayTitle } from "../lib/chatUtils";
@@ -36,6 +37,7 @@ interface NavigationDrawerProps {
   activeView: NavView;
   onNavigate: (view: NavView) => void;
   onNewSession: () => void;
+  onNewTempSession?: () => void;
   pendingSkillsCount?: number;
   threads?: Thread[];
   selectedThreadId?: string | null;
@@ -51,6 +53,7 @@ export function NavigationDrawer({
   activeView,
   onNavigate,
   onNewSession,
+  onNewTempSession,
   pendingSkillsCount = 0,
   threads = [],
   selectedThreadId,
@@ -61,10 +64,13 @@ export function NavigationDrawer({
 }: NavigationDrawerProps) {
   const [actionSheetThread, setActionSheetThread] = useState<Thread | null>(null);
   const [confirmDeleteThread, setConfirmDeleteThread] = useState<Thread | null>(null);
+  const [swipedThreadId, setSwipedThreadId] = useState<string | null>(null);
 
   const lastActiveElementRef = useRef<HTMLElement | null>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartThreadIdRef = useRef<string | null>(null);
+  const didSwipeRef = useRef<boolean>(false);
   const didLongPressRef = useRef<boolean>(false);
   const confirmDialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -158,6 +164,8 @@ export function NavigationDrawer({
 
   const handleTouchStart = (thread: Thread, e: React.TouchEvent) => {
     didLongPressRef.current = false;
+    didSwipeRef.current = false;
+    touchStartThreadIdRef.current = thread.id;
     const touch = e.touches?.[0];
     touchStartPosRef.current = touch ? { x: touch.clientX, y: touch.clientY } : { x: 0, y: 0 };
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -177,7 +185,8 @@ export function NavigationDrawer({
     if (!touchStartPosRef.current) return;
     const touch = e.touches?.[0];
     if (!touch) return;
-    const deltaX = Math.abs(touch.clientX - touchStartPosRef.current.x);
+    const rawDx = touch.clientX - touchStartPosRef.current.x;
+    const deltaX = Math.abs(rawDx);
     const deltaY = Math.abs(touch.clientY - touchStartPosRef.current.y);
     if (deltaX > 10 || deltaY > 10) {
       if (longPressTimerRef.current) {
@@ -185,14 +194,27 @@ export function NavigationDrawer({
         longPressTimerRef.current = null;
       }
     }
+    if (rawDx < -56 && deltaX > deltaY * 1.4 && touchStartThreadIdRef.current) {
+      didSwipeRef.current = true;
+      setSwipedThreadId(touchStartThreadIdRef.current);
+    } else if (
+      rawDx > 40 &&
+      deltaX > deltaY * 1.4 &&
+      swipedThreadId === touchStartThreadIdRef.current
+    ) {
+      didSwipeRef.current = true;
+      setSwipedThreadId(null);
+    }
   };
 
   const handleTouchEnd = (e?: React.TouchEvent) => {
-    if (e && (e.target as HTMLElement).closest('[data-testid="thread-overflow-btn"]')) return;
+    if (e && (e.target as HTMLElement).closest("button")) return;
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+    touchStartPosRef.current = null;
+    touchStartThreadIdRef.current = null;
   };
 
   if (!isOpen) return null;
@@ -250,7 +272,7 @@ export function NavigationDrawer({
         </div>
 
         {/* 1. Prominent New Session Action */}
-        <div className="px-1 pb-3 shrink-0">
+        <div className="px-1 pb-3 shrink-0 space-y-2">
           <button
             type="button"
             onClick={() => {
@@ -264,6 +286,22 @@ export function NavigationDrawer({
             <Plus className="h-5 w-5 stroke-[2.5]" />
             <span>New session</span>
           </button>
+          {onNewTempSession && (
+            <button
+              type="button"
+              data-testid="new-temp-thread-btn"
+              onClick={() => {
+                onNewTempSession();
+                onClose();
+              }}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-2xl border border-dashed border-stone-400 dark:border-zinc-600 text-stone-800 dark:text-zinc-200 hover:bg-stone-200/60 dark:hover:bg-zinc-800 font-semibold text-xs transition-colors"
+              title="Start a temporary chat that is never saved"
+              aria-label="New temporary chat"
+            >
+              <EyeOff className="h-4 w-4 shrink-0" />
+              <span>Temporary chat</span>
+            </button>
+          )}
         </div>
 
         {/* 2. Destinations Hub */}
@@ -431,23 +469,53 @@ export function NavigationDrawer({
                   onTouchMove={handleTouchMove}
                   onTouchEnd={handleTouchEnd}
                   onTouchCancel={handleTouchEnd}
-                  className={`group relative flex items-center justify-between rounded-2xl px-3.5 py-3 text-xs transition-all min-h-[44px] bg-white dark:bg-[#15151b] surface-card border ${
+                  className={`group relative overflow-hidden rounded-2xl text-xs transition-all min-h-[44px] bg-white dark:bg-[#15151b] surface-card border ${
                     isSelected
                       ? "text-emerald-900 dark:text-emerald-200 font-semibold border-emerald-500/60 dark:border-emerald-500/50"
                       : "text-stone-700 dark:text-stone-200 border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/[0.16]"
                   }`}
                 >
-                  <button
-                    type="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      if (didLongPressRef.current) {
-                        didLongPressRef.current = false;
-                        return;
-                      }
-                      if (onSelectThread) onSelectThread(thread.id);
-                      onClose();
-                    }}
+                  {onDeleteThread && swipedThreadId === thread.id && (
+                    <button
+                      type="button"
+                      data-testid={`swipe-delete-btn-${thread.id}`}
+                      aria-label={`Delete session ${thread.title || "session"}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        lastActiveElementRef.current = e.currentTarget;
+                        setSwipedThreadId(null);
+                        setConfirmDeleteThread(thread);
+                      }}
+                      className="absolute inset-y-0 right-0 z-10 min-w-[76px] px-3 flex flex-col items-center justify-center gap-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      <span>Delete</span>
+                    </button>
+                  )}
+                  <div
+                    className={`flex items-center justify-between px-3.5 py-3 transition-transform duration-150 ${
+                      onDeleteThread && swipedThreadId === thread.id ? "-translate-x-[76px]" : ""
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (didLongPressRef.current) {
+                          didLongPressRef.current = false;
+                          return;
+                        }
+                        if (didSwipeRef.current) {
+                          didSwipeRef.current = false;
+                          return;
+                        }
+                        if (swipedThreadId === thread.id) {
+                          setSwipedThreadId(null);
+                          return;
+                        }
+                        if (onSelectThread) onSelectThread(thread.id);
+                        onClose();
+                      }}
                     onKeyDown={(e) => {
                       if (e.key === "Delete" || e.key === "Backspace") {
                         e.preventDefault();
@@ -508,6 +576,7 @@ export function NavigationDrawer({
                         <MoreHorizontal className="h-4 w-4" />
                       </button>
                     )}
+                    </div>
                   </div>
                 </div>
               );
@@ -650,10 +719,10 @@ export function NavigationDrawer({
                   {confirmDeleteThread.taskId &&
                   (confirmDeleteThread.id === `thread-${confirmDeleteThread.taskId}` ||
                     confirmDeleteThread.id.startsWith("thread-task-"))
-                    ? "All messages and the task checkpoint for this session will be removed."
+                    ? "All messages and the task checkpoint for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."
                     : confirmDeleteThread.taskId
-                      ? "All messages for this session will be removed. The task checkpoint is retained and the task will be marked cancelled."
-                      : "All messages for this session will be removed."}
+                      ? "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries. The task checkpoint is retained and the task will be marked cancelled."
+                      : "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."}
                 </p>
               </div>
             </div>

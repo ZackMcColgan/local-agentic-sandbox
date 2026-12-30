@@ -307,6 +307,30 @@ export function createHostServer(options: HostServerOptions = {}) {
       return;
     }
 
+    // 3c-2. DELETE /browser-ops/logs route (per-thread audit log purge)
+    if (req.method === "DELETE" && url.pathname === "/browser-ops/logs") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const threadId = (url.searchParams.get("threadId") || "").trim();
+      if (!threadId || !/^[a-zA-Z0-9._-]+$/.test(threadId)) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Valid threadId query parameter is required" }));
+        return;
+      }
+
+      const result = browserManager.purgeAuditLogForThread(threadId);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, threadId, ...result }));
+      return;
+    }
+
     // 3c. GET /browser-ops/logs route
     if (req.method === "GET" && url.pathname === "/browser-ops/logs") {
       const authHeader = req.headers["x-host-runner-secret"];
@@ -337,6 +361,30 @@ export function createHostServer(options: HostServerOptions = {}) {
 
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ logs }));
+      return;
+    }
+
+    // 3c-2. DELETE /browser-ops/logs route (per-thread audit log purge)
+    if (req.method === "DELETE" && url.pathname === "/browser-ops/logs") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const threadId = (url.searchParams.get("threadId") || "").trim();
+      if (!threadId || !/^[a-zA-Z0-9._-]+$/.test(threadId)) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Valid threadId query parameter is required" }));
+        return;
+      }
+
+      const result = browserManager.purgeAuditLogForThread(threadId);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, threadId, ...result }));
       return;
     }
 
@@ -713,6 +761,24 @@ export function createHostServer(options: HostServerOptions = {}) {
           typeof body.ownerKey === "string" && body.ownerKey.trim()
             ? body.ownerKey.trim()
             : undefined;
+        const isTemporaryBrowserPolicy =
+          body.browserPolicy?.temporary === true ||
+          (typeof ownerKey === "string" && ownerKey.startsWith("temp-")) ||
+          (typeof body.browserPolicy?.threadId === "string" &&
+            body.browserPolicy.threadId.startsWith("temp-"));
+        const skipBrowserAuditLog =
+          isTemporaryBrowserPolicy || body.browserPolicy?.skipAuditLog === true;
+        if (isTemporaryBrowserPolicy && body.browserPolicy) {
+          body.browserPolicy.profileMode = "ephemeral";
+          body.browserPolicy.skipAuditLog = true;
+          body.browserPolicy.temporary = true;
+        } else if (isTemporaryBrowserPolicy) {
+          body.browserPolicy = {
+            profileMode: "ephemeral",
+            skipAuditLog: true,
+            temporary: true,
+          };
+        }
 
         // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of approvals.
         const profileDenylist = checkBrowserProfilePathDenylist(tool, toolArgs);
@@ -744,22 +810,24 @@ export function createHostServer(options: HostServerOptions = {}) {
         const taintEscalated = Boolean(taintClassification?.isMutating);
 
         if (browserClassification?.hardBlocked) {
-          browserManager.appendAuditLog({
-            ts: new Date().toISOString(),
-            threadId: body.browserPolicy?.threadId,
-            ownerKey: ownerKey || "__default__",
-            sessionId: browserManager.getSessionId(ownerKey),
-            tool,
-            action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
-            domain: browserClassification.targetDomain,
-            url: browserClassification.targetUrl,
-            elementRef: browserClassification.elementRef,
-            elementName: browserClassification.elementName,
-            gated: true,
-            decision: "blocked",
-            outcome: "blocked",
-            error: browserClassification.reason,
-          });
+          if (!skipBrowserAuditLog) {
+            browserManager.appendAuditLog({
+              ts: new Date().toISOString(),
+              threadId: body.browserPolicy?.threadId,
+              ownerKey: ownerKey || "__default__",
+              sessionId: browserManager.getSessionId(ownerKey),
+              tool,
+              action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+              domain: browserClassification.targetDomain,
+              url: browserClassification.targetUrl,
+              elementRef: browserClassification.elementRef,
+              elementName: browserClassification.elementName,
+              gated: true,
+              decision: "blocked",
+              outcome: "blocked",
+              error: browserClassification.reason,
+            });
+          }
           if (browserClassification.code === "CREDENTIAL_FIELD_BLOCKED") {
             void browserManager.setLivePrivacy(
               ownerKey,
@@ -816,22 +884,24 @@ export function createHostServer(options: HostServerOptions = {}) {
           if (!approvalToken || typeof approvalToken !== "string" || !approvalToken.trim()) {
             if (isBrowserTool(tool)) {
               browserManager.setWaitingApproval(ownerKey, true);
-              browserManager.appendAuditLog({
-                ts: new Date().toISOString(),
-                threadId: body.browserPolicy?.threadId,
-                ownerKey: ownerKey || "__default__",
-                sessionId: browserManager.getSessionId(ownerKey),
-                tool,
-                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
-                domain: browserClassification?.targetDomain,
-                url: browserClassification?.targetUrl,
-                elementRef: browserClassification?.elementRef,
-                elementName: browserClassification?.elementName,
-                gated: true,
-                decision: "denied",
-                outcome: "blocked",
-                error: "Missing X-Host-Approval-Id header",
-              });
+              if (!skipBrowserAuditLog) {
+                browserManager.appendAuditLog({
+                  ts: new Date().toISOString(),
+                  threadId: body.browserPolicy?.threadId,
+                  ownerKey: ownerKey || "__default__",
+                  sessionId: browserManager.getSessionId(ownerKey),
+                  tool,
+                  action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                  domain: browserClassification?.targetDomain,
+                  url: browserClassification?.targetUrl,
+                  elementRef: browserClassification?.elementRef,
+                  elementName: browserClassification?.elementName,
+                  gated: true,
+                  decision: "denied",
+                  outcome: "blocked",
+                  error: "Missing X-Host-Approval-Id header",
+                });
+              }
             }
             res.writeHead(403, { "Content-Type": "application/json" });
             res.end(
@@ -865,22 +935,24 @@ export function createHostServer(options: HostServerOptions = {}) {
                     ? "Approval token does not match this tool + payload"
                     : "Approval token invalid (malformed or not issued by the bridge)";
             if (isBrowserTool(tool)) {
-              browserManager.appendAuditLog({
-                ts: new Date().toISOString(),
-                threadId: body.browserPolicy?.threadId,
-                ownerKey: ownerKey || "__default__",
-                sessionId: browserManager.getSessionId(ownerKey),
-                tool,
-                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
-                domain: browserClassification?.targetDomain,
-                url: browserClassification?.targetUrl,
-                elementRef: browserClassification?.elementRef,
-                elementName: browserClassification?.elementName,
-                gated: true,
-                decision: "denied",
-                outcome: "blocked",
-                error: detail,
-              });
+              if (!skipBrowserAuditLog) {
+                browserManager.appendAuditLog({
+                  ts: new Date().toISOString(),
+                  threadId: body.browserPolicy?.threadId,
+                  ownerKey: ownerKey || "__default__",
+                  sessionId: browserManager.getSessionId(ownerKey),
+                  tool,
+                  action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                  domain: browserClassification?.targetDomain,
+                  url: browserClassification?.targetUrl,
+                  elementRef: browserClassification?.elementRef,
+                  elementName: browserClassification?.elementName,
+                  gated: true,
+                  decision: "denied",
+                  outcome: "blocked",
+                  error: detail,
+                });
+              }
             }
             res.writeHead(403, { "Content-Type": "application/json" });
             res.end(
@@ -895,23 +967,25 @@ export function createHostServer(options: HostServerOptions = {}) {
           pruneOldApprovals();
           if (consumedApprovals.has(verification.nonce)) {
             if (isBrowserTool(tool)) {
-              browserManager.appendAuditLog({
-                ts: new Date().toISOString(),
-                threadId: body.browserPolicy?.threadId,
-                ownerKey: ownerKey || "__default__",
-                sessionId: browserManager.getSessionId(ownerKey),
-                tool,
-                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
-                domain: browserClassification?.targetDomain,
-                url: browserClassification?.targetUrl,
-                elementRef: browserClassification?.elementRef,
-                elementName: browserClassification?.elementName,
-                gated: true,
-                approvalNonce: verification.nonce,
-                decision: "denied",
-                outcome: "blocked",
-                error: `Approval ID already consumed: ${verification.nonce}`,
-              });
+              if (!skipBrowserAuditLog) {
+                browserManager.appendAuditLog({
+                  ts: new Date().toISOString(),
+                  threadId: body.browserPolicy?.threadId,
+                  ownerKey: ownerKey || "__default__",
+                  sessionId: browserManager.getSessionId(ownerKey),
+                  tool,
+                  action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                  domain: browserClassification?.targetDomain,
+                  url: browserClassification?.targetUrl,
+                  elementRef: browserClassification?.elementRef,
+                  elementName: browserClassification?.elementName,
+                  gated: true,
+                  approvalNonce: verification.nonce,
+                  decision: "denied",
+                  outcome: "blocked",
+                  error: `Approval ID already consumed: ${verification.nonce}`,
+                });
+              }
             }
             res.writeHead(409, { "Content-Type": "application/json" });
             res.end(
@@ -1022,6 +1096,24 @@ export function createHostServer(options: HostServerOptions = {}) {
           typeof body.ownerKey === "string" && body.ownerKey.trim()
             ? body.ownerKey.trim()
             : undefined;
+        const isTemporaryBrowserPolicy =
+          body.browserPolicy?.temporary === true ||
+          (typeof ownerKey === "string" && ownerKey.startsWith("temp-")) ||
+          (typeof body.browserPolicy?.threadId === "string" &&
+            body.browserPolicy.threadId.startsWith("temp-"));
+        const skipBrowserAuditLog =
+          isTemporaryBrowserPolicy || body.browserPolicy?.skipAuditLog === true;
+        if (isTemporaryBrowserPolicy && body.browserPolicy) {
+          body.browserPolicy.profileMode = "ephemeral";
+          body.browserPolicy.skipAuditLog = true;
+          body.browserPolicy.temporary = true;
+        } else if (isTemporaryBrowserPolicy) {
+          body.browserPolicy = {
+            profileMode: "ephemeral",
+            skipAuditLog: true,
+            temporary: true,
+          };
+        }
 
         // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of approvals.
         const profileDenylist = checkBrowserProfilePathDenylist(tool, toolArgs);

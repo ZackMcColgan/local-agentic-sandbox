@@ -13,6 +13,7 @@ import {
   registerTurnAbortController,
   clearTurnAbortController,
   clearRoundAbortController,
+  isTemporaryThreadId,
 } from "@/lib/threads/threadStore";
 import { ThrottledStreamSnapshot } from "@/lib/streamSnapshot";
 import { buildFileDeliverablesDirective } from "@/lib/threadOutputs";
@@ -142,6 +143,7 @@ export async function POST(req: NextRequest) {
       dispatchSource: requestedDispatchSource,
       evidenceRequired: requestedEvidenceRequired,
       evidenceArtifacts: requestedEvidenceArtifacts,
+      temporary: requestedTemporary,
     } = await req.json();
 
     if (!messages || !Array.isArray(messages)) {
@@ -160,9 +162,23 @@ export async function POST(req: NextRequest) {
 
     const mode: AgentMode = requestedMode || "auto";
 
-    // Initialize OpenTelemetry Distributed Tracer
+    const rawRequestedThreadId =
+      typeof requestedThreadId === "string" && requestedThreadId.trim()
+        ? requestedThreadId.trim()
+        : null;
+    const isTemporary =
+      requestedTemporary === true || isTemporaryThreadId(rawRequestedThreadId);
+    const activeThreadId =
+      rawRequestedThreadId ||
+      (isTemporary ? `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : null);
+    const persistThreadId = isTemporary ? null : activeThreadId;
+
+    // Initialize OpenTelemetry Distributed Tracer (ephemeral in temp mode: no store/OTLP)
     const clientSessionId = req.headers.get("x-session-id") || `turn_${Date.now()}`;
-    const tracer = new TelemetryTracer(clientSessionId);
+    const tracer = new TelemetryTracer(clientSessionId, undefined, undefined, {
+      threadId: persistThreadId ?? undefined,
+      ephemeral: isTemporary,
+    });
     rootSpan = tracer.startSpan("agent.turn", undefined, {
       mode,
       requestedModel: requestedModel || "auto",
@@ -199,22 +215,18 @@ export async function POST(req: NextRequest) {
       requestedReasoning
     );
 
-    const activeThreadId =
-      typeof requestedThreadId === "string" && requestedThreadId.trim()
-        ? requestedThreadId.trim()
-        : null;
     const threadsDir = resolveThreadsDir();
     const threadStore = new ThreadStore(threadsDir);
     let threadData: ChatThreadData | null = null;
     const hostSettings = getHostSettings();
     let threadHostAccess = hostSettings.hostAccessEnabled;
 
-    if (activeThreadId) {
+    if (persistThreadId) {
       try {
-        threadData = await threadStore.getThread(activeThreadId);
+        threadData = await threadStore.getThread(persistThreadId);
         if (!threadData) {
           threadData = threadStore.createThread({
-            id: activeThreadId,
+            id: persistThreadId,
             title: deriveStoredThreadTitle(userPrompt),
             hostAccess: threadHostAccess,
           });
@@ -236,8 +248,8 @@ export async function POST(req: NextRequest) {
               attachments: attachments && attachments.length > 0 ? attachments : undefined,
               timestamp: lastUserMsg.timestamp || new Date().toISOString(),
             };
-            threadStore.addMessage(activeThreadId, userMsgToSave);
-            threadData = await threadStore.getThread(activeThreadId);
+            threadStore.addMessage(persistThreadId, userMsgToSave);
+            threadData = await threadStore.getThread(persistThreadId);
           }
         }
       } catch (err: unknown) {
@@ -249,17 +261,17 @@ export async function POST(req: NextRequest) {
 
       // CHAT-8: keep the thread honestly live while the turn runs so mid-turn
       // GETs do not reconcile it to stopped, and snapshots can surface partial content.
-      activeExecutionSet.add(activeThreadId);
+      activeExecutionSet.add(persistThreadId);
       // CHAT-PRESENCE: register the turn marker before the first token exists, so
       // cross-device watchers see the running turn immediately.
-      markTurnActive(activeThreadId);
-      registeredThreadId = activeThreadId;
+      markTurnActive(persistThreadId);
+      registeredThreadId = persistThreadId;
       registeredThreadsDir = threadsDir;
 
       // Seed initial streaming assistant message immediately so GET /api/threads/[id]
       // never sees a hole while the turn prepares tools/reasoning
       try {
-        threadStore.addMessage(activeThreadId, {
+        threadStore.addMessage(persistThreadId, {
           id: assistantMessageId,
           role: "assistant" as const,
           content: "",
@@ -272,17 +284,17 @@ export async function POST(req: NextRequest) {
         console.warn("[ChatRoute] Warning writing initial streaming placeholder:", seedErr);
       }
       // Stall clock starts at turn execution (not enqueue); mark queued until runChatTurn starts.
-      markTurnQueued(activeThreadId, threadsDir);
+      markTurnQueued(persistThreadId, threadsDir);
     }
 
     // CHAT-8: throttled mid-turn snapshots (status "streaming"), upserted by message id.
     const streamSnapshot = new ThrottledStreamSnapshot(
       threadStore,
-      activeThreadId,
+      persistThreadId,
       assistantMessageId
     );
 
-    const threadOutputsDir = activeThreadId ? path.join(threadsDir, activeThreadId, "files") : null;
+    const threadOutputsDir = persistThreadId ? path.join(threadsDir, persistThreadId, "files") : null;
     if (threadOutputsDir) {
       try {
         fs.mkdirSync(threadOutputsDir, { recursive: true, mode: 0o770 });
@@ -341,7 +353,7 @@ CRITICAL INSTRUCTIONS:
 - FILE EDITING DISCIPLINE (PATCHES, NOT BLOBS):
   - Edit existing files with the patch tools: 'host_replace_string' on the host, 'workspace_patch_file' in the workspace. Reserve 'host_write_file' / 'workspace_write_file' for creating NEW files, or for a deliberate full-file rewrite.
   - Work one file at a time: patch it, run the targeted check for that file, and commit it before editing the next file. Never hold a multi-file rewrite to dump at the end of a turn.
-${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
+${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
 
     let effortDirective = "";
     if (effectiveReasoningEffort === "low") {
@@ -398,12 +410,12 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
     const turnAbortController = new AbortController();
 
     const persistAssistantOnAbort = () => {
-      if (!activeThreadId || turnState.assistantPersisted) return;
+      if (!persistThreadId || turnState.assistantPersisted) return;
       turnState.assistantPersisted = true;
       try {
         const abortedMsg = buildAbortedAssistantMessage({
           assistantMessageId,
-          activeThreadId,
+          activeThreadId: persistThreadId,
           threadsDir,
           turnCreatedFiles: turnState.turnCreatedFiles,
           turnPreImages: turnState.turnPreImages,
@@ -425,14 +437,14 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
           turnMicroElisions: turnState.turnMicroElisions,
           turnReadDedups: turnState.turnReadDedups,
         });
-        threadStore.addMessage(activeThreadId, abortedMsg);
+        threadStore.addMessage(persistThreadId, abortedMsg);
       } catch (err) {
         console.warn("[ChatRoute] Failed to persist aborted assistant message:", err);
       }
     };
 
-    if (activeThreadId) {
-      registerTurnAbortController(activeThreadId, turnAbortController);
+    if (persistThreadId) {
+      registerTurnAbortController(persistThreadId, turnAbortController);
     }
 
     turnAbortController.signal.addEventListener("abort", () => {
@@ -477,6 +489,7 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
       streamLlmChat,
       advertisedTools: ADVERTISED_TOOLS,
       activeThreadId,
+      isTemporary,
       threadsDir,
       threadStore,
       initialThreadData: threadData,
@@ -549,12 +562,12 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
         onSettled: () => {
           if (runTurnStarted || runTurnFinallyRan) return;
           sseWriter.stopHeartbeat();
-          if (activeThreadId) {
-            activeExecutionSet.delete(activeThreadId);
-            clearTurnActive(activeThreadId);
-            clearTurnQueued(activeThreadId, threadsDir);
-            clearTurnAbortController(activeThreadId);
-            clearRoundAbortController(activeThreadId);
+          if (persistThreadId) {
+            activeExecutionSet.delete(persistThreadId);
+            clearTurnActive(persistThreadId);
+            clearTurnQueued(persistThreadId, threadsDir);
+            clearTurnAbortController(persistThreadId);
+            clearRoundAbortController(persistThreadId);
           }
           req.signal.removeEventListener("abort", cleanupClientSignal);
           sseWriter.closeWriterPreStart(1000);
@@ -563,8 +576,8 @@ ${buildFileDeliverablesDirective(activeThreadId, threadsDir)}`;
       }
     );
     turnEnqueued = true;
-    if (activeThreadId) {
-      registerTurnSettledPromise(activeThreadId, turnHandle.settled);
+    if (persistThreadId) {
+      registerTurnSettledPromise(persistThreadId, turnHandle.settled);
     }
 
     return new Response(stream.readable, {

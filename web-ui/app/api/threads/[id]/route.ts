@@ -9,9 +9,12 @@ import {
   clearTurnActive,
   abortActiveTurn,
   resolveThreadsDir,
+  isTemporaryThreadId,
   type Thread,
   type ThreadMessage,
 } from "@/lib/threads/threadStore";
+import { deleteTraceSessionsForThread } from "@/lib/telemetry";
+import { clearThreadHostState, purgeBrowserOpsLogsForThread } from "@/lib/hostMode";
 import { extractTraceError } from "@/lib/activityTimeline";
 import {
   OvernightSupervisor,
@@ -639,12 +642,27 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
     if (!isValidSafeId(id)) {
       return NextResponse.json({ error: "Invalid thread ID" }, { status: 400 });
     }
+    if (isTemporaryThreadId(id)) {
+      abortActiveTurn(id);
+      clearTurnActive(id);
+      activeExecutionSet.delete(id);
+      deleteTraceSessionsForThread(id);
+      clearThreadHostState(id);
+      return NextResponse.json({ success: true, temporary: true, removedTraces: 0, removedBrowserOps: 0 });
+    }
     const thread = await getThreadStore().getThread(id);
     if (thread?.taskId) {
       cancelTask(thread.taskId);
     }
+    const removedTraces = deleteTraceSessionsForThread(id);
+    clearThreadHostState(id);
     const ok = await getThreadStore().deleteThread(id);
-    return NextResponse.json({ success: ok });
+    const opsPurge = await purgeBrowserOpsLogsForThread(id);
+    return NextResponse.json({
+      success: ok,
+      removedTraces,
+      removedBrowserOps: opsPurge.removed,
+    });
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },

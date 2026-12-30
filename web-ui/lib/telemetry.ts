@@ -23,11 +23,18 @@ export interface AgentSpan {
 export interface TraceSession {
   sessionId: string;
   traceId: string;
+  threadId?: string;
   rootSpan?: AgentSpan;
   spans: AgentSpan[];
   startTime: number;
   endTime?: number;
   totalDurationMs?: number;
+}
+
+export interface TelemetryTracerOptions {
+  threadId?: string;
+  /** When true (temporary mode), never stores traces in memory or exports to OTLP. */
+  ephemeral?: boolean;
 }
 
 // In-memory trace store (retains last 50 trace sessions for instant UI query).
@@ -73,13 +80,22 @@ export class TelemetryTracer {
   private sessionId: string;
   private traceId: string;
   private rootSpanId: string;
+  private threadId?: string;
+  private ephemeral: boolean;
 
-  constructor(sessionId?: string, traceId?: string, startTime?: number) {
+  constructor(
+    sessionId?: string,
+    traceId?: string,
+    startTime?: number,
+    options?: TelemetryTracerOptions
+  ) {
     this.sessionId = sessionId || `sess_${Date.now()}`;
     this.traceId = traceId || generateHex(16); // 32 hex chars
     this.rootSpanId = generateHex(8); // 16 hex chars
+    this.threadId = options?.threadId;
+    this.ephemeral = options?.ephemeral === true;
 
-    if (!traceStore.has(this.sessionId)) {
+    if (!this.ephemeral && !traceStore.has(this.sessionId)) {
       // Enforce the documented cap before inserting: evict the oldest session
       // so one bad file cannot take down the rest and memory stays bounded.
       while (traceStore.size >= MAX_TRACE_SESSIONS) {
@@ -88,10 +104,20 @@ export class TelemetryTracer {
       traceStore.set(this.sessionId, {
         sessionId: this.sessionId,
         traceId: this.traceId,
+        ...(this.threadId ? { threadId: this.threadId } : {}),
         spans: [],
         startTime: startTime ?? Date.now(),
       });
+    } else if (!this.ephemeral && this.threadId) {
+      const existing = traceStore.get(this.sessionId);
+      if (existing && !existing.threadId) {
+        existing.threadId = this.threadId;
+      }
     }
+  }
+
+  public isEphemeral(): boolean {
+    return this.ephemeral;
   }
 
   public getSessionId(): string {
@@ -151,7 +177,7 @@ export class TelemetryTracer {
       attributes: { ...attributes },
     };
 
-    const session = traceStore.get(this.sessionId);
+    const session = this.ephemeral ? undefined : traceStore.get(this.sessionId);
     if (session) {
       session.spans.push(spanRecord);
       if (name === "agent.turn") {
@@ -173,8 +199,10 @@ export class TelemetryTracer {
           session.totalDurationMs = Math.max(1, endTime - session.startTime);
         }
 
-        // Asynchronously export to OTLP collector if configured
-        this.exportSpanToOTLP(spanRecord).catch(() => {});
+        // Asynchronously export to OTLP collector if configured (never in ephemeral/temp mode)
+        if (!this.ephemeral) {
+          this.exportSpanToOTLP(spanRecord).catch(() => {});
+        }
 
         return spanRecord;
       },
@@ -256,4 +284,21 @@ export function getAllTraceSessions(): TraceSession[] {
 /** Current number of retained trace sessions (bounded by MAX_TRACE_SESSIONS). */
 export function getTraceStoreSize(): number {
   return traceStore.size;
+}
+
+/**
+ * Deletes all in-memory trace sessions associated with the given threadId
+ * (matching either session.threadId or exact sessionId).
+ */
+export function deleteTraceSessionsForThread(threadId: string): number {
+  const trimmed = typeof threadId === "string" ? threadId.trim() : "";
+  if (!trimmed) return 0;
+  let removed = 0;
+  for (const [key, session] of traceStore) {
+    if (session.threadId === trimmed || session.sessionId === trimmed) {
+      traceStore.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }

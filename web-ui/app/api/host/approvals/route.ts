@@ -13,7 +13,7 @@ import {
   notifyBrowserLiveState,
 } from "@/lib/hostMode";
 import { getHostSettings } from "@/lib/hostSettings";
-import { ThreadStore } from "@/lib/threads/threadStore";
+import { ThreadStore, isTemporaryThreadId } from "@/lib/threads/threadStore";
 
 export async function GET(req: Request) {
   try {
@@ -62,6 +62,7 @@ export async function POST(req: Request) {
       }
       const handoff = consumed.handoff;
       const settings = getHostSettings();
+      const isTempHandoff = isTemporaryThreadId(handoff.threadId);
       const result = await executeHostTool(
         "browser_session",
         { op: "resume" },
@@ -74,9 +75,12 @@ export async function POST(req: Request) {
             allowedDomains: getThreadBrowserDomains(handoff.threadId),
             enforceAllowlist: true,
             threadId: handoff.threadId,
-            profileMode: handoff.profileMode || settings.browserProfileMode,
+            profileMode: isTempHandoff
+              ? "ephemeral"
+              : handoff.profileMode || settings.browserProfileMode,
             headed:
               typeof handoff.headed === "boolean" ? handoff.headed : settings.browserHeadedDefault,
+            ...(isTempHandoff ? { skipAuditLog: true, temporary: true } : {}),
           },
         }
       );
@@ -173,15 +177,20 @@ export async function POST(req: Request) {
       }
     }
 
+    const isTemporaryApproval =
+      isTemporaryThreadId(approval.threadId) || approval.browserPolicy?.temporary === true;
+
     if (allowDomainForSession && approval.targetDomain) {
       grantThreadBrowserDomain(approval.threadId, approval.targetDomain);
       dismissCoalescedDomainApprovals(approval.threadId, approval.targetDomain);
-      try {
-        new ThreadStore().saveBrowserAllowedDomains(
-          approval.threadId,
-          getThreadBrowserDomains(approval.threadId)
-        );
-      } catch {}
+      if (!isTemporaryApproval) {
+        try {
+          new ThreadStore().saveBrowserAllowedDomains(
+            approval.threadId,
+            getThreadBrowserDomains(approval.threadId)
+          );
+        } catch {}
+      }
     }
 
     const isBrowser = BROWSER_TOOL_NAMES.has(approval.tool);
@@ -202,11 +211,14 @@ export async function POST(req: Request) {
           enforceAllowlist: true,
           allowDomainForSession,
           threadId: approval.threadId,
-          profileMode: approval.browserPolicy?.profileMode || settings.browserProfileMode,
+          profileMode: isTemporaryApproval
+            ? "ephemeral"
+            : approval.browserPolicy?.profileMode || settings.browserProfileMode,
           headed:
             typeof approval.browserPolicy?.headed === "boolean"
               ? approval.browserPolicy.headed
               : settings.browserHeadedDefault,
+          ...(isTemporaryApproval ? { skipAuditLog: true, temporary: true } : {}),
         }
       : undefined;
     const coalescedBrowserPolicy = isBrowser

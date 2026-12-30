@@ -38,6 +38,60 @@ import type { ChunkBudgetConfig } from "../jobChunking";
 import { assertValidSafeId, isStrictlyInsideRoot, isValidSafeId } from "../securityHardening";
 import { atomicWriteFile, atomicWriteFileSync } from "../fsAtomic";
 import { getRegistrableDomain, normalizeDomainHost } from "../../../host-bridge/browserClassifier";
+import { deleteTraceSessionsForThread } from "../telemetry";
+
+/** Prefix reserved for ephemeral, non-persisted temporary chat threads. */
+export const TEMPORARY_THREAD_ID_PREFIX = "temp-";
+
+export function isTemporaryThreadId(threadId: string | null | undefined): boolean {
+  return typeof threadId === "string" && threadId.startsWith(TEMPORARY_THREAD_ID_PREFIX);
+}
+
+/**
+ * Atomically removes browser-ops.jsonl entries belonging to a specific threadId
+ * (matching `threadId` or `ownerKey`). Only runs when an explicit logPath is passed
+ * or HOST_BROWSER_AUDIT_LOG_PATH is configured so default/owner logs are never touched
+ * unexpectedly by unit tests.
+ */
+export function purgeLocalBrowserOpsLog(
+  threadId: string,
+  explicitLogPath?: string
+): { removed: number; remaining: number } {
+  const trimmed = typeof threadId === "string" ? threadId.trim() : "";
+  const logPath = explicitLogPath?.trim() || process.env.HOST_BROWSER_AUDIT_LOG_PATH?.trim() || "";
+  if (!trimmed || !logPath || !fs.existsSync(logPath)) {
+    return { removed: 0, remaining: 0 };
+  }
+  let removed = 0;
+  let remaining = 0;
+  try {
+    const raw = fs.readFileSync(logPath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    const kept: string[] = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let matches = false;
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (parsed && (parsed.threadId === trimmed || parsed.ownerKey === trimmed)) {
+          matches = true;
+        }
+      } catch {
+        matches = false;
+      }
+      if (matches) {
+        removed += 1;
+      } else {
+        kept.push(line);
+        remaining += 1;
+      }
+    }
+    if (removed > 0) {
+      atomicWriteFileSync(logPath, kept.length > 0 ? `${kept.join("\n")}\n` : "", 0o660);
+    }
+  } catch {}
+  return { removed, remaining };
+}
 
 import type {
   TurnConversationPreparation,
@@ -1823,7 +1877,7 @@ export class ThreadStore {
   }
 
   saveBrowserAllowedDomains(threadId: string, domains: Iterable<string>): string[] {
-    if (!threadId || !isValidSafeId(threadId)) return [];
+    if (!threadId || !isValidSafeId(threadId) || isTemporaryThreadId(threadId)) return [];
     const thread = this.readRawThreadFile(threadId);
     if (!thread) return [];
     const merged = new Set<string>();
@@ -1906,7 +1960,7 @@ export class ThreadStore {
   }
 
   saveThread(thread: Thread): void {
-    if (deletedThreadIds.has(thread.id)) {
+    if (isTemporaryThreadId(thread.id) || deletedThreadIds.has(thread.id)) {
       return;
     }
     if (!fs.existsSync(this.threadsDir)) {
@@ -1970,6 +2024,9 @@ export class ThreadStore {
     chunkBudget?: ChunkBudgetConfig | null;
   }): Thread {
     const threadId = params.id || `thread-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (isTemporaryThreadId(threadId)) {
+      throw new Error(`Refusing to persist temporary thread ID "${threadId}" in ThreadStore`);
+    }
     deletedThreadIds.delete(threadId);
     const title = params.title || deriveThreadTitle(params.initialPrompt);
     const isProhibitedHostContext = Boolean(params.isSubagent || params.isScheduled);
@@ -2016,7 +2073,7 @@ export class ThreadStore {
   }
 
   addMessage(threadId: string, message: ThreadMessage): Thread | null {
-    if (deletedThreadIds.has(threadId)) {
+    if (isTemporaryThreadId(threadId) || deletedThreadIds.has(threadId)) {
       return null;
     }
     const filePath = this.getFilePath(threadId);
@@ -2301,6 +2358,15 @@ export class ThreadStore {
             } catch {}
           }
         }
+      }
+    }
+
+    // (3) Remove in-memory telemetry traces and explicitly configured local browser-ops entries
+    deleteTraceSessionsForThread(safeId);
+    if (process.env.HOST_BROWSER_AUDIT_LOG_PATH?.trim()) {
+      const purged = purgeLocalBrowserOpsLog(safeId);
+      if (purged.removed > 0) {
+        deletedAny = true;
       }
     }
 

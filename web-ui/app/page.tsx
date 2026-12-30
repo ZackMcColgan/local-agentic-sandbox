@@ -38,6 +38,8 @@ export default function Home() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [isLoadingThreads, setIsLoadingThreads] = useState(true);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [isTempMode, setIsTempMode] = useState(false);
+  const [tempThreadId, setTempThreadId] = useState<string | null>(null);
   const [activeTask, setActiveTask] = useState<TaskManifest | null>(null);
   const [tasks, setTasks] = useState<TaskManifest[]>([]);
   const [morningReport, setMorningReport] = useState<MorningReport | null>(null);
@@ -919,6 +921,8 @@ export default function Home() {
 
   // Actions
   const handleSelectThread = (threadId: string) => {
+    setIsTempMode(false);
+    setTempThreadId(null);
     setSelectedThreadId(threadId);
     setViewMode("unified");
     setActiveNavView("sessions");
@@ -931,13 +935,48 @@ export default function Home() {
   };
 
   const handleBackToList = () => {
+    setIsTempMode(false);
+    setTempThreadId(null);
     setSelectedThreadId(null);
     try {
       window.history.pushState({ threadId: null }, "", window.location.pathname);
     } catch {}
   };
 
+  const handleNewTempThread = () => {
+    const newTempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setSelectedThreadId(null);
+    setActiveTask(null);
+    setMessages([]);
+    setIsTempMode(true);
+    setTempThreadId(newTempId);
+    setViewMode("unified");
+    setActiveNavView("sessions");
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setIsSidebarOpen(false);
+    }
+    try {
+      window.history.pushState({ threadId: null }, "", window.location.pathname);
+    } catch {}
+  };
+
+  const handleToggleTemporary = (next: boolean) => {
+    if (next) {
+      handleNewTempThread();
+      return;
+    }
+    setIsTempMode(false);
+    setTempThreadId(null);
+    setActiveTask(null);
+    setMessages([]);
+    try {
+      window.history.pushState({ threadId: null }, "", window.location.pathname);
+    } catch {}
+  };
+
   const handleNewThread = async () => {
+    setIsTempMode(false);
+    setTempThreadId(null);
     try {
       const res = await fetch("/api/threads", {
         method: "POST",
@@ -972,6 +1011,17 @@ export default function Home() {
   };
 
   const handleDeleteThread = async (threadId: string) => {
+    if (threadId.startsWith("temp-")) {
+      setIsTempMode(false);
+      setTempThreadId(null);
+      setActiveTask(null);
+      setSelectedThreadId(null);
+      setMessages([]);
+      try {
+        window.history.pushState({ threadId: null }, "", window.location.pathname);
+      } catch {}
+      return;
+    }
     try {
       await fetch(`/api/threads/${threadId}`, { method: "DELETE" });
       setThreads((prev) => prev.filter((t) => t.id !== threadId));
@@ -1263,8 +1313,23 @@ export default function Home() {
       onPreviewWorkspaceFile={handlePreviewWorkspaceFile}
       threads={threads}
       isLoadingThreads={isLoadingThreads}
-      selectedThreadId={selectedThreadId}
-      currentThread={currentThread}
+      selectedThreadId={isTempMode ? null : selectedThreadId}
+      isTemporary={isTempMode}
+      currentThread={
+        isTempMode && tempThreadId
+          ? {
+              id: tempThreadId,
+              title: "Temporary chat",
+              status: "active",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              model: selectedModel,
+              reasoningEffort,
+              browserProfileMode: "ephemeral",
+              messages: [],
+            }
+          : currentThread
+      }
       activeTurn={observedActiveTurn}
       threadUpdatedAt={observedThreadUpdatedAt || currentThread?.updatedAt || null}
       builderActivity={
@@ -1288,6 +1353,8 @@ export default function Home() {
       onSelectThread={handleSelectThread}
       onBackToList={handleBackToList}
       onNewThread={handleNewThread}
+      onNewTempThread={handleNewTempThread}
+      onToggleTemporary={handleToggleTemporary}
       onDeleteThread={handleDeleteThread}
       onEnsureThread={handleEnsureThread}
       onThreadUpdated={handleThreadUpdated}

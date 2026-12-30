@@ -116,6 +116,10 @@ export interface BrowserRequestPolicy {
   threadId?: string;
   profileMode?: BrowserProfileMode;
   headed?: boolean;
+  /** When true (temporary mode), suppress browser-ops.jsonl and in-memory recentActions logging. */
+  skipAuditLog?: boolean;
+  /** When true (temporary mode), force ephemeral browser profile and suppress audit logging. */
+  temporary?: boolean;
 }
 
 export interface BrowserAuditLogEntry {
@@ -865,6 +869,67 @@ export class BrowserManager {
     return this.auditLogPath;
   }
 
+  /**
+   * Atomically removes all browser-ops.jsonl entries matching the given threadId
+   * (by `threadId` or `ownerKey` field) and clears in-memory recentActions for that owner.
+   */
+  public purgeAuditLogForThread(threadId: string): { removed: number; remaining: number } {
+    const trimmed = typeof threadId === "string" ? threadId.trim() : "";
+    if (!trimmed) return { removed: 0, remaining: 0 };
+
+    // Clear in-memory recent action history for this owner/thread.
+    const ownerState = this.ownerStates.get(trimmed);
+    if (ownerState) {
+      ownerState.recentActions = [];
+      if (!this.sessions.has(trimmed)) {
+        this.ownerStates.delete(trimmed);
+      }
+    }
+
+    let removed = 0;
+    let remaining = 0;
+    try {
+      if (!this.auditLogPath || !fs.existsSync(this.auditLogPath)) {
+        return { removed: 0, remaining: 0 };
+      }
+      const raw = fs.readFileSync(this.auditLogPath, "utf8");
+      const lines = raw.split(/\r?\n/);
+      const kept: string[] = [];
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let matches = false;
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          if (parsed && (parsed.threadId === trimmed || parsed.ownerKey === trimmed)) {
+            matches = true;
+          }
+        } catch {
+          matches = false;
+        }
+        if (matches) {
+          removed += 1;
+        } else {
+          kept.push(line);
+          remaining += 1;
+        }
+      }
+      if (removed > 0) {
+        const tmpPath = `${this.auditLogPath}.${process.pid}.${Date.now()}.tmp`;
+        const nextContent = kept.length > 0 ? `${kept.join("\n")}\n` : "";
+        fs.writeFileSync(tmpPath, nextContent, "utf8");
+        try {
+          fs.renameSync(tmpPath, this.auditLogPath);
+        } catch {
+          fs.copyFileSync(tmpPath, this.auditLogPath);
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {}
+        }
+      }
+    } catch {}
+    return { removed, remaining };
+  }
+
   public appendAuditLog(entry: BrowserAuditLogEntry): void {
     try {
       const dir = path.dirname(this.auditLogPath);
@@ -1325,8 +1390,11 @@ export class BrowserManager {
     const elementName =
       execMeta?.elementName || (elementRef ? state.refs.get(elementRef)?.name : undefined);
 
-    const requestedProfileMode: BrowserProfileMode =
-      policy?.profileMode === "dedicated" || policy?.profileMode === "ephemeral"
+    const isTemporary = policy?.temporary === true;
+    const skipAuditLog = isTemporary || policy?.skipAuditLog === true;
+    const requestedProfileMode: BrowserProfileMode = isTemporary
+      ? "ephemeral"
+      : policy?.profileMode === "dedicated" || policy?.profileMode === "ephemeral"
         ? policy.profileMode
         : this.defaultProfileMode;
     const requestedHeaded: boolean =
@@ -1366,17 +1434,19 @@ export class BrowserManager {
         profileMode: requestedProfileMode,
         handoffActive: false,
       };
-      this.appendAuditLog({
-        ts: new Date().toISOString(),
-        threadId: policy?.threadId,
-        ownerKey: owner,
-        tool,
-        action: actionName,
-        gated: Boolean(execMeta?.gated),
-        approvalNonce: execMeta?.approvalNonce,
-        decision: execMeta?.approved ? "approved" : "auto_allowed",
-        outcome: "ok",
-      });
+      if (!skipAuditLog) {
+        this.appendAuditLog({
+          ts: new Date().toISOString(),
+          threadId: policy?.threadId,
+          ownerKey: owner,
+          tool,
+          action: actionName,
+          gated: Boolean(execMeta?.gated),
+          approvalNonce: execMeta?.approvalNonce,
+          decision: execMeta?.approved ? "approved" : "auto_allowed",
+          outcome: "ok",
+        });
+      }
       return res;
     }
 
@@ -1386,30 +1456,34 @@ export class BrowserManager {
       const existingSessionId = existing?.sessionId;
       this.ownerStates.delete(owner);
       if (!existing) {
+        if (!skipAuditLog) {
+          this.appendAuditLog({
+            ts: new Date().toISOString(),
+            threadId: policy?.threadId,
+            ownerKey: owner,
+            tool,
+            action: "close",
+            gated: false,
+            decision: "auto_allowed",
+            outcome: "ok",
+          });
+        }
+        return { success: true, status: "closed", closed: true };
+      }
+      await this.closeSessionGracefully(existing);
+      if (!skipAuditLog) {
         this.appendAuditLog({
           ts: new Date().toISOString(),
           threadId: policy?.threadId,
           ownerKey: owner,
+          sessionId: existingSessionId,
           tool,
           action: "close",
           gated: false,
           decision: "auto_allowed",
           outcome: "ok",
         });
-        return { success: true, status: "closed", closed: true };
       }
-      await this.closeSessionGracefully(existing);
-      this.appendAuditLog({
-        ts: new Date().toISOString(),
-        threadId: policy?.threadId,
-        ownerKey: owner,
-        sessionId: existingSessionId,
-        tool,
-        action: "close",
-        gated: false,
-        decision: "auto_allowed",
-        outcome: "ok",
-      });
       return { success: true, status: "closed", closed: true };
     }
 
@@ -1560,7 +1634,7 @@ export class BrowserManager {
         state.takeoverActive = false;
         state.privacyBlurred = false;
         state.privacyReason = undefined;
-        if (wasTakeover) {
+        if (wasTakeover && !skipAuditLog) {
           this.appendAuditLog({
             ts: new Date().toISOString(),
             threadId: policy?.threadId,
@@ -1606,24 +1680,26 @@ export class BrowserManager {
             ? "blocked"
             : "error";
 
-      this.appendAuditLog({
-        ts: new Date().toISOString(),
-        threadId: policy?.threadId,
-        ownerKey: owner,
-        sessionId: session.sessionId,
-        tool,
-        action: actionName,
-        domain: state.currentDomain || navHost || undefined,
-        url: (typeof result.url === "string" ? result.url : navUrl) || undefined,
-        elementRef,
-        elementName,
-        gated: Boolean(execMeta?.gated),
-        approvalNonce: execMeta?.approvalNonce,
-        decision:
-          outcome === "blocked" ? "blocked" : execMeta?.approved ? "approved" : "auto_allowed",
-        outcome,
-        ...(typeof result.error === "string" ? { error: result.error } : {}),
-      });
+      if (!skipAuditLog) {
+        this.appendAuditLog({
+          ts: new Date().toISOString(),
+          threadId: policy?.threadId,
+          ownerKey: owner,
+          sessionId: session.sessionId,
+          tool,
+          action: actionName,
+          domain: state.currentDomain || navHost || undefined,
+          url: (typeof result.url === "string" ? result.url : navUrl) || undefined,
+          elementRef,
+          elementName,
+          gated: Boolean(execMeta?.gated),
+          approvalNonce: execMeta?.approvalNonce,
+          decision:
+            outcome === "blocked" ? "blocked" : execMeta?.approved ? "approved" : "auto_allowed",
+          outcome,
+          ...(typeof result.error === "string" ? { error: result.error } : {}),
+        });
+      }
 
       if (recoveredFromCrash) {
         return { ...result, recoveredFromCrash: true };
@@ -1633,23 +1709,25 @@ export class BrowserManager {
       state.agentActing = false;
       this.broadcastLiveState(owner);
       const msg = err instanceof Error ? err.message : String(err);
-      this.appendAuditLog({
-        ts: new Date().toISOString(),
-        threadId: policy?.threadId,
-        ownerKey: owner,
-        sessionId: session.sessionId,
-        tool,
-        action: actionName,
-        domain: state.currentDomain || navHost || undefined,
-        url: navUrl || state.currentUrl,
-        elementRef,
-        elementName,
-        gated: Boolean(execMeta?.gated),
-        approvalNonce: execMeta?.approvalNonce,
-        decision: execMeta?.approved ? "approved" : "auto_allowed",
-        outcome: "error",
-        error: msg,
-      });
+      if (!skipAuditLog) {
+        this.appendAuditLog({
+          ts: new Date().toISOString(),
+          threadId: policy?.threadId,
+          ownerKey: owner,
+          sessionId: session.sessionId,
+          tool,
+          action: actionName,
+          domain: state.currentDomain || navHost || undefined,
+          url: navUrl || state.currentUrl,
+          elementRef,
+          elementName,
+          gated: Boolean(execMeta?.gated),
+          approvalNonce: execMeta?.approvalNonce,
+          decision: execMeta?.approved ? "approved" : "auto_allowed",
+          outcome: "error",
+          error: msg,
+        });
+      }
       return {
         success: false,
         error: msg || "Browser worker execution error",
