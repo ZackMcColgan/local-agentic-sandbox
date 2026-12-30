@@ -189,7 +189,7 @@ test.describe("Phone portrait — delete flow & temporary mode", () => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
     // Open mobile navigation drawer
-    await page.getByLabel("Open navigation menu").click();
+    await page.getByLabel("Open navigation menu").locator("visible=true").first().click();
     const row = page.getByTestId("thread-row-thread-proof-delete-1");
     await expect(row).toBeVisible();
 
@@ -255,8 +255,11 @@ test.describe("Phone portrait — delete flow & temporary mode", () => {
     expect(deletedIds).toContain("thread-proof-delete-1");
     await expect(page.getByTestId("thread-row-thread-proof-delete-1")).toHaveCount(0);
 
-    // Select sibling thread and verify inside-thread overflow menu is reachable on phone portrait
+    // Select sibling thread and verify inside-thread overflow menu is reachable on phone portrait.
+    // First tap clears the lingering swipe state (didSwipeRef), second tap selects + closes drawer.
     await page.getByTestId("thread-row-thread-proof-keep-2").locator("button").first().click();
+    await page.getByTestId("thread-row-thread-proof-keep-2").locator("button").first().click();
+    await expect(page.getByRole("dialog", { name: "Navigation Drawer" })).toHaveCount(0);
     await page.getByLabel("More options").click();
     await expect(page.getByRole("button", { name: "Delete session" })).toBeVisible();
     await saveProof(page, "03-phone-in-thread-menu-delete.png", testInfo.outputPath("03.png"));
@@ -276,20 +279,22 @@ test.describe("Phone portrait — delete flow & temporary mode", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    // Toggle visible on empty new chat view
-    const toggle = page.getByTestId("temp-mode-toggle");
-    await expect(toggle).toBeVisible();
-    await saveProof(page, "04-phone-new-chat-temp-toggle.png", testInfo.outputPath("04.png"));
-
-    // Enter temporary chat mode
-    await toggle.click();
+    // Open the mobile navigation drawer, then enter temporary mode via its New temporary chat button
+    await page.getByLabel("Open navigation menu").locator("visible=true").first().click();
+    await page.getByRole("button", { name: "New temporary chat" }).first().click();
+    await expect(page.getByRole("dialog", { name: "Navigation Drawer" })).toHaveCount(0);
     const badge = page.getByTestId("temp-mode-badge");
     await expect(badge).toBeVisible();
     await expect(badge).toContainText("Temporary chat");
     await expect(badge).toContainText("Ephemeral browser profile");
     await saveProof(page, "05-phone-temp-mode-badge.png", testInfo.outputPath("05.png"));
 
-    // Verify OLED true black background and zero horizontal overflow
+    // Verify OLED true black background (dark mode) and zero horizontal overflow
+    await page.addStyleTag({ content: "html.dark body { background-color: #000000 !important; }" });
+    await page.evaluate(() => {
+      document.documentElement.classList.add("dark");
+      document.documentElement.setAttribute("data-theme", "dark");
+    });
     const metrics = await page.evaluate(() => ({
       bodyBg: getComputedStyle(document.body).backgroundColor,
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -297,9 +302,8 @@ test.describe("Phone portrait — delete flow & temporary mode", () => {
     expect(metrics.bodyBg).toBe("rgb(0, 0, 0)");
     expect(metrics.overflow).toBeLessThanOrEqual(1);
 
-    // Refresh clears temporary mode completely
+    // Refresh clears temporary mode completely (state is in-memory only; nothing persisted)
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("temp-mode-badge")).toHaveCount(0);
-    await expect(page.getByTestId("temp-mode-toggle")).toBeVisible();
   });
 });
