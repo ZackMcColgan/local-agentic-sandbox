@@ -130,6 +130,7 @@ import {
   cancelHostBridgeOwnerJobs,
   notifyBrowserLiveState,
   type BrowserElementMetadata,
+  type HostApprovalRequest,
 } from "@/lib/hostMode";
 import {
   DEFAULT_IMAGE_STRIP_TRIGGER,
@@ -838,6 +839,9 @@ export async function runChatTurn(
     let webContentTainted = false;
     let pausedForBrowserHandoff = false;
     let browserHandoffPauseReason = "";
+    let pausedForApproval = false;
+    let approvalPauseReason = "";
+    const emittedApprovalIds = new Set<string>();
     const browserRefMeta = new Map<string, BrowserElementMetadata>();
     let currentBrowserUrl: string | undefined;
     let currentBrowserDomain: string | undefined;
@@ -1047,7 +1051,14 @@ export async function runChatTurn(
       }
 
       const entry = consumed.entry;
-      if (entry.webContentTainted || BROWSER_TOOL_NAMES.has(entry.tool)) {
+      const isPassiveContinuationOp =
+        entry.tool === "browser_session" &&
+        (entry.args?.op === "status" || entry.args?.op === "close");
+      const continuationIngestedWeb =
+        BROWSER_TOOL_NAMES.has(entry.tool) &&
+        !isPassiveContinuationOp &&
+        entry.status === "executed";
+      if (entry.webContentTainted || continuationIngestedWeb) {
         webContentTainted = true;
       }
       updateBrowserSnapshotContext(entry.result);
@@ -1061,6 +1072,12 @@ export async function runChatTurn(
         tool: entry.tool,
         ...(entry.result !== undefined ? { result: entry.result } : {}),
         ...(entry.error !== undefined ? { error: entry.error } : {}),
+        ...(entry.coalescedCount && entry.coalescedCount > 1
+          ? { coalescedCount: entry.coalescedCount }
+          : {}),
+        ...(entry.coalescedResults && entry.coalescedResults.length > 0
+          ? { coalescedResults: entry.coalescedResults }
+          : {}),
       };
 
       const lastMsg = conversationMessages[conversationMessages.length - 1];
@@ -2272,6 +2289,28 @@ export async function runChatTurn(
       // lease is released for the duration of the tool batches (30-60s host
       // installs/tests) so a queued turn can dispatch during the wait; the
       // lease re-acquires before the next LLM round.
+      const queuedApprovalEvents: Array<{
+        approval: HostApprovalRequest;
+        notifyTitle: string;
+        notifyBody: string;
+      }> = [];
+      const queueApprovalEvent = (
+        approval: HostApprovalRequest,
+        notifyTitle: string,
+        notifyBody: string
+      ): void => {
+        pausedForApproval = true;
+        if (!approvalPauseReason) {
+          approvalPauseReason = approval.riskReason;
+        }
+        if (
+          !emittedApprovalIds.has(approval.id) &&
+          !queuedApprovalEvents.some((q) => q.approval.id === approval.id)
+        ) {
+          queuedApprovalEvents.push({ approval, notifyTitle, notifyBody });
+        }
+      };
+
       const executeToolBatches = async (): Promise<void> => {
         const emittedToolIndices = new Set<number>();
         try {
@@ -2740,7 +2779,6 @@ export async function runChatTurn(
             if (target.tier === "host") {
               const isBrowser = BROWSER_TOOL_NAMES.has(toolName);
               if (isBrowser) {
-                webContentTainted = true;
                 const browserPolicy = {
                   allowedDomains: getThreadBrowserDomains(hostOwnerKey),
                   enforceAllowlist: true,
@@ -2809,37 +2847,16 @@ export async function runChatTurn(
                       elementRef: browserCheck.elementRef,
                       elementName: browserCheck.elementName,
                       formSummary: browserCheck.formSummary,
-                      webContentTainted: true,
+                      webContentTainted,
                       browserPolicy,
                       ownerKey: hostOwnerKey,
                     }
                   );
-                  notify("host.approval_pending", {
-                    title: "Browser approval needed",
-                    body: approval.riskReason,
-                  }).catch(() => {});
                   void notifyBrowserLiveState(hostOwnerKey, {
                     action: "approval_state",
                     waitingApproval: true,
                   });
-                  await sendEvent({
-                    type: "approval_required",
-                    approval: {
-                      id: approval.id,
-                      threadId: approval.threadId,
-                      tool: toolName,
-                      args: toolArgs,
-                      riskReason: approval.riskReason,
-                      category: approval.category,
-                      targetDomain: approval.targetDomain,
-                      targetUrl: approval.targetUrl,
-                      elementRef: approval.elementRef,
-                      elementName: approval.elementName,
-                      formSummary: approval.formSummary,
-                      createdAt: approval.createdAt,
-                      expiresAt: approval.expiresAt,
-                    },
-                  });
+                  queueApprovalEvent(approval, "Browser approval needed", approval.riskReason);
                   result = {
                     approvalRequired: true,
                     approvalId: approval.id,
@@ -2871,6 +2888,21 @@ export async function runChatTurn(
                       }
                     );
                     updateBrowserSnapshotContext(execRes);
+                    const isPassiveBrowserSessionOp =
+                      toolName === "browser_session" &&
+                      (toolArgs.op === "status" || toolArgs.op === "close");
+                    const hasSnapshotContent =
+                      typeof execRes?.snapshot === "string" && execRes.snapshot.trim().length > 0;
+                    const isPreNavGateBlock =
+                      (execRes?.httpStatus === 403 && execRes?.approvalRequired === true) ||
+                      (execRes?.code === "CROSS_DOMAIN_APPROVAL_REQUIRED" && !hasSnapshotContent);
+                    if (
+                      !isPassiveBrowserSessionOp &&
+                      !isPreNavGateBlock &&
+                      (execRes?.success === true || hasSnapshotContent)
+                    ) {
+                      webContentTainted = true;
+                    }
 
                     if (execRes?.httpStatus === 403 && execRes?.approvalRequired === true) {
                       const approval = createPendingApproval(
@@ -2895,31 +2927,16 @@ export async function runChatTurn(
                               ? execRes.targetUrl
                               : currentBrowserUrl,
                           elementRef: typeof toolArgs.ref === "string" ? toolArgs.ref : undefined,
-                          webContentTainted: true,
+                          webContentTainted,
                           browserPolicy,
                           ownerKey: hostOwnerKey,
                         }
                       );
-                      notify("host.approval_pending", {
-                        title: "Browser approval needed",
-                        body: approval.riskReason,
-                      }).catch(() => {});
-                      await sendEvent({
-                        type: "approval_required",
-                        approval: {
-                          id: approval.id,
-                          threadId: approval.threadId,
-                          tool: toolName,
-                          args: toolArgs,
-                          riskReason: approval.riskReason,
-                          category: approval.category,
-                          targetDomain: approval.targetDomain,
-                          targetUrl: approval.targetUrl,
-                          elementRef: approval.elementRef,
-                          createdAt: approval.createdAt,
-                          expiresAt: approval.expiresAt,
-                        },
+                      void notifyBrowserLiveState(hostOwnerKey, {
+                        action: "approval_state",
+                        waitingApproval: true,
                       });
+                      queueApprovalEvent(approval, "Browser approval needed", approval.riskReason);
                       result = {
                         approvalRequired: true,
                         approvalId: approval.id,
@@ -2947,30 +2964,20 @@ export async function runChatTurn(
                           category: "cross_domain_navigation",
                           targetDomain,
                           targetUrl: execRes.targetUrl,
-                          webContentTainted: true,
+                          webContentTainted,
                           browserPolicy,
                           ownerKey: hostOwnerKey,
                         }
                       );
-                      notify("host.approval_pending", {
-                        title: "Cross-domain navigation approval needed",
-                        body: approval.riskReason,
-                      }).catch(() => {});
-                      await sendEvent({
-                        type: "approval_required",
-                        approval: {
-                          id: approval.id,
-                          threadId: approval.threadId,
-                          tool: "browser_navigate",
-                          args: navArgs,
-                          riskReason: approval.riskReason,
-                          category: approval.category,
-                          targetDomain: approval.targetDomain,
-                          targetUrl: approval.targetUrl,
-                          createdAt: approval.createdAt,
-                          expiresAt: approval.expiresAt,
-                        },
+                      void notifyBrowserLiveState(hostOwnerKey, {
+                        action: "approval_state",
+                        waitingApproval: true,
                       });
+                      queueApprovalEvent(
+                        approval,
+                        "Cross-domain navigation approval needed",
+                        approval.riskReason
+                      );
                       result = {
                         ...execRes,
                         approvalRequired: true,
@@ -3068,26 +3075,13 @@ export async function runChatTurn(
                       ownerKey: hostOwnerKey,
                     }
                   );
-                  notify("host.approval_pending", {
-                    title:
-                      taintEscalated && !check.isDestructive
-                        ? "Host approval needed (web-tainted turn)"
-                        : "Host approval needed",
-                    body: "Tap to review in the sandbox chat.",
-                  }).catch(() => {});
-                  await sendEvent({
-                    type: "approval_required",
-                    approval: {
-                      id: approval.id,
-                      threadId: approval.threadId,
-                      tool: toolName,
-                      args: toolArgs,
-                      riskReason: approval.riskReason,
-                      category: approval.category,
-                      createdAt: approval.createdAt,
-                      expiresAt: approval.expiresAt,
-                    },
-                  });
+                  queueApprovalEvent(
+                    approval,
+                    taintEscalated && !check.isDestructive
+                      ? "Host approval needed (web-tainted turn)"
+                      : "Host approval needed",
+                    "Tap to review in the sandbox chat."
+                  );
                   result = {
                     approvalRequired: true,
                     approvalId: approval.id,
@@ -3222,6 +3216,38 @@ export async function runChatTurn(
         await executeToolBatches();
       }
 
+      // Emit at most one approval_required SSE card per coalesced approval decision.
+      for (const item of queuedApprovalEvents) {
+        const approval = item.approval;
+        if (emittedApprovalIds.has(approval.id)) continue;
+        emittedApprovalIds.add(approval.id);
+        notify("host.approval_pending", {
+          title: item.notifyTitle,
+          body: item.notifyBody,
+        }).catch(() => {});
+        await sendEvent({
+          type: "approval_required",
+          approval: {
+            id: approval.id,
+            threadId: approval.threadId,
+            tool: approval.tool,
+            args: approval.args,
+            riskReason: approval.riskReason,
+            category: approval.category,
+            targetDomain: approval.targetDomain,
+            targetUrl: approval.targetUrl,
+            elementRef: approval.elementRef,
+            elementName: approval.elementName,
+            formSummary: approval.formSummary,
+            ...(approval.coalescedCount && approval.coalescedCount > 1
+              ? { coalescedCount: approval.coalescedCount }
+              : {}),
+            createdAt: approval.createdAt,
+            expiresAt: approval.expiresAt,
+          },
+        });
+      }
+
       // PERF-P1 / P-F1: persist round-boundary traces on the throttled 5s snapshot
       // cadence (fast <5s rounds coalesce until the interval elapses or settlement).
       const roundThought =
@@ -3243,6 +3269,16 @@ export async function runChatTurn(
       );
 
       if (searchBlocked) {
+        break;
+      }
+
+      if (pausedForApproval) {
+        if (!currentAssistantMessage.content.trim()) {
+          const pauseText = `Paused for owner approval: ${approvalPauseReason}`;
+          currentAssistantMessage.content = pauseText;
+          turnState.accumulatedStreamedTokens = pauseText;
+          await sendEvent({ type: "token", token: pauseText });
+        }
         break;
       }
 
@@ -3353,6 +3389,7 @@ export async function runChatTurn(
       !turnAbortController.signal.aborted &&
       !honestEndMarker &&
       !loopGuardBlocked &&
+      !pausedForApproval &&
       !pausedForBrowserHandoff &&
       hasOutputHeadroomForSynthesis &&
       (pendingLateSteers.length > 0 ||

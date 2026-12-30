@@ -281,6 +281,66 @@ function isIpLiteral(host: string): boolean {
   return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(":");
 }
 
+const MULTI_PART_PUBLIC_SUFFIXES: ReadonlySet<string> = new Set([
+  "co.uk",
+  "org.uk",
+  "gov.uk",
+  "ac.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "gov.au",
+  "edu.au",
+  "co.nz",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "com.br",
+  "com.mx",
+  "co.in",
+  "com.cn",
+  "co.za",
+  "com.sg",
+  "com.hk",
+  "co.kr",
+  "com.tw",
+  "com.tr",
+  "com.ar",
+  "com.co",
+  // Shared hosting suffixes where tenant subdomains are distinct security origins
+  "github.io",
+  "gitlab.io",
+  "pages.dev",
+  "netlify.app",
+  "vercel.app",
+  "herokuapp.com",
+  "appspot.com",
+  "cloudfront.net",
+  "s3.amazonaws.com",
+]);
+
+/**
+ * Normalizes a URL or hostname to its registrable domain (eTLD+1) so apex and
+ * sibling subdomains (e.g. weather.com, www.weather.com, m.weather.com) map to
+ * one domain scope while IP literals, localhost, and shared-hosting tenants stay isolated.
+ */
+export function getRegistrableDomain(urlOrHost: string): string | null {
+  const host = normalizeDomainHost(urlOrHost);
+  if (!host) return null;
+  if (host === "localhost" || isIpLiteral(host)) return host;
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length <= 2) return host;
+  const lastTwo = parts.slice(-2).join(".");
+  if (MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  const lastThree = parts.slice(-3).join(".");
+  if (MULTI_PART_PUBLIC_SUFFIXES.has(lastThree) && parts.length >= 4) {
+    return parts.slice(-4).join(".");
+  }
+  return lastTwo;
+}
+
 export function isDomainAllowed(urlOrHost: string, allowedDomains: Iterable<string>): boolean {
   const target = normalizeDomainHost(urlOrHost);
   if (!target) return false;
