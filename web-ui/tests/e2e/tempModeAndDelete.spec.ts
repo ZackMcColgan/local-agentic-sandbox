@@ -209,13 +209,31 @@ test.describe("Phone portrait — delete flow & temporary mode", () => {
       const start = makeTouch(260, 40);
       const move = makeTouch(140, 42);
       el.dispatchEvent(
-        new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [start], targetTouches: [start], changedTouches: [start] })
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          cancelable: true,
+          touches: [start],
+          targetTouches: [start],
+          changedTouches: [start],
+        })
       );
       el.dispatchEvent(
-        new TouchEvent("touchmove", { bubbles: true, cancelable: true, touches: [move], targetTouches: [move], changedTouches: [move] })
+        new TouchEvent("touchmove", {
+          bubbles: true,
+          cancelable: true,
+          touches: [move],
+          targetTouches: [move],
+          changedTouches: [move],
+        })
       );
       el.dispatchEvent(
-        new TouchEvent("touchend", { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [move] })
+        new TouchEvent("touchend", {
+          bubbles: true,
+          cancelable: true,
+          touches: [],
+          targetTouches: [],
+          changedTouches: [move],
+        })
       );
     });
 

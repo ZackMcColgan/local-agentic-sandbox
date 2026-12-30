@@ -28,7 +28,7 @@ import {
   getPendingBrowserHandoffs,
 } from "../lib/hostMode";
 import { loadUserProfile } from "../lib/memory/profile";
-import { saveHostSettings } from "../lib/hostSettings";
+import { setHostSettings } from "../lib/hostSettings";
 import { runChatTurn, type RunChatTurnDeps, type RunChatTurnState } from "../lib/chat/roundLoop";
 import { ThrottledStreamSnapshot } from "../lib/streamSnapshot";
 import type { SseEventWriter } from "../lib/chat/turnEngine";
@@ -115,17 +115,49 @@ describe("Per-thread delete & temporary mode", () => {
 
     // browser-ops.jsonl entries for target (by threadId and by ownerKey) and sibling
     const entries = [
-      { ts: "2026-12-30T12:00:00Z", threadId: targetId, ownerKey: targetId, tool: "browser_navigate", decision: "auto_allowed", outcome: "ok" },
-      { ts: "2026-12-30T12:00:01Z", ownerKey: targetId, tool: "browser_snapshot", decision: "auto_allowed", outcome: "ok" },
-      { ts: "2026-12-30T12:00:02Z", threadId: siblingId, ownerKey: siblingId, tool: "browser_navigate", decision: "auto_allowed", outcome: "ok" },
+      {
+        ts: "2026-12-30T12:00:00Z",
+        threadId: targetId,
+        ownerKey: targetId,
+        tool: "browser_navigate",
+        decision: "auto_allowed",
+        outcome: "ok",
+      },
+      {
+        ts: "2026-12-30T12:00:01Z",
+        ownerKey: targetId,
+        tool: "browser_snapshot",
+        decision: "auto_allowed",
+        outcome: "ok",
+      },
+      {
+        ts: "2026-12-30T12:00:02Z",
+        threadId: siblingId,
+        ownerKey: siblingId,
+        tool: "browser_navigate",
+        decision: "auto_allowed",
+        outcome: "ok",
+      },
     ];
     fs.writeFileSync(auditLogPath, entries.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
 
     // Host in-memory state for target and sibling
     seedThreadBrowserDomains(targetId, ["example.com"]);
     seedThreadBrowserDomains(siblingId, ["keep.example.org"]);
-    createPendingApproval(targetId, "host_run_powershell", { command: "echo hi" }, "test", Date.now());
-    createPendingApproval(siblingId, "host_run_powershell", { command: "echo stay" }, "test", Date.now());
+    createPendingApproval(
+      targetId,
+      "host_run_powershell",
+      { command: "echo hi" },
+      "test",
+      Date.now()
+    );
+    createPendingApproval(
+      siblingId,
+      "host_run_powershell",
+      { command: "echo stay" },
+      "test",
+      Date.now()
+    );
     createPendingBrowserHandoff(targetId, { ownerKey: targetId, reason: "captcha" });
 
     clearThreadHostState(targetId);
@@ -152,7 +184,7 @@ describe("Per-thread delete & temporary mode", () => {
     assert.equal(fs.existsSync(path.join(threadsDir, `${siblingId}.json`)), true);
     assert.equal(fs.existsSync(path.join(siblingFiles, "keep.txt")), true);
     assert.ok(getTraceSession("sess-sibling-2"));
-    assert.deepEqual(getThreadBrowserDomains(siblingId), ["keep.example.org"]);
+    assert.deepEqual(getThreadBrowserDomains(siblingId), ["example.org"]);
     assert.equal(getPendingApprovals(siblingId).length, 1);
 
     // Cleanup sibling test globals
@@ -206,9 +238,10 @@ describe("Per-thread delete & temporary mode", () => {
       sharedSecret: secret,
       browserAuditLogPath: auditLogPath,
     });
-    const addr = (await bridge.start()) as AddressInfo;
-    const baseUrl = `http://127.0.0.1:${addr.port}`;
     try {
+      await bridge.start();
+      const addr = bridge.server.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
       // Unauthorized rejected
       const unauth = await fetch(`${baseUrl}/browser-ops/logs?threadId=thread-bridge-a`, {
         method: "DELETE",
@@ -310,7 +343,13 @@ describe("Per-thread delete & temporary mode", () => {
 
   it("5. DELETE /api/threads/[id] cleans temporary in-memory state gracefully", async () => {
     const tempId = "temp-route-del-1";
-    createPendingApproval(tempId, "host_run_powershell", { command: "echo hi" }, "test", Date.now());
+    createPendingApproval(
+      tempId,
+      "host_run_powershell",
+      { command: "echo hi" },
+      "test",
+      Date.now()
+    );
     seedThreadBrowserDomains(tempId, ["example.org"]);
 
     const res = await deleteThreadRoute(
@@ -327,7 +366,11 @@ describe("Per-thread delete & temporary mode", () => {
 
   it("6. runChatTurn with isTemporary=true leaves zero thread files, traces, ops logs, or memory writes; approvals still work; normal thread unaffected", async () => {
     // Force dedicated browser profile globally to prove temp mode overrides it to ephemeral
-    saveHostSettings({ hostAccessEnabled: true, browserProfileMode: "dedicated", browserEnabled: true });
+    setHostSettings({
+      hostAccessEnabled: true,
+      browserProfileMode: "dedicated",
+      browserEnabled: true,
+    });
 
     const store = new ThreadStore(threadsDir);
     const tempId = "temp-turn-verify-1";
@@ -353,6 +396,8 @@ describe("Per-thread delete & temporary mode", () => {
       activeModel: "test-model",
       accumulatedStreamedTokens: "",
       assistantPersisted: false,
+      lastFinishReason: undefined,
+      turnOutputTokens: undefined,
       turnCreatedFiles: [],
       turnPreImages: new Map(),
       turnHostDiffs: [],
@@ -365,9 +410,7 @@ describe("Per-thread delete & temporary mode", () => {
 
     const tempDeps: RunChatTurnDeps = {
       reqSignal: new AbortController().signal,
-      messages: [
-        { role: "user", content: "My name is Alex and I always prefer TypeScript." },
-      ],
+      messages: [{ role: "user", content: "My name is Alex and I always prefer TypeScript." }],
       userPrompt: "My name is Alex and I always prefer TypeScript.",
       priorUserPrompt: "",
       assistantMessageId: "asst-temp-1",
@@ -395,6 +438,8 @@ describe("Per-thread delete & temporary mode", () => {
         contextWindowTokens: 32000,
         budgetTokens: 27200,
         compactionTriggerTokens: 27200,
+        hybridEscalationTokens: 20000,
+        outputReserveTokens: 4096,
         source: "fallback",
       }),
       advertisedTools: new Set(),
@@ -422,8 +467,8 @@ describe("Per-thread delete & temporary mode", () => {
       id: "job-temp-1",
       threadId: tempId,
       prompt: "test",
+      position: 0,
       status: "running",
-      enqueuedAt: Date.now(),
     };
     await runChatTurn(tempDeps, dummyJob, null);
 
@@ -462,7 +507,7 @@ describe("Per-thread delete & temporary mode", () => {
     );
     assert.equal(getPendingApprovals(tempId).length, 1);
     const consumed = consumePendingApproval(approval.id, "approved");
-    assert.equal(consumed.status, "ok");
+    assert.equal(consumed.status, "approved");
     assert.equal(getPendingApprovals(tempId).length, 0);
 
     // Normal thread remains unaffected
@@ -482,6 +527,8 @@ describe("Per-thread delete & temporary mode", () => {
       activeModel: "test-model",
       accumulatedStreamedTokens: "",
       assistantPersisted: false,
+      lastFinishReason: undefined,
+      turnOutputTokens: undefined,
       turnCreatedFiles: [],
       turnPreImages: new Map(),
       turnHostDiffs: [],

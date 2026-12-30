@@ -181,7 +181,11 @@ export function ThreadsSidebar({
     if (rawDx < -56 && deltaX > deltaY * 1.4 && touchStartThreadIdRef.current) {
       didSwipeRef.current = true;
       setSwipedThreadId(touchStartThreadIdRef.current);
-    } else if (rawDx > 40 && deltaX > deltaY * 1.4 && swipedThreadId === touchStartThreadIdRef.current) {
+    } else if (
+      rawDx > 40 &&
+      deltaX > deltaY * 1.4 &&
+      swipedThreadId === touchStartThreadIdRef.current
+    ) {
       didSwipeRef.current = true;
       setSwipedThreadId(null);
     }

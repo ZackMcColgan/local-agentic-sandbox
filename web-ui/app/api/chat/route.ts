@@ -166,8 +166,7 @@ export async function POST(req: NextRequest) {
       typeof requestedThreadId === "string" && requestedThreadId.trim()
         ? requestedThreadId.trim()
         : null;
-    const isTemporary =
-      requestedTemporary === true || isTemporaryThreadId(rawRequestedThreadId);
+    const isTemporary = requestedTemporary === true || isTemporaryThreadId(rawRequestedThreadId);
     const activeThreadId =
       rawRequestedThreadId ||
       (isTemporary ? `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : null);
@@ -294,7 +293,9 @@ export async function POST(req: NextRequest) {
       assistantMessageId
     );
 
-    const threadOutputsDir = persistThreadId ? path.join(threadsDir, persistThreadId, "files") : null;
+    const threadOutputsDir = persistThreadId
+      ? path.join(threadsDir, persistThreadId, "files")
+      : null;
     if (threadOutputsDir) {
       try {
         fs.mkdirSync(threadOutputsDir, { recursive: true, mode: 0o770 });

@@ -516,66 +516,66 @@ export function NavigationDrawer({
                         if (onSelectThread) onSelectThread(thread.id);
                         onClose();
                       }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Delete" || e.key === "Backspace") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        lastActiveElementRef.current = e.currentTarget;
-                        setConfirmDeleteThread(thread);
-                      }
-                    }}
-                    className="flex-1 min-w-0 text-left flex flex-col gap-0.5 focus:outline-none"
-                    title={thread.title}
-                  >
-                    <span className="line-clamp-2 break-words text-[13.5px] font-semibold">
-                      {deriveThreadDisplayTitle(thread.title)}
-                    </span>
-                    {(thread as { matchSnippet?: string }).matchSnippet && (
-                      <span className="text-[11px] leading-snug truncate text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded">
-                        {(thread as { matchSnippet?: string }).matchSnippet}
-                      </span>
-                    )}
-                    {timeLabel && (
-                      <span className="text-[10px] text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
-                        {timeLabel}
-                      </span>
-                    )}
-                  </button>
-                  <div className="flex items-center gap-1 shrink-0 ml-1.5">
-                    {(thread.status === "running" ||
-                      thread.status === "active" ||
-                      (thread as { hasStreamingMessage?: boolean }).hasStreamingMessage ||
-                      thread.liveness === "alive") && (
-                      <span
-                        data-testid="drawer-thread-live-dot"
-                        className="h-2 w-2 rounded-full bg-emerald-500 shrink-0 animate-pulse"
-                        title="Live"
-                      />
-                    )}
-                    {onDeleteThread && (
-                      <button
-                        type="button"
-                        data-testid="thread-overflow-btn"
-                        aria-label={`Session options for ${thread.title || "session"}`}
-                        onClick={(e) => {
+                      onKeyDown={(e) => {
+                        if (e.key === "Delete" || e.key === "Backspace") {
+                          e.preventDefault();
                           e.stopPropagation();
                           lastActiveElementRef.current = e.currentTarget;
-                          setActionSheetThread(thread);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
+                          setConfirmDeleteThread(thread);
+                        }
+                      }}
+                      className="flex-1 min-w-0 text-left flex flex-col gap-0.5 focus:outline-none"
+                      title={thread.title}
+                    >
+                      <span className="line-clamp-2 break-words text-[13.5px] font-semibold">
+                        {deriveThreadDisplayTitle(thread.title)}
+                      </span>
+                      {(thread as { matchSnippet?: string }).matchSnippet && (
+                        <span className="text-[11px] leading-snug truncate text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded">
+                          {(thread as { matchSnippet?: string }).matchSnippet}
+                        </span>
+                      )}
+                      {timeLabel && (
+                        <span className="text-[10px] text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
+                          {timeLabel}
+                        </span>
+                      )}
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0 ml-1.5">
+                      {(thread.status === "running" ||
+                        thread.status === "active" ||
+                        (thread as { hasStreamingMessage?: boolean }).hasStreamingMessage ||
+                        thread.liveness === "alive") && (
+                        <span
+                          data-testid="drawer-thread-live-dot"
+                          className="h-2 w-2 rounded-full bg-emerald-500 shrink-0 animate-pulse"
+                          title="Live"
+                        />
+                      )}
+                      {onDeleteThread && (
+                        <button
+                          type="button"
+                          data-testid="thread-overflow-btn"
+                          aria-label={`Session options for ${thread.title || "session"}`}
+                          onClick={(e) => {
                             e.stopPropagation();
-                            e.preventDefault();
                             lastActiveElementRef.current = e.currentTarget;
                             setActionSheetThread(thread);
-                          }
-                        }}
-                        className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-xl text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-white/[0.08] transition-colors"
-                        title="Session actions"
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </button>
-                    )}
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              lastActiveElementRef.current = e.currentTarget;
+                              setActionSheetThread(thread);
+                            }
+                          }}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-xl text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-white/[0.08] transition-colors"
+                          title="Session actions"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

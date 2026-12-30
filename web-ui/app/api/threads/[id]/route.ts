@@ -648,7 +648,12 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
       activeExecutionSet.delete(id);
       deleteTraceSessionsForThread(id);
       clearThreadHostState(id);
-      return NextResponse.json({ success: true, temporary: true, removedTraces: 0, removedBrowserOps: 0 });
+      return NextResponse.json({
+        success: true,
+        temporary: true,
+        removedTraces: 0,
+        removedBrowserOps: 0,
+      });
     }
     const thread = await getThreadStore().getThread(id);
     if (thread?.taskId) {

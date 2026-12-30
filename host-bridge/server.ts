@@ -1101,8 +1101,6 @@ export function createHostServer(options: HostServerOptions = {}) {
           (typeof ownerKey === "string" && ownerKey.startsWith("temp-")) ||
           (typeof body.browserPolicy?.threadId === "string" &&
             body.browserPolicy.threadId.startsWith("temp-"));
-        const skipBrowserAuditLog =
-          isTemporaryBrowserPolicy || body.browserPolicy?.skipAuditLog === true;
         if (isTemporaryBrowserPolicy && body.browserPolicy) {
           body.browserPolicy.profileMode = "ephemeral";
           body.browserPolicy.skipAuditLog = true;
