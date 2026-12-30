@@ -719,12 +719,7 @@ describe("Browser Lane Rung 3 — Live Dedicated Persistent Profile, Headed Take
           threadStore,
           initialThreadData: freshThread,
           initialThreadHostAccess: true,
-          streamSnapshot: new ThrottledStreamSnapshot(
-            threadStore,
-            params.threadId,
-            "assistant-1",
-            "test-model"
-          ),
+          streamSnapshot: new ThrottledStreamSnapshot(threadStore, params.threadId, "assistant-1"),
           sseWriter,
           turnAbortController: controller,
           persistAssistantOnAbort: () => {},
@@ -738,11 +733,15 @@ describe("Browser Lane Rung 3 — Live Dedicated Persistent Profile, Headed Take
           tracer,
           rootSpan,
         };
-        await runChatTurn(deps, {
-          jobId: "rung3-job",
-          threadId: params.threadId,
-          signal: controller.signal,
-        } as unknown as QueuedJob);
+        await runChatTurn(
+          deps,
+          {
+            jobId: "rung3-job",
+            threadId: params.threadId,
+            signal: controller.signal,
+          } as unknown as QueuedJob,
+          null
+        );
         return { sseEvents, turnState };
       };
 

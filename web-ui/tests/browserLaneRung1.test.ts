@@ -246,7 +246,7 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
       );
       const opEnum = (sessionSchema?.function.parameters.properties as { op?: { enum?: string[] } })
         ?.op?.enum;
-      assert.deepEqual(opEnum, ["status", "wait", "handoff", "close"]);
+      assert.deepEqual(opEnum, ["status", "wait", "handoff", "resume", "close"]);
 
       for (const name of names.filter((n) => n !== "browser_act")) {
         assert.ok(
