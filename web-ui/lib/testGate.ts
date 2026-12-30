@@ -978,7 +978,8 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("browserLiveView.test.ts") ||
       p.includes("browserPermissionCalm.test.ts") ||
       p.includes("browserUiSingleSurface.test.ts") ||
-      p.includes("taintReadOnlyCalm.test.ts"),
+      p.includes("taintReadOnlyCalm.test.ts") ||
+      p.includes("delightRegressions.test.ts"),
     tests: [
       "tests/browserLaneRung1.test.ts",
       "tests/browserLaneRung2.test.ts",
@@ -987,7 +988,30 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/browserPermissionCalm.test.ts",
       "tests/browserUiSingleSurface.test.ts",
       "tests/taintReadOnlyCalm.test.ts",
+      "tests/delightRegressions.test.ts",
     ],
+  },
+  // Delight Program Rung 1: phone-portrait golden-path Playwright suite & latency budgets
+  {
+    match: (p) =>
+      p.includes("delightGoldenPath.spec.ts") ||
+      p.includes("tests/e2e/helpers/latencyBudgets.ts") ||
+      p.includes("components/ChatStream") ||
+      p.includes("components/chat/approvals") ||
+      p.includes("components/chat/messageRender") ||
+      p.includes("components/ActivityTimeline") ||
+      p.includes("components/ArtifactRenderers") ||
+      p.includes("components/NavigationDrawer"),
+    tests: ["tests/e2e/delightGoldenPath.spec.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("delightRegressions.test.ts") ||
+      p.includes("tests/e2e/helpers/latencyBudgets.ts") ||
+      p.includes("lib/chat/loopGuard") ||
+      p.includes("lib/chatStatus") ||
+      p.includes("lib/threads/threadStore"),
+    tests: ["tests/delightRegressions.test.ts"],
   },
   // Approval token binding (Board #131): tokens bound to exact tool + payload
   {
