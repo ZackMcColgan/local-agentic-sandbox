@@ -182,6 +182,8 @@ export interface ThreadSummary {
   hostAccess?: boolean;
   /** Per-thread browser profile override ("ephemeral" | "dedicated"). Undefined inherits Host Settings default. */
   browserProfileMode?: "ephemeral" | "dedicated";
+  /** Per-thread persisted session allowlist of registrable browser domains (eTLD+1). */
+  browserAllowedDomains?: string[];
   traceCount?: number;
   streamingChars?: number;
   messageCount: number;
@@ -216,6 +218,8 @@ export interface Thread {
   hostAccess?: boolean;
   /** Per-thread browser profile override ("ephemeral" | "dedicated"). Undefined inherits Host Settings default. */
   browserProfileMode?: "ephemeral" | "dedicated";
+  /** Per-thread persisted session allowlist of registrable browser domains (eTLD+1). */
+  browserAllowedDomains?: string[];
   evidenceRequired?: boolean;
   evidenceArtifacts?: EvidenceArtifacts;
   taskId?: string;

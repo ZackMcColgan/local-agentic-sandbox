@@ -974,12 +974,14 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("browserLaneRung1.test.ts") ||
       p.includes("browserLaneRung2.test.ts") ||
       p.includes("browserLaneRung3.test.ts") ||
-      p.includes("browserLiveView.test.ts"),
+      p.includes("browserLiveView.test.ts") ||
+      p.includes("browserPermissionCalm.test.ts"),
     tests: [
       "tests/browserLaneRung1.test.ts",
       "tests/browserLaneRung2.test.ts",
       "tests/browserLaneRung3.test.ts",
       "tests/browserLiveView.test.ts",
+      "tests/browserPermissionCalm.test.ts",
     ],
   },
   // Approval token binding (Board #131): tokens bound to exact tool + payload

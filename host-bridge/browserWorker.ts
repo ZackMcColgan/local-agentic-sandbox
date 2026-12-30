@@ -548,6 +548,7 @@ interface PlaywrightRequestLike {
   url(): string;
   resourceType(): string;
   isNavigationRequest(): boolean;
+  frame?: () => { parentFrame(): unknown | null } | null;
 }
 
 interface PlaywrightApiResponseLike {
@@ -716,6 +717,7 @@ interface TabRecord {
   navSeq: number;
   lastSnapshotNavSeq: number;
   activeElementInForm: boolean;
+  activeElementInSearchForm: boolean;
   pendingFileChooser: PlaywrightFileChooserLike | null;
 }
 
@@ -1359,9 +1361,7 @@ class BrowserWorkerRuntime {
     }
     if (this.oneTimeApprovedUrl) {
       if (targetUrl === this.oneTimeApprovedUrl) return true;
-      const approvedHost = normalizeDomainHost(this.oneTimeApprovedUrl);
-      const targetHost = normalizeDomainHost(targetUrl);
-      if (approvedHost && targetHost && approvedHost === targetHost) return true;
+      if (isDomainAllowed(targetUrl, [this.oneTimeApprovedUrl])) return true;
     }
     return isDomainAllowed(targetUrl, this.allowedDomains);
   }
@@ -1416,6 +1416,19 @@ class BrowserWorkerRuntime {
       const req = route.request();
       const reqUrl = req.url();
       const isNav = req.isNavigationRequest();
+      let isMainFrameNav = false;
+      if (isNav) {
+        if (typeof req.frame === "function") {
+          try {
+            const frame = req.frame();
+            isMainFrameNav = !frame || frame.parentFrame() === null;
+          } catch {
+            isMainFrameNav = false;
+          }
+        } else {
+          isMainFrameNav = true;
+        }
+      }
 
       // Allow inline data:/blob: subresources (e.g. inline SVG/PNG icons), but
       // never allow non-http(s) top-level or frame navigations.
@@ -1428,7 +1441,7 @@ class BrowserWorkerRuntime {
         allowLoopbackPorts: this.allowLoopbackPorts,
       });
       if (!verdict.allowed) {
-        if (isNav) {
+        if (isMainFrameNav) {
           this.lastBlockedSsrf = {
             url: reqUrl,
             reason: verdict.reason || "Blocked by SSRF policy",
@@ -1438,8 +1451,9 @@ class BrowserWorkerRuntime {
         return;
       }
 
-      // Per-session domain allowlist enforcement on all navigation requests (clicks, redirects, JS nav)
-      if (isNav && !this.isNavigationDomainAllowed(reqUrl)) {
+      // Per-session domain allowlist enforcement applies strictly to top-level (main-frame)
+      // navigations so third-party ad/widget iframes never abort or gate an approved page.
+      if (isMainFrameNav && !this.isNavigationDomainAllowed(reqUrl)) {
         const domain = normalizeDomainHost(reqUrl) || "unknown";
         this.lastBlockedCrossDomain = {
           url: reqUrl,
@@ -1470,10 +1484,12 @@ class BrowserWorkerRuntime {
               try {
                 redirectTarget = new URL(location, reqUrl).toString();
               } catch {
-                this.lastBlockedSsrf = {
-                  url: location,
-                  reason: "Malformed redirect Location header",
-                };
+                if (isMainFrameNav) {
+                  this.lastBlockedSsrf = {
+                    url: location,
+                    reason: "Malformed redirect Location header",
+                  };
+                }
                 await route.abort("blockedbyclient");
                 return;
               }
@@ -1481,14 +1497,16 @@ class BrowserWorkerRuntime {
                 allowLoopbackPorts: this.allowLoopbackPorts,
               });
               if (!redirectVerdict.allowed) {
-                this.lastBlockedSsrf = {
-                  url: redirectTarget,
-                  reason: redirectVerdict.reason || "Redirect target blocked by SSRF policy",
-                };
+                if (isMainFrameNav) {
+                  this.lastBlockedSsrf = {
+                    url: redirectTarget,
+                    reason: redirectVerdict.reason || "Redirect target blocked by SSRF policy",
+                  };
+                }
                 await route.abort("blockedbyclient");
                 return;
               }
-              if (!this.isNavigationDomainAllowed(redirectTarget)) {
+              if (isMainFrameNav && !this.isNavigationDomainAllowed(redirectTarget)) {
                 const domain = normalizeDomainHost(redirectTarget) || "unknown";
                 this.lastBlockedCrossDomain = {
                   url: redirectTarget,
@@ -1719,6 +1737,7 @@ class BrowserWorkerRuntime {
       navSeq: 0,
       lastSnapshotNavSeq: 0,
       activeElementInForm: false,
+      activeElementInSearchForm: false,
       pendingFileChooser: null,
     };
     this.tabs.set(tabId, record);
@@ -1856,7 +1875,7 @@ class BrowserWorkerRuntime {
   ): Promise<BrowserElementMetadata> {
     try {
       const dom = await locator.evaluate(
-        (rawEl, stamp: { ref: string; snapId: string }) => {
+        (rawEl, stamp: { ref: string; snapId: string; role: string; name: string }) => {
           const el = rawEl as {
             tagName?: string;
             getAttribute?: (k: string) => string | null;
@@ -1890,11 +1909,33 @@ class BrowserWorkerRuntime {
           const form = el.closest?.("form") as {
             getAttribute?: (k: string) => string | null;
             method?: string;
+            querySelector?: (sel: string) => unknown;
             querySelectorAll?: (sel: string) => Iterable<unknown>;
           } | null;
           const insideForm = Boolean(form);
           const formMethod = (form?.getAttribute?.("method") || form?.method || "").toLowerCase();
           const insidePostForm = Boolean(form && formMethod === "post");
+          const formRole = (form?.getAttribute?.("role") || "").toLowerCase();
+          const inSearchRole = formRole === "search" || Boolean(el.closest?.('[role="search"]'));
+          const formHasSearchInput = Boolean(
+            form?.querySelector?.('input[type="search"], [role="searchbox"]')
+          );
+          const formHasSensitiveControl = Boolean(
+            form?.querySelector?.('input[type="password"], input[type="file"]')
+          );
+          const searchHint = [nameAttr, idAttr, ariaLabel, placeholder, stamp.role, stamp.name]
+            .filter(Boolean)
+            .join(" ");
+          const isSearchForm = Boolean(
+            insideForm &&
+            !insidePostForm &&
+            !formHasSensitiveControl &&
+            (inputType === "search" ||
+              stamp.role === "searchbox" ||
+              inSearchRole ||
+              formHasSearchInput ||
+              /\bsearch\b/i.test(searchHint))
+          );
           const isSubmit =
             (tagName === "input" && (inputType === "submit" || inputType === "image")) ||
             (tagName === "button" &&
@@ -1940,12 +1981,14 @@ class BrowserWorkerRuntime {
             href,
             insideForm,
             insidePostForm,
+            formMethod,
+            isSearchForm,
             isSubmit,
             isFileInput,
             formSummary,
           };
         },
-        { ref: entry.ref, snapId: snapshotId || "" },
+        { ref: entry.ref, snapId: snapshotId || "", role: entry.role, name: entry.name },
         { timeout: 1_500 }
       );
 
@@ -1969,6 +2012,8 @@ class BrowserWorkerRuntime {
         isSubmit: dom.isSubmit,
         insideForm: dom.insideForm,
         insidePostForm: dom.insidePostForm,
+        ...(dom.formMethod ? { formMethod: dom.formMethod } : {}),
+        ...(dom.isSearchForm ? { isSearchForm: true } : {}),
         isCredential,
         isFileInput: dom.isFileInput,
         ...(dom.href ? { href: dom.href } : {}),
@@ -2005,68 +2050,216 @@ class BrowserWorkerRuntime {
     } catch {}
 
     try {
-      const probe = await page.evaluate((urls: string[]) => {
-        const g = globalThis as unknown as {
-          document?: {
-            title?: string;
-            body?: { innerText?: string };
-            querySelector?: (sel: string) => unknown;
-            querySelectorAll?: (sel: string) => Iterable<unknown>;
+      const probe = await page.evaluate(
+        ({ urls, status }: { urls: string[]; status?: number }) => {
+          type DomElem = {
+            getAttribute?: (k: string) => string | null;
+            getBoundingClientRect?: () => { width: number; height: number };
+            closest?: (sel: string) => unknown;
           };
-        };
-        const doc = g.document;
-        if (!doc) {
-          return {
-            captchaProvider: "",
-            hasPasswordInput: false,
-            title: "",
-            bodySnippet: "",
+          const g = globalThis as unknown as {
+            getComputedStyle?: (el: unknown) => {
+              display?: string;
+              visibility?: string;
+              opacity?: string;
+            };
+            document?: {
+              title?: string;
+              body?: { innerText?: string };
+              querySelector?: (sel: string) => DomElem | null;
+              querySelectorAll?: (sel: string) => Iterable<DomElem>;
+            };
           };
-        }
-        const title = (doc.title || "").slice(0, 200);
-        const bodySnippet = (doc.body?.innerText || "").slice(0, 1500);
-        const allUrls = [...urls];
-        const scripts = doc.querySelectorAll?.("script[src], iframe[src]") || [];
-        for (const el of scripts) {
-          const src = (el as { getAttribute?: (k: string) => string | null }).getAttribute?.("src");
-          if (src) allUrls.push(src);
-        }
-        const joinedUrls = allUrls.join("\n").toLowerCase();
+          const doc = g.document;
+          if (!doc) {
+            return {
+              captchaProvider: "",
+              hasPasswordInput: false,
+              title: "",
+              bodySnippet: "",
+            };
+          }
+          const title = (doc.title || "").slice(0, 200);
+          const fullBodyText = (doc.body?.innerText || "").trim();
+          const bodySnippet = fullBodyText.slice(0, 1500);
+          const bodyLen = fullBodyText.length;
 
-        let captchaProvider = "";
-        if (
-          joinedUrls.includes("challenges.cloudflare.com") ||
-          Boolean(
-            doc.querySelector?.(
-              '.cf-turnstile, input[name="cf-turnstile-response"], #challenge-running, #challenge-stage'
-            )
-          )
-        ) {
-          captchaProvider = "Cloudflare Turnstile";
-        } else if (
-          joinedUrls.includes("google.com/recaptcha") ||
-          joinedUrls.includes("recaptcha.net") ||
-          Boolean(doc.querySelector?.('.g-recaptcha, textarea[name="g-recaptcha-response"]'))
-        ) {
-          captchaProvider = "Google reCAPTCHA";
-        } else if (
-          joinedUrls.includes("hcaptcha.com") ||
-          Boolean(doc.querySelector?.('.h-captcha, textarea[name="h-captcha-response"]'))
-        ) {
-          captchaProvider = "hCaptcha";
-        } else if (joinedUrls.includes("arkoselabs.com") || joinedUrls.includes("funcaptcha.com")) {
-          captchaProvider = "Arkose/FunCaptcha";
-        } else if (
-          /just a moment|verify you are human|attention required!\s*\|\s*cloudflare|are you a robot/i.test(
-            `${title}\n${bodySnippet}`
-          )
-        ) {
-          captchaProvider = "Bot Challenge Interstitial";
-        }
+          // NOTE: Do NOT declare named nested functions inside page.evaluate callbacks
+          // because tsx/esbuild injects __name(...) helpers that do not exist in browser pages.
+          const challengeInterstitialCopy =
+            /just a moment|verify you are human|attention required!\s*\|\s*cloudflare|are you a robot|checking your browser|please complete the security check|unusual traffic from your computer/i.test(
+              `${title}\n${bodySnippet}`
+            );
+          const isChallengeHttpStatus = status === 403 || status === 429 || status === 503;
+          const isInterstitialPage =
+            (challengeInterstitialCopy && bodyLen < 2500) ||
+            (isChallengeHttpStatus && (challengeInterstitialCopy || bodyLen < 800));
 
-        const hasPasswordInput = Boolean(doc.querySelector?.('input[type="password"]'));
-        return { captchaProvider, hasPasswordInput, title, bodySnippet };
-      }, frameUrls);
+          const visibleIframeSrcs: string[] = [];
+          const allIframeSrcs: string[] = [];
+          const iframes = doc.querySelectorAll?.("iframe[src]") || [];
+          for (const el of iframes) {
+            const src = (el.getAttribute?.("src") || "").toLowerCase();
+            if (!src) continue;
+            allIframeSrcs.push(src);
+            try {
+              const style = g.getComputedStyle?.(el);
+              const hiddenStyle =
+                style &&
+                (style.display === "none" ||
+                  style.visibility === "hidden" ||
+                  (style.opacity !== undefined && parseFloat(style.opacity) === 0));
+              const rect = el.getBoundingClientRect?.();
+              if (!hiddenStyle && rect && rect.width >= 16 && rect.height >= 16) {
+                visibleIframeSrcs.push(src);
+              }
+            } catch {}
+          }
+          const lowerFrameUrls = urls.map((u) => u.toLowerCase());
+
+          let captchaProvider = "";
+
+          // 1. Cloudflare Turnstile / Cloudflare challenge interstitial
+          let hasVisibleTurnstile = false;
+          let hasAnyTurnstile = false;
+          for (const el of doc.querySelectorAll?.(
+            '.cf-turnstile, input[name="cf-turnstile-response"], #challenge-running, #challenge-stage'
+          ) || []) {
+            hasAnyTurnstile = true;
+            try {
+              const style = g.getComputedStyle?.(el);
+              const hiddenStyle =
+                style &&
+                (style.display === "none" ||
+                  style.visibility === "hidden" ||
+                  (style.opacity !== undefined && parseFloat(style.opacity) === 0));
+              const rect = el.getBoundingClientRect?.();
+              if (!hiddenStyle && rect && rect.width >= 16 && rect.height >= 16) {
+                hasVisibleTurnstile = true;
+                break;
+              }
+            } catch {}
+          }
+          const hasTurnstileIframe =
+            visibleIframeSrcs.some((u) => u.includes("challenges.cloudflare.com")) ||
+            (isInterstitialPage &&
+              (lowerFrameUrls.some((u) => u.includes("challenges.cloudflare.com")) ||
+                allIframeSrcs.some((u) => u.includes("challenges.cloudflare.com"))));
+          if (
+            hasTurnstileIframe ||
+            hasVisibleTurnstile ||
+            (isInterstitialPage && hasAnyTurnstile)
+          ) {
+            captchaProvider = "Cloudflare Turnstile";
+          }
+
+          // 2. Google reCAPTCHA (strictly visible interactive widget/challenge iframe or interstitial;
+          //    never passive/invisible reCAPTCHA v3 <script src> tags or .grecaptcha-badge)
+          if (!captchaProvider) {
+            let hasVisibleRecaptcha = false;
+            let hasAnyNonInvisibleRecaptcha = false;
+            for (const el of doc.querySelectorAll?.(".g-recaptcha") || []) {
+              const sizeAttr = (el.getAttribute?.("data-size") || "").toLowerCase();
+              if (sizeAttr === "invisible" || el.closest?.(".grecaptcha-badge")) continue;
+              hasAnyNonInvisibleRecaptcha = true;
+              try {
+                const style = g.getComputedStyle?.(el);
+                const hiddenStyle =
+                  style &&
+                  (style.display === "none" ||
+                    style.visibility === "hidden" ||
+                    (style.opacity !== undefined && parseFloat(style.opacity) === 0));
+                const rect = el.getBoundingClientRect?.();
+                if (!hiddenStyle && rect && rect.width >= 16 && rect.height >= 16) {
+                  hasVisibleRecaptcha = true;
+                  break;
+                }
+              } catch {}
+            }
+            const hasRecaptchaChallengeIframe =
+              visibleIframeSrcs.some(
+                (u) =>
+                  (u.includes("google.com/recaptcha") || u.includes("recaptcha.net")) &&
+                  !u.includes("size=invisible") &&
+                  !u.includes("badge=") &&
+                  (u.includes("/bframe") || u.includes("/anchor"))
+              ) ||
+              (isInterstitialPage &&
+                lowerFrameUrls.some(
+                  (u) =>
+                    (u.includes("google.com/recaptcha") || u.includes("recaptcha.net")) &&
+                    !u.includes("size=invisible") &&
+                    !u.includes("badge=") &&
+                    (u.includes("/bframe") || u.includes("/anchor"))
+                ));
+            if (
+              hasRecaptchaChallengeIframe ||
+              hasVisibleRecaptcha ||
+              (isInterstitialPage && hasAnyNonInvisibleRecaptcha)
+            ) {
+              captchaProvider = "Google reCAPTCHA";
+            }
+          }
+
+          // 3. hCaptcha
+          if (!captchaProvider) {
+            let hasVisibleHcaptcha = false;
+            let hasAnyNonInvisibleHcaptcha = false;
+            for (const el of doc.querySelectorAll?.(".h-captcha") || []) {
+              const sizeAttr = (el.getAttribute?.("data-size") || "").toLowerCase();
+              if (sizeAttr === "invisible") continue;
+              hasAnyNonInvisibleHcaptcha = true;
+              try {
+                const style = g.getComputedStyle?.(el);
+                const hiddenStyle =
+                  style &&
+                  (style.display === "none" ||
+                    style.visibility === "hidden" ||
+                    (style.opacity !== undefined && parseFloat(style.opacity) === 0));
+                const rect = el.getBoundingClientRect?.();
+                if (!hiddenStyle && rect && rect.width >= 16 && rect.height >= 16) {
+                  hasVisibleHcaptcha = true;
+                  break;
+                }
+              } catch {}
+            }
+            const hasHcaptchaIframe =
+              visibleIframeSrcs.some((u) => u.includes("hcaptcha.com")) ||
+              (isInterstitialPage && lowerFrameUrls.some((u) => u.includes("hcaptcha.com")));
+            if (
+              hasHcaptchaIframe ||
+              hasVisibleHcaptcha ||
+              (isInterstitialPage && hasAnyNonInvisibleHcaptcha)
+            ) {
+              captchaProvider = "hCaptcha";
+            }
+          }
+
+          // 4. Arkose / FunCaptcha
+          if (!captchaProvider) {
+            if (
+              visibleIframeSrcs.some(
+                (u) => u.includes("arkoselabs.com") || u.includes("funcaptcha.com")
+              ) ||
+              (isInterstitialPage &&
+                lowerFrameUrls.some(
+                  (u) => u.includes("arkoselabs.com") || u.includes("funcaptcha.com")
+                ))
+            ) {
+              captchaProvider = "Arkose/FunCaptcha";
+            }
+          }
+
+          // 5. Generic bot-challenge interstitial page
+          if (!captchaProvider && isInterstitialPage && challengeInterstitialCopy) {
+            captchaProvider = "Bot Challenge Interstitial";
+          }
+
+          const hasPasswordInput = Boolean(doc.querySelector?.('input[type="password"]'));
+          return { captchaProvider, hasPasswordInput, title, bodySnippet };
+        },
+        { urls: frameUrls, status: httpStatus }
+      );
 
       if (probe.captchaProvider) {
         return {
@@ -2132,6 +2325,7 @@ class BrowserWorkerRuntime {
     truncated: boolean;
     _refMeta: BrowserElementMetadata[];
     _activeElementInForm: boolean;
+    _activeElementInSearchForm: boolean;
   }> {
     const url = tab.page.url();
     let title = "";
@@ -2179,15 +2373,23 @@ class BrowserWorkerRuntime {
 
     // Install/reset DOM mutation observer AFTER stamping refs so stamping itself never triggers stale.
     let activeElementInForm = false;
+    let activeElementInSearchForm = false;
     try {
-      activeElementInForm = await tab.page.evaluate((snapId: string) => {
+      const activeFormState = await tab.page.evaluate((snapId: string) => {
         const g = globalThis as unknown as {
           __sandboxSnapshotId?: string;
           __sandboxDomMutated?: boolean;
           __sandboxObserver?: { disconnect?: () => void };
           document?: {
             documentElement?: unknown;
-            activeElement?: { closest?: (sel: string) => unknown } | null;
+            activeElement?: {
+              getAttribute?: (k: string) => string | null;
+              closest?: (sel: string) => {
+                getAttribute?: (k: string) => string | null;
+                method?: string;
+                querySelector?: (sel: string) => unknown;
+              } | null;
+            } | null;
           };
           MutationObserver?: new (
             cb: (
@@ -2252,10 +2454,46 @@ class BrowserWorkerRuntime {
           });
           g.__sandboxObserver = obs;
         }
-        return Boolean(g.document?.activeElement?.closest?.("form"));
+        const activeEl = g.document?.activeElement;
+        const form = activeEl?.closest?.("form") ?? null;
+        if (!form) {
+          return { inForm: false, inSearchForm: false };
+        }
+        const method = (form.getAttribute?.("method") || form.method || "").toLowerCase();
+        const isPost = method === "post";
+        const formRole = (form.getAttribute?.("role") || "").toLowerCase();
+        const activeType = (activeEl?.getAttribute?.("type") || "").toLowerCase();
+        const activeRole = (activeEl?.getAttribute?.("role") || "").toLowerCase();
+        const activeHint = [
+          activeEl?.getAttribute?.("name"),
+          activeEl?.getAttribute?.("id"),
+          activeEl?.getAttribute?.("aria-label"),
+          activeEl?.getAttribute?.("placeholder"),
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const hasSensitive = Boolean(
+          form.querySelector?.('input[type="password"], input[type="file"]')
+        );
+        const hasSearchInput = Boolean(
+          form.querySelector?.('input[type="search"], [role="searchbox"]')
+        );
+        const inSearchForm =
+          !isPost &&
+          !hasSensitive &&
+          (formRole === "search" ||
+            Boolean(activeEl?.closest?.('[role="search"]')) ||
+            activeType === "search" ||
+            activeRole === "searchbox" ||
+            hasSearchInput ||
+            /\bsearch\b/i.test(activeHint));
+        return { inForm: true, inSearchForm };
       }, snapshotId);
+      activeElementInForm = activeFormState.inForm;
+      activeElementInSearchForm = activeFormState.inSearchForm;
     } catch {}
     tab.activeElementInForm = activeElementInForm;
+    tab.activeElementInSearchForm = activeElementInSearchForm;
 
     return {
       tabId: tab.tabId,
@@ -2266,6 +2504,7 @@ class BrowserWorkerRuntime {
       truncated: formatted.truncated,
       _refMeta: Array.from(tab.refMeta.values()),
       _activeElementInForm: activeElementInForm,
+      _activeElementInSearchForm: activeElementInSearchForm,
     };
   }
 

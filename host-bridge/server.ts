@@ -784,10 +784,15 @@ export function createHostServer(options: HostServerOptions = {}) {
           return;
         }
 
+        const explicitSessionGrantApproval =
+          isBrowserTool(tool) &&
+          body.browserPolicy?.allowDomainForSession === true &&
+          Boolean(req.headers["x-host-approval-id"]);
         const requiresApproval =
           classification.isDestructive ||
           Boolean(browserClassification?.requiresApproval) ||
-          taintEscalated;
+          taintEscalated ||
+          explicitSessionGrantApproval;
         const gateReason =
           classification.reason ||
           browserClassification?.reason ||
@@ -1051,10 +1056,15 @@ export function createHostServer(options: HostServerOptions = {}) {
           return;
         }
 
+        const explicitSessionGrantApproval =
+          isBrowserTool(tool) &&
+          body.browserPolicy?.allowDomainForSession === true &&
+          Boolean(req.headers["x-host-approval-id"]);
         const requiresApproval =
           classification.isDestructive ||
           Boolean(browserClassification?.requiresApproval) ||
-          taintEscalated;
+          taintEscalated ||
+          explicitSessionGrantApproval;
         const gateReason =
           classification.reason ||
           browserClassification?.reason ||

@@ -3,6 +3,7 @@ import {
   getPendingApprovals,
   consumePendingApproval,
   consumePendingBrowserHandoff,
+  dismissCoalescedDomainApprovals,
   recordContinuationEntry,
   executeHostTool,
   grantThreadBrowserDomain,
@@ -11,6 +12,7 @@ import {
   notifyBrowserLiveState,
 } from "@/lib/hostMode";
 import { getHostSettings } from "@/lib/hostSettings";
+import { ThreadStore } from "@/lib/threads/threadStore";
 
 export async function GET(req: Request) {
   try {
@@ -135,7 +137,7 @@ export async function POST(req: Request) {
       if (BROWSER_TOOL_NAMES.has(approval.tool)) {
         void notifyBrowserLiveState(approval.ownerKey || approval.threadId, {
           action: "approval_state",
-          waitingApproval: false,
+          waitingApproval: getPendingApprovals(approval.threadId).length > 0,
         });
       }
       recordContinuationEntry({
@@ -146,32 +148,56 @@ export async function POST(req: Request) {
         status: "rejected",
         webContentTainted: approval.webContentTainted,
         targetDomain: approval.targetDomain,
+        ...(approval.coalescedCount && approval.coalescedCount > 1
+          ? { coalescedCount: approval.coalescedCount }
+          : {}),
       });
-      return NextResponse.json({ success: true, status: "rejected", approvalId: approval.id });
+      return NextResponse.json({
+        success: true,
+        status: "rejected",
+        approvalId: approval.id,
+        ...(approval.coalescedCount && approval.coalescedCount > 1
+          ? { coalescedCount: approval.coalescedCount }
+          : {}),
+      });
     }
 
     // action === "approved"
+    // Capture pre-grant domains so host-bridge still verifies & consumes X-Host-Approval-Id
+    // and audits gated=true, decision="approved" before granting the domain on the bridge.
+    const preGrantDomains = new Set<string>(getThreadBrowserDomains(approval.threadId));
+    if (Array.isArray(approval.browserPolicy?.allowedDomains)) {
+      for (const d of approval.browserPolicy.allowedDomains) {
+        preGrantDomains.add(d);
+      }
+    }
+
     if (allowDomainForSession && approval.targetDomain) {
       grantThreadBrowserDomain(approval.threadId, approval.targetDomain);
+      dismissCoalescedDomainApprovals(approval.threadId, approval.targetDomain);
+      try {
+        new ThreadStore().saveBrowserAllowedDomains(
+          approval.threadId,
+          getThreadBrowserDomains(approval.threadId)
+        );
+      } catch {}
     }
 
     const isBrowser = BROWSER_TOOL_NAMES.has(approval.tool);
     if (isBrowser) {
       void notifyBrowserLiveState(approval.ownerKey || approval.threadId, {
         action: "approval_state",
-        waitingApproval: false,
+        waitingApproval: getPendingApprovals(approval.threadId).length > 0,
       });
     }
-    const mergedDomains = new Set<string>(getThreadBrowserDomains(approval.threadId));
-    if (Array.isArray(approval.browserPolicy?.allowedDomains)) {
-      for (const d of approval.browserPolicy.allowedDomains) {
-        mergedDomains.add(d);
-      }
+    const postGrantDomains = new Set<string>(preGrantDomains);
+    for (const d of getThreadBrowserDomains(approval.threadId)) {
+      postGrantDomains.add(d);
     }
     const settings = getHostSettings();
     const browserPolicy = isBrowser
       ? {
-          allowedDomains: Array.from(mergedDomains),
+          allowedDomains: Array.from(preGrantDomains),
           enforceAllowlist: true,
           allowDomainForSession,
           threadId: approval.threadId,
@@ -180,6 +206,12 @@ export async function POST(req: Request) {
             typeof approval.browserPolicy?.headed === "boolean"
               ? approval.browserPolicy.headed
               : settings.browserHeadedDefault,
+        }
+      : undefined;
+    const coalescedBrowserPolicy = isBrowser
+      ? {
+          ...browserPolicy!,
+          allowedDomains: Array.from(postGrantDomains),
         }
       : undefined;
 
@@ -209,13 +241,75 @@ export async function POST(req: Request) {
           webContentTainted: approval.webContentTainted,
           allowDomainForSession,
           targetDomain: approval.targetDomain,
+          ...(approval.coalescedCount && approval.coalescedCount > 1
+            ? { coalescedCount: approval.coalescedCount }
+            : {}),
         });
         return NextResponse.json({
           success: false,
           status: "error",
           approvalId: approval.id,
           result,
+          ...(approval.coalescedCount && approval.coalescedCount > 1
+            ? { coalescedCount: approval.coalescedCount }
+            : {}),
         });
+      }
+
+      // If multiple distinct gated actions were coalesced into this card (e.g. multiple URLs on
+      // the same domain), approving resumes all of them cleanly in order.
+      const extraActions =
+        Array.isArray(approval.coalescedActions) && approval.coalescedActions.length > 1
+          ? approval.coalescedActions.slice(1)
+          : [];
+      const coalescedResults: Array<{
+        tool: string;
+        args: Record<string, unknown>;
+        status: "executed" | "error";
+        result?: unknown;
+        error?: string;
+      }> = [];
+      for (const extra of extraActions) {
+        const extraIsBrowser = BROWSER_TOOL_NAMES.has(extra.tool);
+        try {
+          const extraRes = await executeHostTool(
+            extra.tool,
+            extra.args,
+            approval.id,
+            undefined,
+            undefined,
+            {
+              ownerKey: approval.ownerKey || approval.threadId,
+              ...(extraIsBrowser && coalescedBrowserPolicy
+                ? { browserPolicy: coalescedBrowserPolicy }
+                : {}),
+              ...(approval.webContentTainted ? { taintedByWebContent: true } : {}),
+            }
+          );
+          if (extraRes && extraRes.success === false) {
+            coalescedResults.push({
+              tool: extra.tool,
+              args: extra.args,
+              status: "error",
+              result: extraRes,
+              error: extraRes.error || "Host tool execution reported failure",
+            });
+          } else {
+            coalescedResults.push({
+              tool: extra.tool,
+              args: extra.args,
+              status: "executed",
+              result: extraRes,
+            });
+          }
+        } catch (extraErr: unknown) {
+          coalescedResults.push({
+            tool: extra.tool,
+            args: extra.args,
+            status: "error",
+            error: extraErr instanceof Error ? extraErr.message : String(extraErr),
+          });
+        }
       }
 
       recordContinuationEntry({
@@ -228,12 +322,20 @@ export async function POST(req: Request) {
         webContentTainted: approval.webContentTainted,
         allowDomainForSession,
         targetDomain: approval.targetDomain,
+        ...(approval.coalescedCount && approval.coalescedCount > 1
+          ? { coalescedCount: approval.coalescedCount }
+          : {}),
+        ...(coalescedResults.length > 0 ? { coalescedResults } : {}),
       });
       return NextResponse.json({
         success: true,
         status: "executed",
         approvalId: approval.id,
         result,
+        ...(approval.coalescedCount && approval.coalescedCount > 1
+          ? { coalescedCount: approval.coalescedCount }
+          : {}),
+        ...(coalescedResults.length > 0 ? { coalescedResults } : {}),
       });
     } catch (execErr: unknown) {
       const execMsg = execErr instanceof Error ? execErr.message : undefined;

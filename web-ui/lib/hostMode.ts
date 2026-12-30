@@ -20,6 +20,7 @@ import {
 import {
   classifyBrowserAction,
   extractDomainsFromPrompt,
+  getRegistrableDomain,
   isDomainAllowed,
   isTaintEscalatedHostTool,
   normalizeDomainHost,
@@ -59,6 +60,17 @@ export interface PendingBrowserHandoff {
   expiresAt: number; // createdAt + 30 * 60 * 1000 (30 minutes)
 }
 
+export interface CoalescedApprovalAction {
+  tool: string;
+  args: Record<string, unknown>;
+  riskReason?: string;
+  targetDomain?: string;
+  targetUrl?: string;
+  elementRef?: string;
+  elementName?: string;
+  argsHash: string;
+}
+
 export interface HostApprovalRequest {
   id: string;
   threadId: string;
@@ -77,6 +89,9 @@ export interface HostApprovalRequest {
   webContentTainted?: boolean;
   browserPolicy?: BrowserPolicyPayload;
   ownerKey?: string;
+  coalesceKey?: string;
+  coalescedCount?: number;
+  coalescedActions?: CoalescedApprovalAction[];
 }
 
 export interface HostContinuationEntry {
@@ -92,6 +107,14 @@ export interface HostContinuationEntry {
   webContentTainted?: boolean;
   allowDomainForSession?: boolean;
   targetDomain?: string;
+  coalescedCount?: number;
+  coalescedResults?: Array<{
+    tool: string;
+    args: Record<string, unknown>;
+    status: "executed" | "error";
+    result?: unknown;
+    error?: string;
+  }>;
 }
 
 // Strictly in-memory pending approvals & consumed ID tracking. Zero disk persistence.
@@ -205,7 +228,7 @@ export function seedThreadBrowserDomains(threadId: string, domains: Iterable<str
     threadBrowserAllowedDomains.set(key, set);
   }
   for (const raw of domains) {
-    const host = normalizeDomainHost(String(raw));
+    const host = getRegistrableDomain(String(raw)) || normalizeDomainHost(String(raw));
     if (host) set.add(host);
   }
   return Array.from(set);
@@ -257,6 +280,47 @@ export interface CreatePendingApprovalMetadata {
   ownerKey?: string;
 }
 
+function canonicalizeApprovalArgs(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeApprovalArgs);
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = canonicalizeApprovalArgs(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function hashApprovalArgs(args: Record<string, unknown>): string {
+  const canonical = JSON.stringify(canonicalizeApprovalArgs(args || {}));
+  return crypto.createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+
+function computeApprovalCoalesceKey(
+  threadId: string,
+  tool: string,
+  args: Record<string, unknown>,
+  argsHash: string,
+  metadata?: CreatePendingApprovalMetadata
+): string {
+  const threadKey = (threadId || "general").trim() || "general";
+  if (metadata?.category === "cross_domain_navigation") {
+    const rawTarget =
+      metadata.targetDomain ||
+      (typeof metadata.targetUrl === "string" ? metadata.targetUrl : "") ||
+      (typeof args?.url === "string" ? args.url : "");
+    const domainKey =
+      getRegistrableDomain(rawTarget) || normalizeDomainHost(rawTarget) || "unknown";
+    return `${threadKey}::cross_domain_navigation::${domainKey}`;
+  }
+  const categoryKey = metadata?.category || "tool";
+  return `${threadKey}::${categoryKey}::${tool}::${argsHash}`;
+}
+
 export function createPendingApproval(
   threadId: string,
   tool: string,
@@ -265,6 +329,51 @@ export function createPendingApproval(
   now: number = Date.now(),
   metadata?: CreatePendingApprovalMetadata
 ): HostApprovalRequest {
+  const argsHash = hashApprovalArgs(args);
+  const coalesceKey = computeApprovalCoalesceKey(threadId, tool, args, argsHash, metadata);
+
+  // Dedupe / coalesce simultaneous pending approvals per (thread, decision/domain).
+  for (const existing of pendingApprovals.values()) {
+    if (
+      existing.status === "pending" &&
+      existing.coalesceKey === coalesceKey &&
+      existing.expiresAt > now
+    ) {
+      existing.expiresAt = Math.max(existing.expiresAt, now + 10 * 60 * 1000);
+      existing.coalescedCount = (existing.coalescedCount ?? 1) + 1;
+      if (!existing.coalescedActions) {
+        existing.coalescedActions = [
+          {
+            tool: existing.tool,
+            args: existing.args,
+            riskReason: existing.riskReason,
+            targetDomain: existing.targetDomain,
+            targetUrl: existing.targetUrl,
+            elementRef: existing.elementRef,
+            elementName: existing.elementName,
+            argsHash: hashApprovalArgs(existing.args),
+          },
+        ];
+      }
+      const alreadyTracked = existing.coalescedActions.some(
+        (item) => item.tool === tool && item.argsHash === argsHash
+      );
+      if (!alreadyTracked && existing.coalescedActions.length < 25) {
+        existing.coalescedActions.push({
+          tool,
+          args,
+          riskReason,
+          targetDomain: metadata?.targetDomain,
+          targetUrl: metadata?.targetUrl,
+          elementRef: metadata?.elementRef,
+          elementName: metadata?.elementName,
+          argsHash,
+        });
+      }
+      return existing;
+    }
+  }
+
   const id = `approval-${crypto.randomUUID()}`;
   const approval: HostApprovalRequest = {
     id,
@@ -275,6 +384,20 @@ export function createPendingApproval(
     status: "pending",
     createdAt: now,
     expiresAt: now + 10 * 60 * 1000, // 10 minutes
+    coalesceKey,
+    coalescedCount: 1,
+    coalescedActions: [
+      {
+        tool,
+        args,
+        riskReason,
+        targetDomain: metadata?.targetDomain,
+        targetUrl: metadata?.targetUrl,
+        elementRef: metadata?.elementRef,
+        elementName: metadata?.elementName,
+        argsHash,
+      },
+    ],
     ...(metadata?.category ? { category: metadata.category } : {}),
     ...(metadata?.targetDomain ? { targetDomain: metadata.targetDomain } : {}),
     ...(metadata?.targetUrl ? { targetUrl: metadata.targetUrl } : {}),
@@ -289,6 +412,29 @@ export function createPendingApproval(
   };
   pendingApprovals.set(id, approval);
   return approval;
+}
+
+export function dismissCoalescedDomainApprovals(threadId: string, domainOrUrl: string): number {
+  const targetRegistrable = getRegistrableDomain(domainOrUrl) || normalizeDomainHost(domainOrUrl);
+  if (!targetRegistrable) return 0;
+  let dismissed = 0;
+  for (const [id, entry] of pendingApprovals.entries()) {
+    if (entry.threadId !== threadId || entry.category !== "cross_domain_navigation") continue;
+    const raw =
+      entry.targetDomain ||
+      entry.targetUrl ||
+      (typeof entry.args?.url === "string" ? entry.args.url : "");
+    const entryRegistrable = getRegistrableDomain(raw) || normalizeDomainHost(raw);
+    if (
+      entryRegistrable === targetRegistrable ||
+      (raw && isDomainAllowed(raw, [targetRegistrable]))
+    ) {
+      pendingApprovals.delete(id);
+      consumedApprovalIds.add(id);
+      dismissed += 1;
+    }
+  }
+  return dismissed;
 }
 
 export type ConsumeApprovalResult =
@@ -387,6 +533,7 @@ export {
 export {
   classifyBrowserAction,
   extractDomainsFromPrompt,
+  getRegistrableDomain,
   isDomainAllowed,
   isTaintEscalatedHostTool,
   normalizeDomainHost,

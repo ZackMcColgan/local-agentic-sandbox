@@ -13,14 +13,34 @@ export interface HostApprovalsPanelProps {
   ) => void;
 }
 
+function getPlainApprovalTitle(approval: UiHostApproval): string {
+  const domain = approval.targetDomain || "";
+  switch (approval.category) {
+    case "cross_domain_navigation":
+      return domain ? `Open ${domain}?` : "Open external site?";
+    case "form_submit":
+      return domain ? `Submit action on ${domain}?` : "Submit page action?";
+    case "file_upload":
+      return domain ? `Upload file to ${domain}?` : "Upload file?";
+    case "cross_lane_taint":
+      return "Run host action after web read?";
+    default:
+      return "Security Approval Required";
+  }
+}
+
 export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanelProps) {
   if (approvals.length === 0) return null;
 
   return (
     <div className="w-full max-w-[840px] space-y-3">
       {approvals.map((approval) => {
-        const isPending =
-          approval.status === "pending" && (!approval.expiresAt || approval.expiresAt > Date.now());
+        const isExpiredPending =
+          approval.status === "pending" &&
+          Boolean(approval.expiresAt && approval.expiresAt <= Date.now());
+        const isPending = approval.status === "pending" && !isExpiredPending;
+        const effectiveStatus = isExpiredPending ? "expired" : approval.status;
+        const title = getPlainApprovalTitle(approval);
 
         if (isPending) {
           return (
@@ -30,14 +50,22 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
               className="w-full rounded-2xl border border-zinc-500/40 bg-white dark:bg-zinc-900 shadow-md p-4 sm:p-5 space-y-3"
             >
               <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <ShieldAlert className="h-4 w-4 text-zinc-600 dark:text-zinc-400 shrink-0" />
-                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-400">
-                    Security Approval Required
+                  <span className="text-xs font-bold tracking-wide text-zinc-800 dark:text-zinc-200">
+                    {title}
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-[11px] font-mono font-medium text-slate-700 dark:text-zinc-300">
                     {approval.tool}
                   </span>
+                  {approval.coalescedCount && approval.coalescedCount > 1 && (
+                    <span
+                      data-testid="host-approval-coalesced-badge"
+                      className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 text-[11px] font-semibold"
+                    >
+                      {approval.coalescedCount} actions
+                    </span>
+                  )}
                 </div>
                 {approval.expiresAt && (
                   <span className="text-[11px] text-slate-500 dark:text-zinc-400 font-mono">
@@ -138,9 +166,9 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                     onClick={() =>
                       onDecision(approval.id, "approved", { allowDomainForSession: true })
                     }
-                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
                   >
-                    Allow Domain for Session
+                    Allow {approval.targetDomain} for session
                   </button>
                 )}
                 <button
@@ -148,17 +176,30 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                   data-testid="host-approve-btn"
                   disabled={approval.isSubmitting}
                   onClick={() => onDecision(approval.id, "approved")}
-                  className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                  className={
+                    approval.category === "cross_domain_navigation" && approval.targetDomain
+                      ? "min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                      : "min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                  }
                 >
                   {approval.isSubmitting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1" />
                   ) : null}
-                  {approval.category === "cross_domain_navigation" ? "Approve Once" : "Approve"}
+                  {approval.category === "cross_domain_navigation" ? "Allow once" : "Approve"}
                 </button>
               </div>
             </div>
           );
         }
+
+        const receiptDetail =
+          approval.args?.command ||
+          approval.args?.path ||
+          approval.targetDomain ||
+          approval.targetUrl ||
+          approval.args?.url ||
+          approval.elementName ||
+          approval.riskReason;
 
         return (
           <div
@@ -170,20 +211,20 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
               <div className="flex items-center gap-2">
                 <span
                   className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
-                    approval.status === "executed"
+                    effectiveStatus === "executed"
                       ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
-                      : approval.status === "denied"
+                      : effectiveStatus === "denied"
                         ? "bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20"
-                        : approval.status === "expired"
+                        : effectiveStatus === "expired"
                           ? "bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border border-zinc-500/20"
                           : "bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/20"
                   }`}
                 >
-                  {approval.status === "executed"
+                  {effectiveStatus === "executed"
                     ? "Executed"
-                    : approval.status === "denied"
+                    : effectiveStatus === "denied"
                       ? "Denied"
-                      : approval.status === "expired"
+                      : effectiveStatus === "expired"
                         ? "Expired"
                         : "Error"}
                 </span>
@@ -193,9 +234,11 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
               </div>
             </div>
 
-            <div className="text-slate-600 dark:text-zinc-400 font-mono text-[11px] truncate">
-              {approval.args?.command || approval.args?.path}
-            </div>
+            {receiptDetail && (
+              <div className="text-slate-600 dark:text-zinc-400 font-mono text-[11px] truncate">
+                {String(receiptDetail)}
+              </div>
+            )}
 
             {approval.error && (
               <div className="text-rose-600 dark:text-rose-400 text-[11px]">{approval.error}</div>
