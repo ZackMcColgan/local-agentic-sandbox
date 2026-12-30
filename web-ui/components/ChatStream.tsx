@@ -1940,7 +1940,9 @@ export function ChatStream({
     decisionOptions?: { allowDomainForSession?: boolean }
   ) => {
     const targetItem = hostApprovals.find((item) => item.id === approvalId);
-    const isBrowserApproval = Boolean(targetItem && String(targetItem.tool || "").startsWith("browser_"));
+    const isBrowserApproval = Boolean(
+      targetItem && String(targetItem.tool || "").startsWith("browser_")
+    );
 
     setHostApprovals((prev) =>
       prev.map((item) => (item.id === approvalId ? { ...item, isSubmitting: true } : item))

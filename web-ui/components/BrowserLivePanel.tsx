@@ -667,7 +667,11 @@ export function BrowserLivePanel({
   if (!open) return null;
 
   const effectiveUrl =
-    pageUrl || primaryPendingApproval?.targetUrl || primaryPendingApproval?.args?.url || handoff?.url || "";
+    pageUrl ||
+    primaryPendingApproval?.targetUrl ||
+    primaryPendingApproval?.args?.url ||
+    handoff?.url ||
+    "";
   const compactUrl = formatCompactUrl(effectiveUrl);
 
   const legacyBadge = describeLiveSessionState({
@@ -796,7 +800,7 @@ export function BrowserLivePanel({
                 data-testid="browser-live-takeover-btn"
                 disabled={isBusyAction || !sessionActive}
                 onClick={handleStartTakeover}
-                className="min-h-[44px] px-3.5 py-2 rounded-full border border-stone-300 dark:border-white/[0.16] bg-stone-50 dark:bg-zinc-900 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-900 dark:text-zinc-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:text-stone-600 disabled:dark:text-zinc-400 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                className="min-h-[44px] px-3.5 py-2 rounded-full border border-stone-300 dark:border-white/[0.16] bg-stone-50 dark:bg-zinc-900 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-900 dark:text-zinc-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:text-stone-600 disabled:bg-stone-100 disabled:border-stone-200 disabled:dark:text-zinc-400 disabled:dark:bg-zinc-900 disabled:dark:border-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
               >
                 <span>Take over</span>
               </button>
@@ -836,7 +840,10 @@ export function BrowserLivePanel({
                         aria-hidden="true"
                       />
                     ) : (
-                      <Eye className="h-4 w-4 text-stone-600 dark:text-zinc-400 shrink-0" aria-hidden="true" />
+                      <Eye
+                        className="h-4 w-4 text-stone-600 dark:text-zinc-400 shrink-0"
+                        aria-hidden="true"
+                      />
                     )}
                     <span>{privacyBlurred ? "Unblur live screen" : "Hide screen for privacy"}</span>
                   </button>
@@ -955,10 +962,7 @@ export function BrowserLivePanel({
                   data-testid="browser-live-privacy-overlay"
                   className="absolute inset-0 flex flex-col items-center justify-center text-center p-5 bg-stone-900/95 dark:bg-black/95 backdrop-blur-xl text-zinc-100 space-y-2.5"
                 >
-                  <ShieldCheck
-                    className="h-8 w-8 text-emerald-300"
-                    aria-hidden="true"
-                  />
+                  <ShieldCheck className="h-8 w-8 text-emerald-300" aria-hidden="true" />
                   <div className="text-sm font-semibold text-white">Screen hidden for privacy</div>
                   <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
                     {privacyReason ||

@@ -112,14 +112,16 @@ export function HostApprovalsPanel({
               )}
             </div>
 
-            {/* Nothing-sent-yet reassurance */}
+            {/* Nothing-sent-yet reassurance (quiet single line when body doesn't already state it) */}
             {!copy.body.toLowerCase().includes("nothing sent yet") &&
               !copy.body.toLowerCase().includes("nothing has") && (
                 <p
                   data-testid="host-approval-reassurance"
                   className="text-xs text-stone-600 dark:text-zinc-400"
                 >
-                  {copy.reassurance}
+                  {copy.body.toLowerCase().includes("only kind of step")
+                    ? "Paused — nothing sent yet."
+                    : copy.reassurance}
                 </p>
               )}
 
@@ -143,20 +145,28 @@ export function HostApprovalsPanel({
               </div>
             )}
 
-            {/* Native <details> progressive disclosure: closed by default on browser cards, open on shell/host cards */}
+            {/* Native <details> progressive disclosure: quiet link on browser cards, open on shell/host cards */}
             {hasDetails && (
               <details
                 open={!isBrowserTool}
-                className="group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black/60 text-xs"
+                className={
+                  isBrowserTool
+                    ? "group text-xs"
+                    : "group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black/60 text-xs"
+                }
               >
-                <summary className="list-none cursor-pointer select-none min-h-[44px] px-3 py-2 flex items-center gap-1.5 text-[12px] font-medium text-stone-700 dark:text-zinc-300 hover:text-stone-900 dark:hover:text-zinc-100 rounded-xl focus-visible:outline-2 focus-visible:outline-emerald-500">
+                <summary
+                  className={`list-none cursor-pointer select-none min-h-[44px] flex items-center gap-1.5 text-[12px] font-medium text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 rounded-xl focus-visible:outline-2 focus-visible:outline-emerald-500 ${
+                    isBrowserTool ? "px-0.5 py-1" : "px-3 py-2"
+                  }`}
+                >
                   <ChevronRight
                     className="h-3.5 w-3.5 shrink-0 transition-transform duration-150 group-open:rotate-90 text-stone-600 dark:text-zinc-400"
                     aria-hidden="true"
                   />
                   <span>{isBrowserTool ? "Details" : `Command details (${approval.tool})`}</span>
                 </summary>
-                <div className="px-3 pb-3 pt-0.5 space-y-2">
+                <div className={isBrowserTool ? "pt-1.5 space-y-2" : "px-3 pb-3 pt-0.5 space-y-2"}>
                   {copy.detailsText && (
                     <div className="rounded-lg bg-stone-100 dark:bg-black border border-stone-200 dark:border-zinc-800 p-2.5 overflow-x-auto text-[11px] text-stone-800 dark:text-zinc-200 font-mono">
                       <pre className="whitespace-pre-wrap break-all m-0">
@@ -333,9 +343,15 @@ export function HostApprovalsPanel({
               aria-hidden="true"
             />
           ) : effectiveStatus === "expired" ? (
-            <Clock className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400" aria-hidden="true" />
+            <Clock
+              className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+              aria-hidden="true"
+            />
           ) : (
-            <X className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400" aria-hidden="true" />
+            <X
+              className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+              aria-hidden="true"
+            />
           )}
           <span className="font-medium text-stone-700 dark:text-zinc-300 shrink-0">
             {statusLabel}

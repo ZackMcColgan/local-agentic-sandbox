@@ -263,12 +263,7 @@ export function formatLiveActionSummary(item: LiveAuditActionItem): {
 }
 
 export type BrowserSurfaceVisualState =
-  | "idle"
-  | "acting"
-  | "waiting_approval"
-  | "owner_takeover"
-  | "handoff"
-  | "error";
+  "idle" | "acting" | "waiting_approval" | "owner_takeover" | "handoff" | "error";
 
 export interface BrowserSurfaceHeaderModel {
   visualState: BrowserSurfaceVisualState;
