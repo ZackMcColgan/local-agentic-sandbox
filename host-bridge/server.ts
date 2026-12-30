@@ -11,13 +11,19 @@ import {
   stripNulAndSanitizeUtf8,
 } from "./powershellRunner";
 import { isDestructiveHostAction } from "./classifier";
+import { classifyBrowserAction, isTaintEscalatedHostTool } from "./browserClassifier";
 import { verifyApprovalToken } from "./approvalToken";
 import { applyReplaceString } from "./replaceString";
 import { getBridgeManifest } from "./manifest";
 import { readMultipleFiles } from "./multiRead";
 import { readHostImage } from "./imageRead";
 import { JobStore, runAsyncJob, resolveAsyncTimeoutSeconds } from "./jobStore";
-import { BrowserManager, isBrowserTool } from "./browserManager";
+import {
+  BrowserManager,
+  isBrowserTool,
+  type BrowserExecuteMeta,
+  type BrowserRequestPolicy,
+} from "./browserManager";
 import {
   executeGitVerb,
   resolveDefaultGitOpsLogPath,
@@ -42,6 +48,10 @@ export interface HostServerOptions {
   browserWorkerScriptPath?: string;
   /** Optional explicit playwright-core module path. */
   browserPlaywrightPath?: string;
+  /** Optional explicit browser-ops.jsonl audit log path. */
+  browserAuditLogPath?: string;
+  /** Optional explicit download quarantine base directory. */
+  browserDownloadBaseDir?: string;
 }
 
 const MAX_OUTPUT_CHARS = 65536;
@@ -120,12 +130,14 @@ export function createHostServer(options: HostServerOptions = {}) {
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
 
-  // Ephemeral headless Chromium sessions bound to ownerKey (Rung 1 read-only browser lane).
+  // Ephemeral headless Chromium sessions bound to ownerKey (Rung 1-2 browser lane).
   const browserManager = new BrowserManager({
     allowLoopbackPorts: options.browserAllowLoopbackPorts,
     idleTimeoutMs: options.browserIdleTimeoutMs,
     workerScriptPath: options.browserWorkerScriptPath,
     playwrightPath: options.browserPlaywrightPath,
+    auditLogPath: options.browserAuditLogPath,
+    downloadBaseDir: options.browserDownloadBaseDir,
   });
 
   // Synchronous /execute calls keyed by ownerKey so POST /jobs/cancel-owner
@@ -277,6 +289,39 @@ export function createHostServer(options: HostServerOptions = {}) {
       return;
     }
 
+    // 3c. GET /browser-ops/logs route
+    if (req.method === "GET" && url.pathname === "/browser-ops/logs") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const limit = parseInt(url.searchParams.get("limit") || "50", 10);
+      const logPath = browserManager.getAuditLogPath();
+      let logs: unknown[] = [];
+      if (logPath && fs.existsSync(logPath)) {
+        try {
+          const lines = fs.readFileSync(logPath, "utf8").split(/\r?\n/).filter(Boolean);
+          const slice = lines.slice(-limit);
+          logs = slice.map((l) => {
+            try {
+              return JSON.parse(l);
+            } catch {
+              return { raw: l };
+            }
+          });
+        } catch {}
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ logs }));
+      return;
+    }
+
     // 4. POST /execute route
     if (req.method === "POST" && url.pathname === "/execute") {
       // PRE-PARSE authentication check: verify before reading body
@@ -312,6 +357,8 @@ export function createHostServer(options: HostServerOptions = {}) {
           capability?: GitCapability;
           mergeGrant?: MergeGrant;
           ownerKey?: string;
+          browserPolicy?: BrowserRequestPolicy;
+          taintedByWebContent?: boolean;
         };
         try {
           const rawText = Buffer.concat(chunks).toString("utf8");
@@ -324,23 +371,117 @@ export function createHostServer(options: HostServerOptions = {}) {
 
         const tool = String(body.tool ?? "");
         const toolArgs = body.args || {};
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
 
-        // Dual-layer approval gate: verify destructive actions. The approval
-        // header must carry a bridge-issued token bound to this exact tool +
-        // payload (Board #131): invented, reused, expired, over-TTL, tool-
-        // swapped, or payload-mismatched tokens are rejected.
+        // Dual-layer approval gate: verify destructive host actions, gated browser actions,
+        // and web-tainted host mutations. The approval header must carry a bridge-issued token
+        // bound to this exact tool + payload (Board #131).
         const classification = isDestructiveHostAction(tool, toolArgs);
-        if (classification.isDestructive) {
+        const browserClassification = isBrowserTool(tool)
+          ? classifyBrowserAction(
+              tool,
+              toolArgs,
+              browserManager.getClassificationContext(ownerKey, body.browserPolicy)
+            )
+          : null;
+        const taintEscalated = body.taintedByWebContent === true && isTaintEscalatedHostTool(tool);
+
+        if (browserClassification?.hardBlocked) {
+          browserManager.appendAuditLog({
+            ts: new Date().toISOString(),
+            threadId: body.browserPolicy?.threadId,
+            ownerKey: ownerKey || "__default__",
+            sessionId: browserManager.getSessionId(ownerKey),
+            tool,
+            action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+            domain: browserClassification.targetDomain,
+            url: browserClassification.targetUrl,
+            elementRef: browserClassification.elementRef,
+            elementName: browserClassification.elementName,
+            gated: true,
+            decision: "blocked",
+            outcome: "blocked",
+            error: browserClassification.reason,
+          });
+          if (browserClassification.code === "CREDENTIAL_FIELD_BLOCKED") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                success: false,
+                ok: false,
+                code: browserClassification.code,
+                handoffRequired: true,
+                error: browserClassification.reason,
+              })
+            );
+            return;
+          }
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: browserClassification.reason || "Browser action hard-blocked by policy",
+              code: browserClassification.code,
+              reason: browserClassification.reason,
+            })
+          );
+          return;
+        }
+
+        const requiresApproval =
+          classification.isDestructive ||
+          Boolean(browserClassification?.requiresApproval) ||
+          taintEscalated;
+        const gateReason =
+          classification.reason ||
+          browserClassification?.reason ||
+          (taintEscalated
+            ? `Cross-lane taint escalation: web content was ingested in this turn; '${tool}' requires explicit owner approval.`
+            : undefined);
+
+        let verifiedApprovalNonce: string | undefined;
+
+        if (requiresApproval) {
           const rawApproval = req.headers["x-host-approval-id"];
           const approvalToken = Array.isArray(rawApproval) ? rawApproval[0] : rawApproval;
 
           if (!approvalToken || typeof approvalToken !== "string" || !approvalToken.trim()) {
+            if (isBrowserTool(tool)) {
+              browserManager.appendAuditLog({
+                ts: new Date().toISOString(),
+                threadId: body.browserPolicy?.threadId,
+                ownerKey: ownerKey || "__default__",
+                sessionId: browserManager.getSessionId(ownerKey),
+                tool,
+                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                domain: browserClassification?.targetDomain,
+                url: browserClassification?.targetUrl,
+                elementRef: browserClassification?.elementRef,
+                elementName: browserClassification?.elementName,
+                gated: true,
+                decision: "denied",
+                outcome: "blocked",
+                error: "Missing X-Host-Approval-Id header",
+              });
+            }
             res.writeHead(403, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
-                error:
-                  "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
-                reason: classification.reason,
+                error: isBrowserTool(tool)
+                  ? "Browser action requires explicit approval header (X-Host-Approval-Id)"
+                  : taintEscalated && !classification.isDestructive
+                    ? "Web-tainted host action requires explicit approval header (X-Host-Approval-Id)"
+                    : "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
+                reason: gateReason,
+                ...(browserClassification
+                  ? {
+                      category: browserClassification.category,
+                      targetDomain: browserClassification.targetDomain,
+                      targetUrl: browserClassification.targetUrl,
+                    }
+                  : {}),
               })
             );
             return;
@@ -356,11 +497,29 @@ export function createHostServer(options: HostServerOptions = {}) {
                   : verification.reason === "signature"
                     ? "Approval token does not match this tool + payload"
                     : "Approval token invalid (malformed or not issued by the bridge)";
+            if (isBrowserTool(tool)) {
+              browserManager.appendAuditLog({
+                ts: new Date().toISOString(),
+                threadId: body.browserPolicy?.threadId,
+                ownerKey: ownerKey || "__default__",
+                sessionId: browserManager.getSessionId(ownerKey),
+                tool,
+                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                domain: browserClassification?.targetDomain,
+                url: browserClassification?.targetUrl,
+                elementRef: browserClassification?.elementRef,
+                elementName: browserClassification?.elementName,
+                gated: true,
+                decision: "denied",
+                outcome: "blocked",
+                error: detail,
+              });
+            }
             res.writeHead(403, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
                 error: detail,
-                reason: classification.reason,
+                reason: gateReason,
               })
             );
             return;
@@ -368,6 +527,25 @@ export function createHostServer(options: HostServerOptions = {}) {
 
           pruneOldApprovals();
           if (consumedApprovals.has(verification.nonce)) {
+            if (isBrowserTool(tool)) {
+              browserManager.appendAuditLog({
+                ts: new Date().toISOString(),
+                threadId: body.browserPolicy?.threadId,
+                ownerKey: ownerKey || "__default__",
+                sessionId: browserManager.getSessionId(ownerKey),
+                tool,
+                action: typeof toolArgs.action === "string" ? toolArgs.action : undefined,
+                domain: browserClassification?.targetDomain,
+                url: browserClassification?.targetUrl,
+                elementRef: browserClassification?.elementRef,
+                elementName: browserClassification?.elementName,
+                gated: true,
+                approvalNonce: verification.nonce,
+                decision: "denied",
+                outcome: "blocked",
+                error: `Approval ID already consumed: ${verification.nonce}`,
+              });
+            }
             res.writeHead(409, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
@@ -380,12 +558,19 @@ export function createHostServer(options: HostServerOptions = {}) {
 
           // Mark consumed immediately (single-use, keyed on the token nonce)
           consumedApprovals.set(verification.nonce, Date.now());
+          verifiedApprovalNonce = verification.nonce;
         }
 
-        const ownerKey =
-          typeof body.ownerKey === "string" && body.ownerKey.trim()
-            ? body.ownerKey.trim()
-            : undefined;
+        const browserExecMeta: BrowserExecuteMeta | undefined = isBrowserTool(tool)
+          ? {
+              policy: body.browserPolicy,
+              gated: requiresApproval,
+              approved: Boolean(verifiedApprovalNonce),
+              approvalNonce: verifiedApprovalNonce,
+              elementName: browserClassification?.elementName,
+              targetDomain: browserClassification?.targetDomain,
+            }
+          : undefined;
         const onCancelRegister = ownerKey
           ? (cancel: () => void) => registerSyncCancel(ownerKey, cancel)
           : undefined;
@@ -400,7 +585,8 @@ export function createHostServer(options: HostServerOptions = {}) {
             body.mergeGrant,
             onCancelRegister,
             ownerKey,
-            browserManager
+            browserManager,
+            browserExecMeta
           );
           if (result !== undefined && !res.writableEnded) {
             res.writeHead(200, { "Content-Type": "application/json" });
@@ -451,6 +637,8 @@ export function createHostServer(options: HostServerOptions = {}) {
           capability?: GitCapability;
           mergeGrant?: MergeGrant;
           ownerKey?: string;
+          browserPolicy?: BrowserRequestPolicy;
+          taintedByWebContent?: boolean;
         };
         try {
           const rawText = Buffer.concat(chunks).toString("utf8");
@@ -463,13 +651,51 @@ export function createHostServer(options: HostServerOptions = {}) {
 
         const tool = String(body.tool ?? "");
         const toolArgs = body.args || {};
+        const ownerKey =
+          typeof body.ownerKey === "string" && body.ownerKey.trim()
+            ? body.ownerKey.trim()
+            : undefined;
 
-        // Destructive classification + approvals UNCHANGED, applied at START
+        // Destructive + gated browser + web-taint classification applied at START
         // before the job runs. No execution happens without approval. The
         // approval header must carry a bridge-issued token bound to this exact
         // tool + payload (Board #131).
         const classification = isDestructiveHostAction(tool, toolArgs);
-        if (classification.isDestructive) {
+        const browserClassification = isBrowserTool(tool)
+          ? classifyBrowserAction(
+              tool,
+              toolArgs,
+              browserManager.getClassificationContext(ownerKey, body.browserPolicy)
+            )
+          : null;
+        const taintEscalated = body.taintedByWebContent === true && isTaintEscalatedHostTool(tool);
+
+        if (browserClassification?.hardBlocked) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: browserClassification.reason || "Browser action hard-blocked by policy",
+              code: browserClassification.code,
+              reason: browserClassification.reason,
+            })
+          );
+          return;
+        }
+
+        const requiresApproval =
+          classification.isDestructive ||
+          Boolean(browserClassification?.requiresApproval) ||
+          taintEscalated;
+        const gateReason =
+          classification.reason ||
+          browserClassification?.reason ||
+          (taintEscalated
+            ? `Cross-lane taint escalation: web content was ingested in this turn; '${tool}' requires explicit owner approval.`
+            : undefined);
+
+        let verifiedApprovalNonce: string | undefined;
+
+        if (requiresApproval) {
           const rawApproval = req.headers["x-host-approval-id"];
           const approvalToken = Array.isArray(rawApproval) ? rawApproval[0] : rawApproval;
 
@@ -477,9 +703,12 @@ export function createHostServer(options: HostServerOptions = {}) {
             res.writeHead(403, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({
-                error:
-                  "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
-                reason: classification.reason,
+                error: isBrowserTool(tool)
+                  ? "Browser action requires explicit approval header (X-Host-Approval-Id)"
+                  : taintEscalated && !classification.isDestructive
+                    ? "Web-tainted host action requires explicit approval header (X-Host-Approval-Id)"
+                    : "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
+                reason: gateReason,
               })
             );
             return;
@@ -499,7 +728,7 @@ export function createHostServer(options: HostServerOptions = {}) {
             res.end(
               JSON.stringify({
                 error: detail,
-                reason: classification.reason,
+                reason: gateReason,
               })
             );
             return;
@@ -518,13 +747,20 @@ export function createHostServer(options: HostServerOptions = {}) {
           }
 
           consumedApprovals.set(verification.nonce, Date.now());
+          verifiedApprovalNonce = verification.nonce;
         }
 
+        const browserExecMeta: BrowserExecuteMeta | undefined = isBrowserTool(tool)
+          ? {
+              policy: body.browserPolicy,
+              gated: requiresApproval,
+              approved: Boolean(verifiedApprovalNonce),
+              approvalNonce: verifiedApprovalNonce,
+              elementName: browserClassification?.elementName,
+              targetDomain: browserClassification?.targetDomain,
+            }
+          : undefined;
         const timeoutMs = resolveAsyncTimeoutSeconds(toolArgs) * 1000;
-        const ownerKey =
-          typeof body.ownerKey === "string" && body.ownerKey.trim()
-            ? body.ownerKey.trim()
-            : undefined;
         const rec = jobStore.create(tool, toolArgs, timeoutMs, ownerKey);
 
         // Fire-and-forget: the daemon owns execution independent of this request.
@@ -544,7 +780,8 @@ export function createHostServer(options: HostServerOptions = {}) {
             body.mergeGrant,
             undefined,
             ownerKey,
-            browserManager
+            browserManager,
+            browserExecMeta
           )
         ).catch(() => {});
 
@@ -749,7 +986,8 @@ export async function handleToolExecution(
   mergeGrant?: MergeGrant,
   onCancelRegister?: (cancel: () => void) => () => void,
   ownerKey?: string,
-  browserManager?: BrowserManager
+  browserManager?: BrowserManager,
+  browserExecMeta?: BrowserExecuteMeta
 ): Promise<HostToolResult | undefined> {
   if (tool.startsWith("host_git_")) {
     return await executeGitVerb(tool, args, capability, gitConfig, mergeGrant);
@@ -759,7 +997,7 @@ export async function handleToolExecution(
     if (!browserManager) {
       return { success: false, error: "Browser manager is not initialized on host-runner." };
     }
-    return (await browserManager.execute(tool, args, ownerKey)) as HostToolResult;
+    return (await browserManager.execute(tool, args, ownerKey, browserExecMeta)) as HostToolResult;
   }
 
   let effectiveCwd = process.cwd();

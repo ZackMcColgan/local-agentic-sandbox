@@ -54,12 +54,30 @@
       }
     },
     {
+      "method": "GET",
+      "path": "/browser-ops/logs",
+      "auth": true,
+      "query": ["limit"],
+      "response": {
+        "200": ["logs"],
+        "401": ["error"]
+      }
+    },
+    {
       "method": "POST",
       "path": "/execute",
       "auth": true,
       "approvalHeaderOnDestructive": "X-Host-Approval-Id",
       "maxBodyBytes": 5242880,
-      "request": ["tool", "args", "capability", "mergeGrant", "ownerKey"],
+      "request": [
+        "tool",
+        "args",
+        "capability",
+        "mergeGrant",
+        "ownerKey",
+        "browserPolicy",
+        "taintedByWebContent"
+      ],
       "response": {
         "200": ["success", "error", "stdout", "stderr", "output", "exitCode"],
         "400": ["error"],
@@ -76,7 +94,15 @@
       "auth": true,
       "approvalHeaderOnDestructive": "X-Host-Approval-Id",
       "maxBodyBytes": 5242880,
-      "request": ["tool", "args", "capability", "mergeGrant", "ownerKey"],
+      "request": [
+        "tool",
+        "args",
+        "capability",
+        "mergeGrant",
+        "ownerKey",
+        "browserPolicy",
+        "taintedByWebContent"
+      ],
       "response": {
         "202": ["jobId", "status"],
         "400": ["error"],
@@ -246,7 +272,13 @@
         "tabs",
         "openedTabs",
         "dialogDismissed",
+        "downloads",
         "recoveredFromCrash",
+        "handoffRequired",
+        "approvalRequired",
+        "targetUrl",
+        "targetDomain",
+        "provider",
         "code",
         "error"
       ]
@@ -263,7 +295,44 @@
         "truncated",
         "openedTabs",
         "dialogDismissed",
+        "downloads",
         "recoveredFromCrash",
+        "code",
+        "error"
+      ]
+    },
+    "browser_act": {
+      "request": [
+        "snapshotId",
+        "action",
+        "ref",
+        "text",
+        "key",
+        "clearFirst",
+        "direction",
+        "amount",
+        "filePath"
+      ],
+      "response": [
+        "success",
+        "action",
+        "ref",
+        "tabId",
+        "url",
+        "title",
+        "snapshotId",
+        "snapshot",
+        "truncated",
+        "openedTabs",
+        "dialogDismissed",
+        "downloads",
+        "uploadedFile",
+        "recoveredFromCrash",
+        "handoffRequired",
+        "approvalRequired",
+        "targetUrl",
+        "targetDomain",
+        "provider",
         "code",
         "error"
       ]
@@ -282,6 +351,7 @@
         "base64",
         "openedTabs",
         "dialogDismissed",
+        "downloads",
         "recoveredFromCrash",
         "code",
         "error"
@@ -301,13 +371,18 @@
         "truncated",
         "openedTabs",
         "dialogDismissed",
+        "downloads",
         "recoveredFromCrash",
+        "handoffRequired",
+        "approvalRequired",
+        "targetUrl",
+        "targetDomain",
         "code",
         "error"
       ]
     },
     "browser_session": {
-      "request": ["op", "waitMs", "waitForText"],
+      "request": ["op", "waitMs", "waitForText", "reason"],
       "response": [
         "success",
         "status",
@@ -322,8 +397,13 @@
         "truncated",
         "waitedMs",
         "closed",
+        "handoffRequired",
+        "reason",
+        "thumbnailBase64",
+        "thumbnailMimeType",
         "openedTabs",
         "dialogDismissed",
+        "downloads",
         "recoveredFromCrash",
         "code",
         "error"
