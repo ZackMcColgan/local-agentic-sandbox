@@ -52,6 +52,93 @@ export const MIN_WAIT_MS = 250;
 export const MAX_WAIT_MS = 15_000;
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
 
+export const DEFAULT_SCREENCAST_FPS = 8;
+export const MIN_SCREENCAST_FPS = 1;
+export const MAX_SCREENCAST_FPS = 10;
+export const DEFAULT_SCREENCAST_QUALITY = 65;
+export const MIN_SCREENCAST_QUALITY = 20;
+export const MAX_SCREENCAST_QUALITY = 85;
+export const DEFAULT_SCREENCAST_MAX_WIDTH = 1024;
+export const DEFAULT_SCREENCAST_MAX_HEIGHT = 640;
+export const MIN_SCREENCAST_WIDTH = 320;
+export const MIN_SCREENCAST_HEIGHT = 240;
+export const MAX_SCREENCAST_WIDTH = 1280;
+export const MAX_SCREENCAST_HEIGHT = 800;
+export const MAX_SCREENCAST_FRAME_BYTES = 256 * 1024; // 256 KB JPEG frame budget
+export const MAX_WORKER_STDOUT_BACKPRESSURE_BYTES = 512 * 1024; // drop frames if stdout backs up
+
+export interface ScreencastOptions {
+  fps?: number;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+}
+
+export interface LiveInputEvent {
+  kind: "mouse" | "wheel" | "key" | "text";
+  type?:
+    | "mousePressed"
+    | "mouseReleased"
+    | "mouseMoved"
+    | "mouseWheel"
+    | "keyDown"
+    | "keyUp"
+    | "rawKeyDown"
+    | "char";
+  x?: number;
+  y?: number;
+  button?: "none" | "left" | "middle" | "right" | "back" | "forward";
+  buttons?: number;
+  clickCount?: number;
+  modifiers?: number;
+  deltaX?: number;
+  deltaY?: number;
+  key?: string;
+  code?: string;
+  text?: string;
+  unmodifiedText?: string;
+  windowsVirtualKeyCode?: number;
+  nativeVirtualKeyCode?: number;
+}
+
+export function clampScreencastOptions(raw?: ScreencastOptions): Required<ScreencastOptions> {
+  const fps =
+    typeof raw?.fps === "number" && Number.isFinite(raw.fps)
+      ? Math.max(MIN_SCREENCAST_FPS, Math.min(MAX_SCREENCAST_FPS, Math.round(raw.fps)))
+      : DEFAULT_SCREENCAST_FPS;
+  const quality =
+    typeof raw?.quality === "number" && Number.isFinite(raw.quality)
+      ? Math.max(MIN_SCREENCAST_QUALITY, Math.min(MAX_SCREENCAST_QUALITY, Math.round(raw.quality)))
+      : DEFAULT_SCREENCAST_QUALITY;
+  const maxWidth =
+    typeof raw?.maxWidth === "number" && Number.isFinite(raw.maxWidth)
+      ? Math.max(MIN_SCREENCAST_WIDTH, Math.min(MAX_SCREENCAST_WIDTH, Math.round(raw.maxWidth)))
+      : DEFAULT_SCREENCAST_MAX_WIDTH;
+  const maxHeight =
+    typeof raw?.maxHeight === "number" && Number.isFinite(raw.maxHeight)
+      ? Math.max(MIN_SCREENCAST_HEIGHT, Math.min(MAX_SCREENCAST_HEIGHT, Math.round(raw.maxHeight)))
+      : DEFAULT_SCREENCAST_MAX_HEIGHT;
+  return { fps, quality, maxWidth, maxHeight };
+}
+
+const CREDENTIAL_PRIVACY_CODE_SET: ReadonlySet<string> = new Set([
+  "CREDENTIAL_FIELD_BLOCKED",
+  "LOGIN_REQUIRED",
+]);
+
+const CREDENTIAL_PRIVACY_REASON_PATTERN =
+  /\b(?:password|credential|login|sign[\s-]?in|2fa|mfa|otp|passcode|passkey|credit\s*card|card\s*number|cvv|cvc|ssn|secret|pin\s*code|auth(?:entication)?\s*code)\b/i;
+
+export function isCredentialPrivacyHandoff(code?: string, reason?: string): boolean {
+  if (code && CREDENTIAL_PRIVACY_CODE_SET.has(code.trim().toUpperCase())) {
+    return true;
+  }
+  if (reason && CREDENTIAL_PRIVACY_REASON_PATTERN.test(reason)) {
+    return true;
+  }
+  return false;
+}
+
 export type BrowserProfileMode = "ephemeral" | "dedicated";
 
 export const HARDENED_CHROMIUM_PREFERENCES = {
@@ -537,12 +624,20 @@ interface PlaywrightCookieLike {
   sameSite: "Strict" | "Lax" | "None";
 }
 
+interface PlaywrightCDPSessionLike {
+  send(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  on(event: string, listener: (params: Record<string, unknown>) => void): void;
+  off?(event: string, listener: (params: Record<string, unknown>) => void): void;
+  detach(): Promise<void>;
+}
+
 interface PlaywrightContextLike {
   newPage(): Promise<PlaywrightPageLike>;
   pages?(): PlaywrightPageLike[];
   browser?(): PlaywrightBrowserLike | null;
   cookies?(): Promise<PlaywrightCookieLike[]>;
   addCookies?(cookies: PlaywrightCookieLike[]): Promise<void>;
+  newCDPSession?(page: PlaywrightPageLike): Promise<PlaywrightCDPSessionLike>;
   route(url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void): Promise<void>;
   on(event: "page", listener: (page: PlaywrightPageLike) => void): void;
   close(): Promise<void>;
@@ -653,6 +748,7 @@ export interface BrowserWorkerConfig {
   profileMode?: BrowserProfileMode;
   headed?: boolean;
   dedicatedProfileDir?: string;
+  onEvent?: (event: Record<string, unknown>) => void;
 }
 
 export function sanitizeDownloadFilename(rawName: string): string {
@@ -707,6 +803,20 @@ class BrowserWorkerRuntime {
   private allowedDomains = new Set<string>();
   private enforceAllowlist = false;
   private oneTimeApprovedUrl: string | null = null;
+  private readonly onEvent?: (event: Record<string, unknown>) => void;
+  private screencastRequested = false;
+  private screencastOptions: Required<ScreencastOptions> = clampScreencastOptions();
+  private cdpSession: PlaywrightCDPSessionLike | null = null;
+  private cdpTabId: string | null = null;
+  private cdpScreencastRunning = false;
+  private cdpFrameListener: ((params: Record<string, unknown>) => void) | null = null;
+  private screencastPrivacyPaused = false;
+  private screencastPrivacyReason: string | null = null;
+  private screencastSeq = 0;
+  private screencastLastEmitAt = 0;
+  private screencastDroppedFrames = 0;
+  private screencastSentFrames = 0;
+  private lastKnownTitle = "";
 
   constructor(config: BrowserWorkerConfig = {}) {
     this.allowLoopbackPorts = parseAllowedLoopbackPorts(config.allowLoopbackPorts);
@@ -716,6 +826,496 @@ class BrowserWorkerRuntime {
     this.profileMode = config.profileMode === "dedicated" ? "dedicated" : "ephemeral";
     this.headed = config.headed === true;
     this.dedicatedProfileDir = config.dedicatedProfileDir?.trim() || undefined;
+    this.onEvent = config.onEvent;
+  }
+
+  private emitLiveEvent(payload: Record<string, unknown>): void {
+    if (!this.onEvent) return;
+    try {
+      this.onEvent(payload);
+    } catch {}
+  }
+
+  private async detachCdpSession(): Promise<void> {
+    const cdp = this.cdpSession;
+    const listener = this.cdpFrameListener;
+    this.cdpScreencastRunning = false;
+    this.cdpSession = null;
+    this.cdpTabId = null;
+    this.cdpFrameListener = null;
+    if (!cdp) return;
+    if (listener && typeof cdp.off === "function") {
+      try {
+        cdp.off("Page.screencastFrame", listener);
+      } catch {}
+    }
+    try {
+      await cdp.send("Page.stopScreencast");
+    } catch {}
+    try {
+      await cdp.detach();
+    } catch {}
+  }
+
+  private async ensureCdpSessionForTab(tab: TabRecord): Promise<PlaywrightCDPSessionLike | null> {
+    if (!this.context || typeof this.context.newCDPSession !== "function") {
+      return null;
+    }
+    if (tab.page.isClosed()) {
+      return null;
+    }
+    if (this.cdpSession && this.cdpTabId === tab.tabId) {
+      return this.cdpSession;
+    }
+    await this.detachCdpSession();
+    try {
+      const cdp = await this.context.newCDPSession(tab.page);
+      this.cdpSession = cdp;
+      this.cdpTabId = tab.tabId;
+      return cdp;
+    } catch {
+      return null;
+    }
+  }
+
+  private async emitImmediateScreencastSnapshot(
+    cdp: PlaywrightCDPSessionLike,
+    tab: TabRecord
+  ): Promise<void> {
+    if (!this.screencastRequested || this.screencastPrivacyPaused || tab.page.isClosed()) return;
+    try {
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: this.screencastOptions.quality,
+      });
+      const data = typeof shot.data === "string" ? shot.data : "";
+      if (!data) return;
+      const approxBytes = Math.floor((data.length * 3) / 4);
+      if (approxBytes > MAX_SCREENCAST_FRAME_BYTES) return;
+      if (process.stdout.writableLength > MAX_WORKER_STDOUT_BACKPRESSURE_BYTES) {
+        this.screencastDroppedFrames += 1;
+        return;
+      }
+      let title = this.lastKnownTitle;
+      try {
+        title = await tab.page.title();
+        this.lastKnownTitle = title;
+      } catch {}
+      const now = Date.now();
+      this.screencastSeq += 1;
+      this.screencastSentFrames += 1;
+      this.screencastLastEmitAt = now;
+      this.emitLiveEvent({
+        type: "screencast_frame",
+        seq: this.screencastSeq,
+        ts: now,
+        mimeType: "image/jpeg",
+        data,
+        bytes: approxBytes,
+        width: DEFAULT_VIEWPORT.width,
+        height: DEFAULT_VIEWPORT.height,
+        viewportWidth: DEFAULT_VIEWPORT.width,
+        viewportHeight: DEFAULT_VIEWPORT.height,
+        url: tab.page.url(),
+        title,
+        tabId: tab.tabId,
+        privacyBlurred: false,
+        droppedFrames: this.screencastDroppedFrames,
+      });
+    } catch {}
+  }
+
+  private async syncScreencast(sendInitialFrame = false): Promise<void> {
+    const activeTab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    const hasOpenTab = Boolean(activeTab && !activeTab.page.isClosed());
+
+    if (!this.screencastRequested) {
+      if (this.cdpScreencastRunning && this.cdpSession) {
+        this.cdpScreencastRunning = false;
+        await this.cdpSession.send("Page.stopScreencast").catch(() => {});
+      }
+      // Detach CDP session when no viewer is open so zero screencast overhead remains
+      if (this.cdpSession && !this.handoffActive) {
+        await this.detachCdpSession();
+      }
+      return;
+    }
+
+    if (this.screencastPrivacyPaused) {
+      if (this.cdpScreencastRunning && this.cdpSession) {
+        this.cdpScreencastRunning = false;
+        await this.cdpSession.send("Page.stopScreencast").catch(() => {});
+      }
+      this.emitLiveEvent({
+        type: "screencast_status",
+        active: false,
+        privacyBlurred: true,
+        privacyReason:
+          this.screencastPrivacyReason ||
+          "Screencast paused and blurred during credential entry handoff.",
+        url: hasOpenTab && activeTab ? activeTab.page.url() : null,
+        title: this.lastKnownTitle,
+        tabId: this.activeTabId,
+      });
+      return;
+    }
+
+    if (!hasOpenTab || !activeTab) {
+      if (this.cdpScreencastRunning && this.cdpSession) {
+        this.cdpScreencastRunning = false;
+        await this.cdpSession.send("Page.stopScreencast").catch(() => {});
+      }
+      return;
+    }
+
+    const switchingTab = this.cdpTabId !== activeTab.tabId;
+    const cdp = await this.ensureCdpSessionForTab(activeTab);
+    if (!cdp) return;
+
+    if (!this.cdpFrameListener || switchingTab) {
+      const listener = (params: Record<string, unknown>) => {
+        const ackSessionId = params.sessionId;
+        // Always ack immediately so Chromium never stalls frame production
+        if (typeof ackSessionId === "number") {
+          void cdp.send("Page.screencastFrameAck", { sessionId: ackSessionId }).catch(() => {});
+        }
+        if (
+          !this.screencastRequested ||
+          this.screencastPrivacyPaused ||
+          !this.cdpScreencastRunning
+        ) {
+          return;
+        }
+        const now = Date.now();
+        const minIntervalMs = Math.max(100, Math.floor(1000 / this.screencastOptions.fps));
+        if (now - this.screencastLastEmitAt < minIntervalMs) {
+          this.screencastDroppedFrames += 1;
+          return;
+        }
+        if (process.stdout.writableLength > MAX_WORKER_STDOUT_BACKPRESSURE_BYTES) {
+          this.screencastDroppedFrames += 1;
+          return;
+        }
+        const data = typeof params.data === "string" ? params.data : "";
+        const approxBytes = Math.floor((data.length * 3) / 4);
+        if (!data || approxBytes > MAX_SCREENCAST_FRAME_BYTES) {
+          this.screencastDroppedFrames += 1;
+          return;
+        }
+        const meta =
+          params.metadata && typeof params.metadata === "object"
+            ? (params.metadata as Record<string, unknown>)
+            : {};
+        const deviceWidth =
+          typeof meta.deviceWidth === "number" && meta.deviceWidth > 0
+            ? Math.round(meta.deviceWidth)
+            : DEFAULT_VIEWPORT.width;
+        const deviceHeight =
+          typeof meta.deviceHeight === "number" && meta.deviceHeight > 0
+            ? Math.round(meta.deviceHeight)
+            : DEFAULT_VIEWPORT.height;
+        const currentTab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+        const pageUrl =
+          currentTab && !currentTab.page.isClosed() ? currentTab.page.url() : activeTab.page.url();
+
+        this.screencastLastEmitAt = now;
+        this.screencastSeq += 1;
+        this.screencastSentFrames += 1;
+        this.emitLiveEvent({
+          type: "screencast_frame",
+          seq: this.screencastSeq,
+          ts: now,
+          mimeType: "image/jpeg",
+          data,
+          bytes: approxBytes,
+          width: deviceWidth,
+          height: deviceHeight,
+          viewportWidth: DEFAULT_VIEWPORT.width,
+          viewportHeight: DEFAULT_VIEWPORT.height,
+          url: pageUrl,
+          title: this.lastKnownTitle,
+          tabId: this.activeTabId || activeTab.tabId,
+          privacyBlurred: false,
+          droppedFrames: this.screencastDroppedFrames,
+        });
+      };
+      this.cdpFrameListener = listener;
+      cdp.on("Page.screencastFrame", listener);
+    }
+
+    if (!this.cdpScreencastRunning) {
+      try {
+        await cdp.send("Page.startScreencast", {
+          format: "jpeg",
+          quality: this.screencastOptions.quality,
+          maxWidth: this.screencastOptions.maxWidth,
+          maxHeight: this.screencastOptions.maxHeight,
+          everyNthFrame: 1,
+        });
+        this.cdpScreencastRunning = true;
+      } catch {
+        this.cdpScreencastRunning = false;
+        return;
+      }
+    }
+
+    if (sendInitialFrame) {
+      await this.emitImmediateScreencastSnapshot(cdp, activeTab);
+    }
+  }
+
+  private async isFocusedElementCredential(tab: TabRecord): Promise<boolean> {
+    if (tab.page.isClosed()) return false;
+    try {
+      const meta = await tab.page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el) return null;
+        const tag = (el.tagName || "").toLowerCase();
+        const inputType = (el.getAttribute("type") || "").toLowerCase();
+        const autocomplete = (el.getAttribute("autocomplete") || "").toLowerCase();
+        const nameAttr = (el.getAttribute("name") || "").toLowerCase();
+        const idAttr = (el.getAttribute("id") || "").toLowerCase();
+        const ariaLabel = (el.getAttribute("aria-label") || "").toLowerCase();
+        return { tag, inputType, autocomplete, nameAttr, idAttr, ariaLabel };
+      });
+      if (!meta) return false;
+      return isCredentialFieldMetadata({
+        tagName: meta.tag,
+        inputType: meta.inputType,
+        autocomplete: meta.autocomplete,
+        name: meta.nameAttr,
+        id: meta.idAttr,
+        ariaLabel: meta.ariaLabel,
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  public async handleScreencastControl(
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const action = typeof args.action === "string" ? args.action.trim() : "";
+
+    if (action === "start") {
+      this.screencastOptions = clampScreencastOptions({
+        fps: typeof args.fps === "number" ? args.fps : undefined,
+        quality: typeof args.quality === "number" ? args.quality : undefined,
+        maxWidth: typeof args.maxWidth === "number" ? args.maxWidth : undefined,
+        maxHeight: typeof args.maxHeight === "number" ? args.maxHeight : undefined,
+      });
+      this.screencastRequested = true;
+      await this.syncScreencast(true);
+      return {
+        success: true,
+        screencastRequested: this.screencastRequested,
+        screencastActive: this.cdpScreencastRunning,
+        privacyBlurred: this.screencastPrivacyPaused,
+        privacyReason: this.screencastPrivacyReason,
+        options: this.screencastOptions,
+        sentFrames: this.screencastSentFrames,
+        droppedFrames: this.screencastDroppedFrames,
+      };
+    }
+
+    if (action === "stop") {
+      this.screencastRequested = false;
+      await this.syncScreencast(false);
+      return {
+        success: true,
+        screencastRequested: false,
+        screencastActive: false,
+        sentFrames: this.screencastSentFrames,
+        droppedFrames: this.screencastDroppedFrames,
+      };
+    }
+
+    if (action === "privacy") {
+      const paused = args.paused === true;
+      this.screencastPrivacyPaused = paused;
+      this.screencastPrivacyReason = paused
+        ? typeof args.reason === "string" && args.reason.trim()
+          ? args.reason.trim()
+          : "Screencast paused and blurred during credential entry handoff."
+        : null;
+      await this.syncScreencast(!paused);
+      return {
+        success: true,
+        screencastActive: this.cdpScreencastRunning,
+        privacyBlurred: this.screencastPrivacyPaused,
+        privacyReason: this.screencastPrivacyReason,
+      };
+    }
+
+    if (action === "status") {
+      return {
+        success: true,
+        screencastRequested: this.screencastRequested,
+        screencastActive: this.cdpScreencastRunning,
+        privacyBlurred: this.screencastPrivacyPaused,
+        privacyReason: this.screencastPrivacyReason,
+        options: this.screencastOptions,
+        sentFrames: this.screencastSentFrames,
+        droppedFrames: this.screencastDroppedFrames,
+      };
+    }
+
+    return {
+      success: false,
+      error: `Invalid screencast action '${action}'. Allowed: start, stop, privacy, status.`,
+    };
+  }
+
+  public async handleLiveInput(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const rawEvent =
+      args.event && typeof args.event === "object"
+        ? (args.event as LiveInputEvent)
+        : (args as unknown as LiveInputEvent);
+    const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    if (!tab || tab.page.isClosed()) {
+      return { success: false, error: "No active browser page for live input." };
+    }
+    const cdp = await this.ensureCdpSessionForTab(tab);
+    if (!cdp) {
+      return { success: false, error: "CDP session unavailable for live input." };
+    }
+
+    const clampCoord = (v: unknown, max: number): number => {
+      if (typeof v !== "number" || !Number.isFinite(v)) return 0;
+      return Math.max(0, Math.min(max, Math.round(v)));
+    };
+    const modifiers =
+      typeof rawEvent.modifiers === "number" && Number.isFinite(rawEvent.modifiers)
+        ? Math.max(0, Math.min(15, Math.floor(rawEvent.modifiers)))
+        : 0;
+
+    try {
+      if (rawEvent.kind === "mouse") {
+        const type =
+          rawEvent.type === "mousePressed" ||
+          rawEvent.type === "mouseReleased" ||
+          rawEvent.type === "mouseMoved"
+            ? rawEvent.type
+            : "mouseMoved";
+        const x = clampCoord(rawEvent.x, DEFAULT_VIEWPORT.width);
+        const y = clampCoord(rawEvent.y, DEFAULT_VIEWPORT.height);
+        const button =
+          rawEvent.button === "left" ||
+          rawEvent.button === "middle" ||
+          rawEvent.button === "right" ||
+          rawEvent.button === "back" ||
+          rawEvent.button === "forward" ||
+          rawEvent.button === "none"
+            ? rawEvent.button
+            : type === "mouseMoved"
+              ? "none"
+              : "left";
+        const clickCount =
+          typeof rawEvent.clickCount === "number" && Number.isFinite(rawEvent.clickCount)
+            ? Math.max(0, Math.min(3, Math.floor(rawEvent.clickCount)))
+            : type === "mouseMoved"
+              ? 0
+              : 1;
+        await cdp.send("Input.dispatchMouseEvent", {
+          type,
+          x,
+          y,
+          button,
+          ...(typeof rawEvent.buttons === "number" ? { buttons: rawEvent.buttons } : {}),
+          clickCount,
+          modifiers,
+        });
+        if (type === "mouseReleased") {
+          const focusedCred = await this.isFocusedElementCredential(tab);
+          if (focusedCred && !this.screencastPrivacyPaused) {
+            this.screencastPrivacyPaused = true;
+            this.screencastPrivacyReason =
+              "Credential field focused — live frame paused and blurred for privacy.";
+            await this.syncScreencast(false);
+          }
+          // Force a quick updated frame when screencast is active and not blurred
+          if (this.screencastRequested && !this.screencastPrivacyPaused) {
+            setTimeout(() => {
+              if (this.cdpSession && this.screencastRequested && !this.screencastPrivacyPaused) {
+                void this.emitImmediateScreencastSnapshot(this.cdpSession, tab);
+              }
+            }, 60);
+          }
+        }
+        return {
+          success: true,
+          kind: "mouse",
+          privacyBlurred: this.screencastPrivacyPaused,
+        };
+      }
+
+      if (rawEvent.kind === "wheel") {
+        const x = clampCoord(rawEvent.x, DEFAULT_VIEWPORT.width);
+        const y = clampCoord(rawEvent.y, DEFAULT_VIEWPORT.height);
+        const deltaX =
+          typeof rawEvent.deltaX === "number" && Number.isFinite(rawEvent.deltaX)
+            ? Math.max(-2000, Math.min(2000, rawEvent.deltaX))
+            : 0;
+        const deltaY =
+          typeof rawEvent.deltaY === "number" && Number.isFinite(rawEvent.deltaY)
+            ? Math.max(-2000, Math.min(2000, rawEvent.deltaY))
+            : 0;
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          x,
+          y,
+          deltaX,
+          deltaY,
+          modifiers,
+        });
+        return { success: true, kind: "wheel" };
+      }
+
+      if (rawEvent.kind === "key") {
+        const type =
+          rawEvent.type === "keyDown" ||
+          rawEvent.type === "keyUp" ||
+          rawEvent.type === "rawKeyDown" ||
+          rawEvent.type === "char"
+            ? rawEvent.type
+            : "keyDown";
+        const key = typeof rawEvent.key === "string" ? rawEvent.key.slice(0, 32) : "";
+        const code = typeof rawEvent.code === "string" ? rawEvent.code.slice(0, 32) : "";
+        const text = typeof rawEvent.text === "string" ? rawEvent.text.slice(0, 16) : undefined;
+        const unmodifiedText =
+          typeof rawEvent.unmodifiedText === "string" ? rawEvent.unmodifiedText.slice(0, 16) : text;
+        await cdp.send("Input.dispatchKeyEvent", {
+          type,
+          ...(key ? { key } : {}),
+          ...(code ? { code } : {}),
+          ...(text ? { text } : {}),
+          ...(unmodifiedText ? { unmodifiedText } : {}),
+          ...(typeof rawEvent.windowsVirtualKeyCode === "number"
+            ? { windowsVirtualKeyCode: rawEvent.windowsVirtualKeyCode }
+            : {}),
+          ...(typeof rawEvent.nativeVirtualKeyCode === "number"
+            ? { nativeVirtualKeyCode: rawEvent.nativeVirtualKeyCode }
+            : {}),
+          modifiers,
+        });
+        return { success: true, kind: "key" };
+      }
+
+      if (rawEvent.kind === "text") {
+        const text = typeof rawEvent.text === "string" ? rawEvent.text.slice(0, 512) : "";
+        if (text) {
+          await cdp.send("Input.insertText", { text });
+        }
+        return { success: true, kind: "text" };
+      }
+
+      return { success: false, error: `Unsupported live input kind: ${String(rawEvent.kind)}` };
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: `Live input dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   }
 
   private applyPolicy(policy?: WorkerPolicyOverride): void {
@@ -1154,6 +1754,7 @@ class BrowserWorkerRuntime {
       if (this.activeTabId === tabId) {
         const remaining = Array.from(this.tabs.keys());
         this.activeTabId = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+        void this.syncScreencast(true);
       }
     });
 
@@ -1171,6 +1772,9 @@ class BrowserWorkerRuntime {
     }
     const tabId = this.registerPage(page);
     this.activeTabId = tabId;
+    if (this.screencastRequested) {
+      await this.syncScreencast(false);
+    }
     return this.tabs.get(tabId)!;
   }
 
@@ -1533,6 +2137,7 @@ class BrowserWorkerRuntime {
     let title = "";
     try {
       title = await tab.page.title();
+      this.lastKnownTitle = title;
     } catch {}
 
     let rawAria = "";
@@ -1894,16 +2499,25 @@ class BrowserWorkerRuntime {
     }
 
     if (challenge.kind === "login") {
+      this.screencastPrivacyPaused = true;
+      this.screencastPrivacyReason =
+        "Login wall detected — live frame paused and blurred for credential safety.";
+      await this.syncScreencast(false);
       return {
         success: false,
         ok: false,
         code: "LOGIN_REQUIRED",
         handoffRequired: true,
+        privacyBlurred: true,
         error: `LOGIN_REQUIRED: ${challenge.reason}. Call browser_session(op="handoff") so the owner can sign in directly.`,
         ...snap,
         tabs,
         ...this.drainEventExtras(),
       };
+    }
+
+    if (this.screencastRequested && !this.screencastPrivacyPaused) {
+      await this.syncScreencast(true);
     }
 
     return {
@@ -2042,11 +2656,16 @@ class BrowserWorkerRuntime {
       const cachedMeta = tab.refMeta.get(entry.ref);
       const liveMeta = await this.inspectElementDomMetadata(locator, entry, tab.lastSnapshotId);
       if (cachedMeta?.isCredential || liveMeta.isCredential) {
+        this.screencastPrivacyPaused = true;
+        this.screencastPrivacyReason =
+          "Credential field blocked — live frame paused and blurred for privacy.";
+        await this.syncScreencast(false);
         return {
           success: false,
           ok: false,
           code: "CREDENTIAL_FIELD_BLOCKED",
           handoffRequired: true,
+          privacyBlurred: true,
           elementRef: entry.ref,
           elementName: entry.name,
           error:
@@ -2274,15 +2893,24 @@ class BrowserWorkerRuntime {
       };
     }
     if (challenge.kind === "login") {
+      this.screencastPrivacyPaused = true;
+      this.screencastPrivacyReason =
+        "Login wall detected — live frame paused and blurred for credential safety.";
+      await this.syncScreencast(false);
       return {
         success: false,
         ok: false,
         code: "LOGIN_REQUIRED",
         handoffRequired: true,
+        privacyBlurred: true,
         error: `LOGIN_REQUIRED: ${challenge.reason}. Call browser_session(op="handoff") so the owner can sign in directly.`,
         ...snap,
         ...this.drainEventExtras(),
       };
+    }
+
+    if (this.screencastRequested && !this.screencastPrivacyPaused && this.cdpSession) {
+      await this.emitImmediateScreencastSnapshot(this.cdpSession, tab);
     }
 
     return {
@@ -2429,6 +3057,9 @@ class BrowserWorkerRuntime {
         return { success: false, error: `Tab not found: ${tabId || "(empty)"}` };
       }
       this.activeTabId = tabId;
+      if (this.screencastRequested) {
+        await this.syncScreencast(true);
+      }
       const snap = await this.captureSnapshotForTab(
         target,
         "interactive",
@@ -2583,7 +3214,20 @@ class BrowserWorkerRuntime {
         typeof args.reason === "string" && args.reason.trim()
           ? args.reason.trim()
           : "Owner assistance required (login, 2FA, CAPTCHA, or credential entry).";
+      const explicitPrivacy =
+        typeof args.credentialPrivacy === "boolean"
+          ? args.credentialPrivacy
+          : isCredentialPrivacyHandoff(
+              typeof args.code === "string" ? args.code : undefined,
+              reason
+            );
       this.handoffActive = true;
+      if (explicitPrivacy) {
+        this.screencastPrivacyPaused = true;
+        this.screencastPrivacyReason =
+          "Screencast paused and blurred during credential entry handoff.";
+        await this.syncScreencast(false);
+      }
       const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
       if (!active || active.page.isClosed()) {
         return {
@@ -2591,6 +3235,7 @@ class BrowserWorkerRuntime {
           status: "handoff",
           handoffRequired: true,
           handoffActive: true,
+          privacyBlurred: this.screencastPrivacyPaused,
           headed: this.headed,
           profileMode: this.profileMode,
           reason,
@@ -2609,22 +3254,25 @@ class BrowserWorkerRuntime {
         DEFAULT_SNAPSHOT_MAX_CHARS
       );
       let thumbnailBase64: string | undefined;
-      try {
-        const buf = await active.page.screenshot({
-          type: "jpeg",
-          quality: 70,
-          fullPage: false,
-          timeout: 8_000,
-        });
-        if (buf.length <= MAX_IMAGE_READ_BYTES) {
-          thumbnailBase64 = buf.toString("base64");
-        }
-      } catch {}
+      if (!this.screencastPrivacyPaused) {
+        try {
+          const buf = await active.page.screenshot({
+            type: "jpeg",
+            quality: 70,
+            fullPage: false,
+            timeout: 8_000,
+          });
+          if (buf.length <= MAX_IMAGE_READ_BYTES) {
+            thumbnailBase64 = buf.toString("base64");
+          }
+        } catch {}
+      }
       return {
         success: true,
         status: "handoff",
         handoffRequired: true,
         handoffActive: true,
+        privacyBlurred: this.screencastPrivacyPaused,
         headed: this.headed,
         profileMode: this.profileMode,
         reason,
@@ -2636,6 +3284,8 @@ class BrowserWorkerRuntime {
 
     if (op === "resume") {
       this.handoffActive = false;
+      this.screencastPrivacyPaused = false;
+      this.screencastPrivacyReason = null;
       // Pick active tab or fall back to any open tab in the live context (e.g. if owner navigated/opened a tab).
       let target = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
       if (!target || target.page.isClosed()) {
@@ -2646,11 +3296,13 @@ class BrowserWorkerRuntime {
         }
       }
       if (!target || target.page.isClosed()) {
+        await this.syncScreencast(false);
         return {
           success: true,
           status: "idle",
           resumed: true,
           handoffActive: false,
+          privacyBlurred: false,
           headed: this.headed,
           profileMode: this.profileMode,
           tabId: null,
@@ -2660,6 +3312,7 @@ class BrowserWorkerRuntime {
           ...this.drainEventExtras(),
         };
       }
+      await this.syncScreencast(true);
       const snap = await this.captureSnapshotForTab(
         target,
         "interactive",
@@ -2671,6 +3324,7 @@ class BrowserWorkerRuntime {
         status: "active",
         resumed: true,
         handoffActive: false,
+        privacyBlurred: false,
         headed: this.headed,
         profileMode: this.profileMode,
         ...snap,
@@ -2697,6 +3351,10 @@ class BrowserWorkerRuntime {
   }
 
   public async close(): Promise<void> {
+    this.screencastRequested = false;
+    this.screencastPrivacyPaused = false;
+    this.screencastPrivacyReason = null;
+    await this.detachCdpSession();
     await this.persistDedicatedCookiesIfNeeded();
     this.handoffActive = false;
     this.tabs.clear();
@@ -2735,7 +3393,7 @@ class BrowserWorkerRuntime {
 
 interface WorkerRpcRequest {
   id: string;
-  method: "tool" | "shutdown";
+  method: "tool" | "screencast" | "input" | "shutdown";
   tool?: string;
   args?: Record<string, unknown>;
 }
@@ -2757,9 +3415,17 @@ export function startBrowserWorkerStdio(): void {
     profileMode,
     headed,
     dedicatedProfileDir: process.env.HOST_BROWSER_PROFILE_DIR,
+    onEvent: (evt) => {
+      if (process.stdout.writableLength > MAX_WORKER_STDOUT_BACKPRESSURE_BYTES) {
+        return;
+      }
+      writeRpcLine(evt);
+    },
   });
 
-  // Serialize requests sequentially so Playwright page state stays deterministic.
+  // Serialize tool/shutdown requests sequentially so Playwright page state stays deterministic.
+  // Screencast control and live CDP input run out-of-band on the active CDP session so owner
+  // takeover and viewer open/close remain responsive even during page waits.
   let chain: Promise<void> = Promise.resolve();
   let shuttingDown = false;
 
@@ -2790,6 +3456,34 @@ export function startBrowserWorkerStdio(): void {
       req = JSON.parse(trimmed) as WorkerRpcRequest;
     } catch {
       writeRpcLine({ id: "unknown", ok: false, error: "Malformed JSON-RPC request" });
+      return;
+    }
+
+    if (req.method === "screencast") {
+      void runtime
+        .handleScreencastControl(req.args || {})
+        .then((result) => writeRpcLine({ id: req.id, ok: true, result }))
+        .catch((err: unknown) =>
+          writeRpcLine({
+            id: req.id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      return;
+    }
+
+    if (req.method === "input") {
+      void runtime
+        .handleLiveInput(req.args || {})
+        .then((result) => writeRpcLine({ id: req.id, ok: true, result }))
+        .catch((err: unknown) =>
+          writeRpcLine({
+            id: req.id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
       return;
     }
 
