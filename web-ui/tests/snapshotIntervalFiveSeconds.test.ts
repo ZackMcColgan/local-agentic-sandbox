@@ -97,7 +97,7 @@ describe("PERF-P4 — snapshot interval raised to 5,000 ms", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../app/api/chat/route.ts"), "utf8");
     assert.match(
       src,
-      /new ThrottledStreamSnapshot\(\s*threadStore,\s*activeThreadId,\s*assistantMessageId\s*\)/,
+      /new ThrottledStreamSnapshot\(\s*threadStore,\s*persistThreadId,\s*assistantMessageId\s*\)/,
       "route must construct the snapshot with the default interval (no per-route override)"
     );
   });

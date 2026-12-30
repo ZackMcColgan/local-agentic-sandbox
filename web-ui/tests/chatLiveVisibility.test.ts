@@ -154,12 +154,12 @@ describe("CHAT-8 — live mid-turn streaming visibility", () => {
       fs.readFileSync(path.resolve(__dirname, "../lib/chat/roundLoop.ts"), "utf8");
     assert.match(
       src,
-      /activeExecutionSet\.add\(activeThreadId\)/,
+      /activeExecutionSet\.add\(persistThreadId\)/,
       "route must register the thread id as live execution"
     );
     assert.match(
       src,
-      /activeExecutionSet\.delete\(activeThreadId\)/,
+      /activeExecutionSet\.delete\(persistThreadId\)/,
       "route must unregister in cleanup"
     );
     const writes = src.match(/streamSnapshot\.maybeWrite\(/g);
