@@ -830,10 +830,24 @@ export async function runChatTurn(
     }
 
     const hostOwnerKey = activeThreadId || "general";
+    if (
+      Array.isArray(threadData?.browserAllowedDomains) &&
+      threadData.browserAllowedDomains.length > 0
+    ) {
+      seedThreadBrowserDomains(hostOwnerKey, threadData.browserAllowedDomains);
+    }
     if (!approvalContinuationId && userPrompt.trim()) {
       const promptDomains = extractDomainsFromPrompt(userPrompt);
       if (promptDomains.length > 0) {
         seedThreadBrowserDomains(hostOwnerKey, promptDomains);
+        if (activeThreadId) {
+          try {
+            threadStore.saveBrowserAllowedDomains(
+              activeThreadId,
+              getThreadBrowserDomains(hostOwnerKey)
+            );
+          } catch {}
+        }
       }
     }
     let webContentTainted = false;
@@ -2779,16 +2793,23 @@ export async function runChatTurn(
             if (target.tier === "host") {
               const isBrowser = BROWSER_TOOL_NAMES.has(toolName);
               if (isBrowser) {
+                const isTopLevelNavTool =
+                  toolName === "browser_navigate" ||
+                  (toolName === "browser_tabs" && toolArgs.op === "new" && Boolean(toolArgs.url));
+                // Calmer permission model: clean owner-requested top-level read navigation
+                // (!webContentTainted) auto-allows without interrupting the owner; once external
+                // web content enters context (webContentTainted), cross-domain jumps stay gated.
+                const enforceAllowlist = isTopLevelNavTool ? webContentTainted : true;
                 const browserPolicy = {
                   allowedDomains: getThreadBrowserDomains(hostOwnerKey),
-                  enforceAllowlist: true,
+                  enforceAllowlist,
                   threadId: hostOwnerKey,
                   profileMode: effectiveBrowserProfileMode,
                   headed: effectiveBrowserHeaded,
                 };
                 const browserCheck = classifyBrowserAction(toolName, toolArgs, {
                   allowedDomains: browserPolicy.allowedDomains,
-                  enforceAllowlist: true,
+                  enforceAllowlist,
                   refs: browserRefMeta,
                   currentUrl: currentBrowserUrl,
                   currentDomain: currentBrowserDomain,
@@ -2902,6 +2923,25 @@ export async function runChatTurn(
                       (execRes?.success === true || hasSnapshotContent)
                     ) {
                       webContentTainted = true;
+                    }
+                    if (isTopLevelNavTool && execRes?.success === true) {
+                      const landedUrl =
+                        typeof execRes.url === "string" && execRes.url.trim()
+                          ? execRes.url.trim()
+                          : typeof toolArgs.url === "string"
+                            ? toolArgs.url.trim()
+                            : "";
+                      if (landedUrl) {
+                        seedThreadBrowserDomains(hostOwnerKey, [landedUrl]);
+                        if (activeThreadId) {
+                          try {
+                            threadStore.saveBrowserAllowedDomains(
+                              activeThreadId,
+                              getThreadBrowserDomains(hostOwnerKey)
+                            );
+                          } catch {}
+                        }
+                      }
                     }
 
                     if (execRes?.httpStatus === 403 && execRes?.approvalRequired === true) {

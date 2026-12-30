@@ -12,6 +12,7 @@ import {
   notifyBrowserLiveState,
 } from "@/lib/hostMode";
 import { getHostSettings } from "@/lib/hostSettings";
+import { ThreadStore } from "@/lib/threads/threadStore";
 
 export async function GET(req: Request) {
   try {
@@ -162,9 +163,24 @@ export async function POST(req: Request) {
     }
 
     // action === "approved"
+    // Capture pre-grant domains so host-bridge still verifies & consumes X-Host-Approval-Id
+    // and audits gated=true, decision="approved" before granting the domain on the bridge.
+    const preGrantDomains = new Set<string>(getThreadBrowserDomains(approval.threadId));
+    if (Array.isArray(approval.browserPolicy?.allowedDomains)) {
+      for (const d of approval.browserPolicy.allowedDomains) {
+        preGrantDomains.add(d);
+      }
+    }
+
     if (allowDomainForSession && approval.targetDomain) {
       grantThreadBrowserDomain(approval.threadId, approval.targetDomain);
       dismissCoalescedDomainApprovals(approval.threadId, approval.targetDomain);
+      try {
+        new ThreadStore().saveBrowserAllowedDomains(
+          approval.threadId,
+          getThreadBrowserDomains(approval.threadId)
+        );
+      } catch {}
     }
 
     const isBrowser = BROWSER_TOOL_NAMES.has(approval.tool);
@@ -174,16 +190,14 @@ export async function POST(req: Request) {
         waitingApproval: getPendingApprovals(approval.threadId).length > 0,
       });
     }
-    const mergedDomains = new Set<string>(getThreadBrowserDomains(approval.threadId));
-    if (Array.isArray(approval.browserPolicy?.allowedDomains)) {
-      for (const d of approval.browserPolicy.allowedDomains) {
-        mergedDomains.add(d);
-      }
+    const postGrantDomains = new Set<string>(preGrantDomains);
+    for (const d of getThreadBrowserDomains(approval.threadId)) {
+      postGrantDomains.add(d);
     }
     const settings = getHostSettings();
     const browserPolicy = isBrowser
       ? {
-          allowedDomains: Array.from(mergedDomains),
+          allowedDomains: Array.from(preGrantDomains),
           enforceAllowlist: true,
           allowDomainForSession,
           threadId: approval.threadId,
@@ -192,6 +206,12 @@ export async function POST(req: Request) {
             typeof approval.browserPolicy?.headed === "boolean"
               ? approval.browserPolicy.headed
               : settings.browserHeadedDefault,
+        }
+      : undefined;
+    const coalescedBrowserPolicy = isBrowser
+      ? {
+          ...browserPolicy!,
+          allowedDomains: Array.from(postGrantDomains),
         }
       : undefined;
 
@@ -260,7 +280,9 @@ export async function POST(req: Request) {
             undefined,
             {
               ownerKey: approval.ownerKey || approval.threadId,
-              ...(extraIsBrowser && browserPolicy ? { browserPolicy } : {}),
+              ...(extraIsBrowser && coalescedBrowserPolicy
+                ? { browserPolicy: coalescedBrowserPolicy }
+                : {}),
               ...(approval.webContentTainted ? { taintedByWebContent: true } : {}),
             }
           );

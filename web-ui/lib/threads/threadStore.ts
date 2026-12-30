@@ -37,6 +37,7 @@ import { DEFAULT_PRIMARY_MODEL, type ReasoningEffort } from "../../config/models
 import type { ChunkBudgetConfig } from "../jobChunking";
 import { assertValidSafeId, isStrictlyInsideRoot, isValidSafeId } from "../securityHardening";
 import { atomicWriteFile, atomicWriteFileSync } from "../fsAtomic";
+import { getRegistrableDomain, normalizeDomainHost } from "../../../host-bridge/browserClassifier";
 
 import type {
   TurnConversationPreparation,
@@ -1806,6 +1807,48 @@ export class ThreadStore {
     if (!thread) return null;
     this.reconcileThread(thread);
     return thread;
+  }
+
+  getBrowserAllowedDomains(threadId: string): string[] {
+    if (!threadId || !isValidSafeId(threadId)) return [];
+    const thread = this.readRawThreadFile(threadId);
+    if (!thread || !Array.isArray(thread.browserAllowedDomains)) return [];
+    const normalized = new Set<string>();
+    for (const raw of thread.browserAllowedDomains) {
+      if (typeof raw !== "string") continue;
+      const host = getRegistrableDomain(raw) || normalizeDomainHost(raw);
+      if (host) normalized.add(host);
+    }
+    return Array.from(normalized);
+  }
+
+  saveBrowserAllowedDomains(threadId: string, domains: Iterable<string>): string[] {
+    if (!threadId || !isValidSafeId(threadId)) return [];
+    const thread = this.readRawThreadFile(threadId);
+    if (!thread) return [];
+    const merged = new Set<string>();
+    if (Array.isArray(thread.browserAllowedDomains)) {
+      for (const raw of thread.browserAllowedDomains) {
+        if (typeof raw !== "string") continue;
+        const host = getRegistrableDomain(raw) || normalizeDomainHost(raw);
+        if (host) merged.add(host);
+      }
+    }
+    const prevSize = merged.size;
+    for (const raw of domains) {
+      const host = getRegistrableDomain(String(raw)) || normalizeDomainHost(String(raw));
+      if (host) merged.add(host);
+    }
+    const next = Array.from(merged);
+    if (
+      next.length !== prevSize ||
+      !Array.isArray(thread.browserAllowedDomains) ||
+      thread.browserAllowedDomains.length !== next.length
+    ) {
+      thread.browserAllowedDomains = next;
+      this.saveThread(thread);
+    }
+    return next;
   }
 
   private supervisorDispatchTurn?: (threadId: string, prompt: string) => void;

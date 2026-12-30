@@ -169,6 +169,7 @@ export interface UiHostApproval {
   elementRef?: string;
   elementName?: string;
   formSummary?: Array<{ label: string; filled: boolean }>;
+  coalescedCount?: number;
   createdAt?: number;
   expiresAt?: number;
   status: "pending" | "executed" | "denied" | "expired" | "error";
@@ -522,8 +523,8 @@ export function ChatStream({
 
   // Rehydration of pending host approvals on thread load
   useEffect(() => {
+    setHostApprovals([]);
     if (!threadId) {
-      setHostApprovals([]);
       return;
     }
     let active = true;
@@ -547,6 +548,15 @@ export function ChatStream({
               tool: app.tool,
               args: app.args || {},
               riskReason: app.riskReason || "Destructive action requires approval",
+              ...(typeof app.category === "string" ? { category: app.category } : {}),
+              ...(typeof app.targetDomain === "string" ? { targetDomain: app.targetDomain } : {}),
+              ...(typeof app.targetUrl === "string" ? { targetUrl: app.targetUrl } : {}),
+              ...(typeof app.elementRef === "string" ? { elementRef: app.elementRef } : {}),
+              ...(typeof app.elementName === "string" ? { elementName: app.elementName } : {}),
+              ...(Array.isArray(app.formSummary) ? { formSummary: app.formSummary } : {}),
+              ...(typeof app.coalescedCount === "number" && app.coalescedCount > 1
+                ? { coalescedCount: app.coalescedCount }
+                : {}),
               createdAt: app.createdAt,
               expiresAt: app.expiresAt,
               status: "pending",
@@ -1584,6 +1594,9 @@ export function ChatStream({
                     ...(Array.isArray(approval.formSummary)
                       ? { formSummary: approval.formSummary }
                       : {}),
+                    ...(typeof approval.coalescedCount === "number" && approval.coalescedCount > 1
+                      ? { coalescedCount: approval.coalescedCount }
+                      : {}),
                     createdAt: approval.createdAt || Date.now(),
                     expiresAt: approval.expiresAt || Date.now() + 10 * 60 * 1000,
                     status: "pending",
@@ -1946,13 +1959,22 @@ export function ChatStream({
       }
 
       if (res.ok) {
+        const execFailed =
+          action === "approved" && (data.success === false || data.status === "error");
+        const execErr =
+          typeof data.error === "string"
+            ? data.error
+            : typeof data.result?.error === "string"
+              ? data.result.error
+              : undefined;
         setHostApprovals((prev) =>
           prev.map((item) =>
             item.id === approvalId
               ? {
                   ...item,
-                  status: action === "approved" ? "executed" : "denied",
+                  status: execFailed ? "error" : action === "approved" ? "executed" : "denied",
                   result: data.result,
+                  ...(execFailed && execErr ? { error: execErr } : {}),
                   isSubmitting: false,
                 }
               : item

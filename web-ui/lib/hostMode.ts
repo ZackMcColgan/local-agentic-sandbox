@@ -228,7 +228,7 @@ export function seedThreadBrowserDomains(threadId: string, domains: Iterable<str
     threadBrowserAllowedDomains.set(key, set);
   }
   for (const raw of domains) {
-    const host = normalizeDomainHost(String(raw));
+    const host = getRegistrableDomain(String(raw)) || normalizeDomainHost(String(raw));
     if (host) set.add(host);
   }
   return Array.from(set);
