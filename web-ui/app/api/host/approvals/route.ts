@@ -5,6 +5,7 @@ import {
   consumePendingBrowserHandoff,
   dismissCoalescedDomainApprovals,
   recordContinuationEntry,
+  recordTurnTaintGrant,
   executeHostTool,
   grantThreadBrowserDomain,
   getThreadBrowserDomains,
@@ -312,6 +313,16 @@ export async function POST(req: Request) {
         }
       }
 
+      // Remember safe same-class taint approval for the remainder of this turn (never for
+      // destructive, egress, obfuscated, system_mutation, or unclassifiable commands).
+      if (
+        approval.category === "cross_lane_taint" &&
+        approval.taintRememberable === true &&
+        approval.taintClass
+      ) {
+        recordTurnTaintGrant(approval.threadId, approval.taintClass, approval.id);
+      }
+
       recordContinuationEntry({
         approvalId: approval.id,
         threadId: approval.threadId,
@@ -320,6 +331,10 @@ export async function POST(req: Request) {
         status: "executed",
         result,
         webContentTainted: approval.webContentTainted,
+        ...(approval.taintClass ? { taintClass: approval.taintClass } : {}),
+        ...(approval.taintRememberable !== undefined
+          ? { taintRememberable: approval.taintRememberable }
+          : {}),
         allowDomainForSession,
         targetDomain: approval.targetDomain,
         ...(approval.coalescedCount && approval.coalescedCount > 1
