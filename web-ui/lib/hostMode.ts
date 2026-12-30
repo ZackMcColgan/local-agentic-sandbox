@@ -14,6 +14,10 @@ import {
 } from "../../host-bridge/manifest";
 import { issueApprovalToken } from "../../host-bridge/approvalToken";
 import {
+  checkBrowserProfilePathDenylist,
+  BROWSER_PROFILE_PATH_DENIED_CODE,
+} from "../../host-bridge/classifier";
+import {
   classifyBrowserAction,
   extractDomainsFromPrompt,
   isDomainAllowed,
@@ -261,7 +265,12 @@ export {
   stripQuotedStrings,
   DESTRUCTIVE_POWERSHELL_PATTERNS,
   isDestructiveHostAction,
+  checkBrowserProfilePathDenylist,
+  isDeniedBrowserProfilePath,
+  isDeniedBrowserProfileCommand,
+  BROWSER_PROFILE_PATH_DENIED_CODE,
   type DestructiveCheckResult,
+  type BrowserProfileDenylistResult,
 } from "../../host-bridge/classifier";
 
 export {
@@ -540,6 +549,17 @@ export async function executeHostTool(
   dialectGuard?: { ruleIds: string[]; traceNotes: string[] };
   [key: string]: unknown;
 }> {
+  // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of settings.
+  const profileDenylist = checkBrowserProfilePathDenylist(tool, args);
+  if (profileDenylist.denied) {
+    return {
+      ok: false,
+      success: false,
+      code: profileDenylist.code ?? BROWSER_PROFILE_PATH_DENIED_CODE,
+      error: profileDenylist.reason || "Access to browser profile path is hard-blocked.",
+    };
+  }
+
   // Board #132: opt-in host file-folder restriction. Enforced ONLY when the
   // owner turned the Settings toggle ON; default OFF means no restriction.
   const restriction = evaluateFileRestriction(getHostSettings(), tool, args);

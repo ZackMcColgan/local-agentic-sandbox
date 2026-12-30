@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { isDestructiveHostAction } from "../../../host-bridge/classifier";
+import {
+  checkBrowserProfilePathDenylist,
+  isDestructiveHostAction,
+} from "../../../host-bridge/classifier";
 import { connectMcpClient, getBrowserMcpUrl } from "../chat/mcpClients";
 import { BROWSER_TOOLS_DEFINITIONS, executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
@@ -1260,6 +1263,15 @@ export async function executeAgentHostTool(
   }
   if (!isHostAgentToolName(call.name)) {
     return invalidToolCall(`unknown host tool "${call.name || "(empty)"}"`);
+  }
+
+  const profileDenylist = checkBrowserProfilePathDenylist(call.name, args);
+  if (profileDenylist.denied) {
+    return {
+      ok: false,
+      blocked: true,
+      output: `BLOCKED by safety policy (${profileDenylist.code}): ${profileDenylist.reason}`,
+    };
   }
 
   const safety = isDestructiveHostAction(call.name, args);

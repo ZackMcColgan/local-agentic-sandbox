@@ -10,7 +10,7 @@ import {
   spawnWrappedPowerShell,
   stripNulAndSanitizeUtf8,
 } from "./powershellRunner";
-import { isDestructiveHostAction } from "./classifier";
+import { checkBrowserProfilePathDenylist, isDestructiveHostAction } from "./classifier";
 import { classifyBrowserAction, isTaintEscalatedHostTool } from "./browserClassifier";
 import { verifyApprovalToken } from "./approvalToken";
 import { applyReplaceString } from "./replaceString";
@@ -376,6 +376,20 @@ export function createHostServer(options: HostServerOptions = {}) {
             ? body.ownerKey.trim()
             : undefined;
 
+        // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of approvals.
+        const profileDenylist = checkBrowserProfilePathDenylist(tool, toolArgs);
+        if (profileDenylist.denied) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: profileDenylist.reason || "Access to browser profile path is hard-blocked.",
+              code: profileDenylist.code,
+              reason: profileDenylist.reason,
+            })
+          );
+          return;
+        }
+
         // Dual-layer approval gate: verify destructive host actions, gated browser actions,
         // and web-tainted host mutations. The approval header must carry a bridge-issued token
         // bound to this exact tool + payload (Board #131).
@@ -655,6 +669,20 @@ export function createHostServer(options: HostServerOptions = {}) {
           typeof body.ownerKey === "string" && body.ownerKey.trim()
             ? body.ownerKey.trim()
             : undefined;
+
+        // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of approvals.
+        const profileDenylist = checkBrowserProfilePathDenylist(tool, toolArgs);
+        if (profileDenylist.denied) {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: profileDenylist.reason || "Access to browser profile path is hard-blocked.",
+              code: profileDenylist.code,
+              reason: profileDenylist.reason,
+            })
+          );
+          return;
+        }
 
         // Destructive + gated browser + web-taint classification applied at START
         // before the job runs. No execution happens without approval. The
@@ -998,6 +1026,16 @@ export async function handleToolExecution(
       return { success: false, error: "Browser manager is not initialized on host-runner." };
     }
     return (await browserManager.execute(tool, args, ownerKey, browserExecMeta)) as HostToolResult;
+  }
+
+  // Defense-in-depth hardcoded browser profile-path denylist check inside tool executor.
+  const profileDenylist = checkBrowserProfilePathDenylist(tool, args);
+  if (profileDenylist.denied) {
+    return {
+      success: false,
+      code: profileDenylist.code,
+      error: profileDenylist.reason || "Access to browser profile path is hard-blocked.",
+    };
   }
 
   let effectiveCwd = process.cwd();
