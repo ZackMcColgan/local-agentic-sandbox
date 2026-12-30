@@ -107,10 +107,17 @@ import {
   HOST_TOOLS_DEFINITIONS,
   HOST_TOOL_NAMES,
   BROWSER_TOOLS_DEFINITIONS,
+  BROWSER_TOOL_NAMES,
   UNATTENDED_GIT_TOOLS_DEFINITIONS,
   UNATTENDED_GIT_TOOL_NAMES,
   executeHostTool,
   isDestructiveHostAction,
+  classifyBrowserAction,
+  extractDomainsFromPrompt,
+  isTaintEscalatedHostTool,
+  normalizeDomainHost,
+  seedThreadBrowserDomains,
+  getThreadBrowserDomains,
   createPendingApproval,
   consumeContinuationEntry,
   determineHostRunnerState,
@@ -120,6 +127,7 @@ import {
   getHostStateDirective,
   generateHostFileDiff,
   cancelHostBridgeOwnerJobs,
+  type BrowserElementMetadata,
 } from "@/lib/hostMode";
 import {
   DEFAULT_IMAGE_STRIP_TRIGGER,
@@ -228,6 +236,35 @@ export function buildChatMultimodalToolMessage(
     contentParts,
     traceResult: { ...rest, base64Omitted: true },
   };
+}
+
+/**
+ * Lightweight parser over `<untrusted_web_content>` snapshot lines so chat roundLoop
+ * can classify `browser_act` clicks/links before calling host-runner (mirroring
+ * host-bridge's authoritative live DOM classification for dual-layer enforcement).
+ */
+export function parseSnapshotRefMetadata(
+  snapshotText: string
+): Map<string, BrowserElementMetadata> {
+  const map = new Map<string, BrowserElementMetadata>();
+  if (!snapshotText || typeof snapshotText !== "string") return map;
+  const lineRe = /^\s*\[(@e\d+)\s+([a-z0-9_-]+)(?:\s+"((?:[^"\\]|\\.)*)")?(.*?)\]\s*$/i;
+  for (const line of snapshotText.split(/\r?\n/)) {
+    const m = lineRe.exec(line);
+    if (!m) continue;
+    const ref = m[1];
+    const role = (m[2] || "").toLowerCase();
+    const name = m[3] ? m[3].replace(/\\"/g, '"') : "";
+    const rest = m[4] || "";
+    const hrefMatch = /\bhref="([^"]+)"/i.exec(rest);
+    map.set(ref, {
+      ref,
+      role,
+      name,
+      ...(hrefMatch ? { href: hrefMatch[1] } : {}),
+    });
+  }
+  return map;
 }
 
 /**
@@ -778,6 +815,32 @@ export async function runChatTurn(
     }
 
     const hostOwnerKey = activeThreadId || "general";
+    if (!approvalContinuationId && userPrompt.trim()) {
+      const promptDomains = extractDomainsFromPrompt(userPrompt);
+      if (promptDomains.length > 0) {
+        seedThreadBrowserDomains(hostOwnerKey, promptDomains);
+      }
+    }
+    let webContentTainted = false;
+    const browserRefMeta = new Map<string, BrowserElementMetadata>();
+    let currentBrowserUrl: string | undefined;
+    let currentBrowserDomain: string | undefined;
+
+    const updateBrowserSnapshotContext = (rawRes: unknown): void => {
+      if (!rawRes || typeof rawRes !== "object") return;
+      const obj = rawRes as Record<string, unknown>;
+      if (typeof obj.url === "string" && obj.url.trim()) {
+        currentBrowserUrl = obj.url.trim();
+        currentBrowserDomain = normalizeDomainHost(currentBrowserUrl) || currentBrowserDomain;
+      }
+      if (typeof obj.snapshot === "string" && obj.snapshot.trim()) {
+        browserRefMeta.clear();
+        for (const [k, v] of parseSnapshotRefMetadata(obj.snapshot).entries()) {
+          browserRefMeta.set(k, v);
+        }
+      }
+    };
+
     onTurnAbortCancelHostOwner = () => {
       if (includeHostTools || includeBrowserTools) {
         void cancelHostBridgeOwnerJobs(hostOwnerKey);
@@ -968,6 +1031,10 @@ export async function runChatTurn(
       }
 
       const entry = consumed.entry;
+      if (entry.webContentTainted || BROWSER_TOOL_NAMES.has(entry.tool)) {
+        webContentTainted = true;
+      }
+      updateBrowserSnapshotContext(entry.result);
       const hostContinuationDiff = generateHostFileDiff(entry.tool, entry.args, entry.result);
       if (hostContinuationDiff) {
         turnHostDiffs.push(hostContinuationDiff);
@@ -2655,71 +2722,354 @@ export async function runChatTurn(
             }
 
             if (target.tier === "host") {
-              const check = isDestructiveHostAction(toolName, toolArgs);
-              if (check.isDestructive) {
-                const approval = createPendingApproval(
-                  activeThreadId || "general",
-                  toolName,
-                  toolArgs,
-                  check.reason || "Destructive action requires approval"
-                );
-                notify("host.approval_pending", {
-                  title: "Host approval needed",
-                  body: "Tap to review in the sandbox chat.",
-                }).catch(() => {});
-                await sendEvent({
-                  type: "approval_required",
-                  approval: {
-                    id: approval.id,
-                    tool: toolName,
-                    args: toolArgs,
-                    riskReason: approval.riskReason,
-                    createdAt: approval.createdAt,
-                    expiresAt: approval.expiresAt,
-                  },
-                });
-                result = {
-                  approvalRequired: true,
-                  approvalId: approval.id,
-                  message: `[HOST SECURITY GATE]: ${approval.riskReason}. Awaiting user approval.`,
+              const isBrowser = BROWSER_TOOL_NAMES.has(toolName);
+              if (isBrowser) {
+                webContentTainted = true;
+                const browserPolicy = {
+                  allowedDomains: getThreadBrowserDomains(hostOwnerKey),
+                  enforceAllowlist: true,
+                  threadId: hostOwnerKey,
                 };
-              } else {
-                try {
-                  result = await executeHostTool(
+                const browserCheck = classifyBrowserAction(toolName, toolArgs, {
+                  allowedDomains: browserPolicy.allowedDomains,
+                  enforceAllowlist: true,
+                  refs: browserRefMeta,
+                  currentUrl: currentBrowserUrl,
+                  currentDomain: currentBrowserDomain,
+                });
+
+                if (browserCheck.hardBlocked) {
+                  result = {
+                    ok: false,
+                    success: false,
+                    code: browserCheck.code,
+                    handoffRequired: browserCheck.code === "CREDENTIAL_FIELD_BLOCKED",
+                    error: browserCheck.reason || "Browser action hard-blocked by security policy.",
+                  };
+                  if (browserCheck.code === "CREDENTIAL_FIELD_BLOCKED") {
+                    await sendEvent({
+                      type: "browser_handoff",
+                      handoff: {
+                        id: `handoff-${Date.now()}`,
+                        threadId: hostOwnerKey,
+                        code: browserCheck.code,
+                        reason:
+                          browserCheck.reason ||
+                          "Credential field blocked; owner takeover required.",
+                        url: currentBrowserUrl,
+                        createdAt: Date.now(),
+                      },
+                    });
+                  }
+                } else if (browserCheck.requiresApproval) {
+                  const approval = createPendingApproval(
+                    hostOwnerKey,
                     toolName,
                     toolArgs,
-                    undefined,
-                    threadData?.gitCapability,
-                    threadData?.mergeGrant,
+                    browserCheck.reason || "Browser action requires owner approval",
+                    Date.now(),
                     {
+                      category: browserCheck.category,
+                      targetDomain: browserCheck.targetDomain || currentBrowserDomain,
+                      targetUrl: browserCheck.targetUrl || currentBrowserUrl,
+                      elementRef: browserCheck.elementRef,
+                      elementName: browserCheck.elementName,
+                      formSummary: browserCheck.formSummary,
+                      webContentTainted: true,
+                      browserPolicy,
                       ownerKey: hostOwnerKey,
-                      signal: turnAbortController.signal,
-                      heartbeatIntervalMs: turnHeartbeatMs,
-                      onHeartbeat: (elapsedMs) => {
-                        if (activeThreadId) {
-                          touchActiveTurn(activeThreadId, threadsDir);
-                        }
-                        void sendEvent({
-                          type: "status",
-                          status: `Running ${toolName} (${Math.round(elapsedMs / 1000)}s)...`,
-                        });
-                      },
                     }
                   );
-                  const hostDiff = generateHostFileDiff(toolName, toolArgs, result);
-                  if (hostDiff) {
-                    turnHostDiffs.push(hostDiff);
-                  }
-                } catch (hostErr: unknown) {
-                  const hostMsg = hostErr instanceof Error ? hostErr.message : undefined;
+                  notify("host.approval_pending", {
+                    title: "Browser approval needed",
+                    body: approval.riskReason,
+                  }).catch(() => {});
+                  await sendEvent({
+                    type: "approval_required",
+                    approval: {
+                      id: approval.id,
+                      threadId: approval.threadId,
+                      tool: toolName,
+                      args: toolArgs,
+                      riskReason: approval.riskReason,
+                      category: approval.category,
+                      targetDomain: approval.targetDomain,
+                      targetUrl: approval.targetUrl,
+                      elementRef: approval.elementRef,
+                      elementName: approval.elementName,
+                      formSummary: approval.formSummary,
+                      createdAt: approval.createdAt,
+                      expiresAt: approval.expiresAt,
+                    },
+                  });
                   result = {
-                    success: false,
-                    error: hostMsg || "Host execution error",
-                    isError: true,
+                    approvalRequired: true,
+                    approvalId: approval.id,
+                    category: approval.category,
+                    message: `[BROWSER SECURITY GATE]: ${approval.riskReason} Awaiting user approval.`,
                   };
+                } else {
+                  try {
+                    const execRes = await executeHostTool(
+                      toolName,
+                      toolArgs,
+                      undefined,
+                      threadData?.gitCapability,
+                      threadData?.mergeGrant,
+                      {
+                        ownerKey: hostOwnerKey,
+                        signal: turnAbortController.signal,
+                        heartbeatIntervalMs: turnHeartbeatMs,
+                        browserPolicy,
+                        onHeartbeat: (elapsedMs) => {
+                          if (activeThreadId) {
+                            touchActiveTurn(activeThreadId, threadsDir);
+                          }
+                          void sendEvent({
+                            type: "status",
+                            status: `Running ${toolName} (${Math.round(elapsedMs / 1000)}s)...`,
+                          });
+                        },
+                      }
+                    );
+                    updateBrowserSnapshotContext(execRes);
+
+                    if (execRes?.httpStatus === 403 && execRes?.approvalRequired === true) {
+                      const approval = createPendingApproval(
+                        hostOwnerKey,
+                        toolName,
+                        toolArgs,
+                        typeof execRes.reason === "string" && execRes.reason
+                          ? execRes.reason
+                          : typeof execRes.error === "string"
+                            ? execRes.error
+                            : "Browser action requires owner approval",
+                        Date.now(),
+                        {
+                          category:
+                            typeof execRes.category === "string" ? execRes.category : "form_submit",
+                          targetDomain:
+                            typeof execRes.targetDomain === "string"
+                              ? execRes.targetDomain
+                              : currentBrowserDomain,
+                          targetUrl:
+                            typeof execRes.targetUrl === "string"
+                              ? execRes.targetUrl
+                              : currentBrowserUrl,
+                          elementRef: typeof toolArgs.ref === "string" ? toolArgs.ref : undefined,
+                          webContentTainted: true,
+                          browserPolicy,
+                          ownerKey: hostOwnerKey,
+                        }
+                      );
+                      notify("host.approval_pending", {
+                        title: "Browser approval needed",
+                        body: approval.riskReason,
+                      }).catch(() => {});
+                      await sendEvent({
+                        type: "approval_required",
+                        approval: {
+                          id: approval.id,
+                          threadId: approval.threadId,
+                          tool: toolName,
+                          args: toolArgs,
+                          riskReason: approval.riskReason,
+                          category: approval.category,
+                          targetDomain: approval.targetDomain,
+                          targetUrl: approval.targetUrl,
+                          elementRef: approval.elementRef,
+                          createdAt: approval.createdAt,
+                          expiresAt: approval.expiresAt,
+                        },
+                      });
+                      result = {
+                        approvalRequired: true,
+                        approvalId: approval.id,
+                        category: approval.category,
+                        message: `[BROWSER SECURITY GATE]: ${approval.riskReason} Awaiting user approval.`,
+                      };
+                    } else if (
+                      execRes?.code === "CROSS_DOMAIN_APPROVAL_REQUIRED" &&
+                      typeof execRes.targetUrl === "string"
+                    ) {
+                      const navArgs = { url: execRes.targetUrl };
+                      const targetDomain =
+                        typeof execRes.targetDomain === "string"
+                          ? execRes.targetDomain
+                          : normalizeDomainHost(execRes.targetUrl) || undefined;
+                      const approval = createPendingApproval(
+                        hostOwnerKey,
+                        "browser_navigate",
+                        navArgs,
+                        typeof execRes.error === "string"
+                          ? execRes.error
+                          : `Cross-domain navigation to '${targetDomain || execRes.targetUrl}' requires owner approval.`,
+                        Date.now(),
+                        {
+                          category: "cross_domain_navigation",
+                          targetDomain,
+                          targetUrl: execRes.targetUrl,
+                          webContentTainted: true,
+                          browserPolicy,
+                          ownerKey: hostOwnerKey,
+                        }
+                      );
+                      notify("host.approval_pending", {
+                        title: "Cross-domain navigation approval needed",
+                        body: approval.riskReason,
+                      }).catch(() => {});
+                      await sendEvent({
+                        type: "approval_required",
+                        approval: {
+                          id: approval.id,
+                          threadId: approval.threadId,
+                          tool: "browser_navigate",
+                          args: navArgs,
+                          riskReason: approval.riskReason,
+                          category: approval.category,
+                          targetDomain: approval.targetDomain,
+                          targetUrl: approval.targetUrl,
+                          createdAt: approval.createdAt,
+                          expiresAt: approval.expiresAt,
+                        },
+                      });
+                      result = {
+                        ...execRes,
+                        approvalRequired: true,
+                        approvalId: approval.id,
+                      };
+                    } else {
+                      if (execRes?.handoffRequired === true || execRes?.status === "handoff") {
+                        const handoffReason =
+                          typeof execRes.reason === "string" && execRes.reason
+                            ? execRes.reason
+                            : typeof execRes.error === "string" && execRes.error
+                              ? execRes.error
+                              : "Owner takeover required in browser.";
+                        notify("host.approval_pending", {
+                          title: "Browser handoff needed",
+                          body: handoffReason,
+                        }).catch(() => {});
+                        await sendEvent({
+                          type: "browser_handoff",
+                          handoff: {
+                            id: `handoff-${Date.now()}`,
+                            threadId: hostOwnerKey,
+                            code: typeof execRes.code === "string" ? execRes.code : "HANDOFF",
+                            reason: handoffReason,
+                            url: typeof execRes.url === "string" ? execRes.url : currentBrowserUrl,
+                            title: typeof execRes.title === "string" ? execRes.title : "",
+                            ...(typeof execRes.thumbnailBase64 === "string"
+                              ? { thumbnailBase64: execRes.thumbnailBase64 }
+                              : {}),
+                            createdAt: Date.now(),
+                          },
+                        });
+                      }
+                      result = execRes;
+                    }
+                  } catch (hostErr: unknown) {
+                    const hostMsg = hostErr instanceof Error ? hostErr.message : undefined;
+                    result = {
+                      success: false,
+                      error: hostMsg || "Browser execution error",
+                      isError: true,
+                    };
+                  }
+                }
+              } else {
+                const check = isDestructiveHostAction(toolName, toolArgs);
+                const taintEscalated = webContentTainted && isTaintEscalatedHostTool(toolName);
+                if (check.isDestructive || taintEscalated) {
+                  const riskReason = check.isDestructive
+                    ? check.reason || "Destructive action requires approval"
+                    : `Cross-lane taint escalation: untrusted web content was ingested in this turn; '${toolName}' requires explicit owner approval.`;
+                  const approval = createPendingApproval(
+                    hostOwnerKey,
+                    toolName,
+                    toolArgs,
+                    riskReason,
+                    Date.now(),
+                    {
+                      category:
+                        taintEscalated && !check.isDestructive
+                          ? "cross_lane_taint"
+                          : "destructive_host",
+                      webContentTainted,
+                      ownerKey: hostOwnerKey,
+                    }
+                  );
+                  notify("host.approval_pending", {
+                    title:
+                      taintEscalated && !check.isDestructive
+                        ? "Host approval needed (web-tainted turn)"
+                        : "Host approval needed",
+                    body: "Tap to review in the sandbox chat.",
+                  }).catch(() => {});
+                  await sendEvent({
+                    type: "approval_required",
+                    approval: {
+                      id: approval.id,
+                      threadId: approval.threadId,
+                      tool: toolName,
+                      args: toolArgs,
+                      riskReason: approval.riskReason,
+                      category: approval.category,
+                      createdAt: approval.createdAt,
+                      expiresAt: approval.expiresAt,
+                    },
+                  });
+                  result = {
+                    approvalRequired: true,
+                    approvalId: approval.id,
+                    message: `[HOST SECURITY GATE]: ${approval.riskReason}. Awaiting user approval.`,
+                  };
+                } else {
+                  try {
+                    result = await executeHostTool(
+                      toolName,
+                      toolArgs,
+                      undefined,
+                      threadData?.gitCapability,
+                      threadData?.mergeGrant,
+                      {
+                        ownerKey: hostOwnerKey,
+                        signal: turnAbortController.signal,
+                        heartbeatIntervalMs: turnHeartbeatMs,
+                        taintedByWebContent: webContentTainted,
+                        onHeartbeat: (elapsedMs) => {
+                          if (activeThreadId) {
+                            touchActiveTurn(activeThreadId, threadsDir);
+                          }
+                          void sendEvent({
+                            type: "status",
+                            status: `Running ${toolName} (${Math.round(elapsedMs / 1000)}s)...`,
+                          });
+                        },
+                      }
+                    );
+                    const hostDiff = generateHostFileDiff(toolName, toolArgs, result);
+                    if (hostDiff) {
+                      turnHostDiffs.push(hostDiff);
+                    }
+                  } catch (hostErr: unknown) {
+                    const hostMsg = hostErr instanceof Error ? hostErr.message : undefined;
+                    result = {
+                      success: false,
+                      error: hostMsg || "Host execution error",
+                      isError: true,
+                    };
+                  }
                 }
               }
             } else if (target.client) {
+              if (
+                target.tier === "browser" ||
+                toolName === "search_web" ||
+                toolName === "fetch_webpage_markdown"
+              ) {
+                webContentTainted = true;
+              }
               const writeGateError = preflightWorkspaceWriteGate(toolName, toolArgs);
               if (writeGateError) {
                 result = writeGateError;

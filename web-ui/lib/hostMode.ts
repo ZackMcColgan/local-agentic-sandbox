@@ -13,10 +13,29 @@ import {
   type BridgeManifest,
 } from "../../host-bridge/manifest";
 import { issueApprovalToken } from "../../host-bridge/approvalToken";
+import {
+  classifyBrowserAction,
+  extractDomainsFromPrompt,
+  isDomainAllowed,
+  isTaintEscalatedHostTool,
+  normalizeDomainHost,
+  type BrowserActionRiskCategory,
+  type BrowserClassificationContext,
+  type BrowserClassificationResult,
+  type BrowserElementMetadata,
+  type BrowserFormFieldSummary,
+} from "../../host-bridge/browserClassifier";
 import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
 import { getHostSettings } from "./hostSettings";
 import { evaluateFileRestriction } from "./hostPathRestriction";
 import { detectProtocolLeak, validateFilePayload } from "./subagents/fileMutationGateway";
+
+export interface BrowserPolicyPayload {
+  allowedDomains?: string[];
+  enforceAllowlist?: boolean;
+  allowDomainForSession?: boolean;
+  threadId?: string;
+}
 
 export interface HostApprovalRequest {
   id: string;
@@ -27,6 +46,15 @@ export interface HostApprovalRequest {
   status: "pending" | "approved" | "rejected";
   createdAt: number;
   expiresAt: number;
+  category?: BrowserActionRiskCategory | string;
+  targetDomain?: string;
+  targetUrl?: string;
+  elementRef?: string;
+  elementName?: string;
+  formSummary?: BrowserFormFieldSummary[];
+  webContentTainted?: boolean;
+  browserPolicy?: BrowserPolicyPayload;
+  ownerKey?: string;
 }
 
 export interface HostContinuationEntry {
@@ -39,6 +67,9 @@ export interface HostContinuationEntry {
   error?: string;
   createdAt: number;
   expiresAt: number; // createdAt + 5 * 60 * 1000 (5 minutes)
+  webContentTainted?: boolean;
+  allowDomainForSession?: boolean;
+  targetDomain?: string;
 }
 
 // Strictly in-memory pending approvals & consumed ID tracking. Zero disk persistence.
@@ -47,6 +78,38 @@ const consumedApprovalIds = new Set<string>();
 
 // Strictly in-memory continuation buffer. Zero disk persistence.
 const continuationBuffer = new Map<string, HostContinuationEntry>();
+
+// Strictly in-memory per-thread browser domain allowlist. Zero disk persistence.
+const threadBrowserAllowedDomains = new Map<string, Set<string>>();
+
+export function seedThreadBrowserDomains(threadId: string, domains: Iterable<string>): string[] {
+  const key = (threadId || "general").trim() || "general";
+  let set = threadBrowserAllowedDomains.get(key);
+  if (!set) {
+    set = new Set<string>();
+    threadBrowserAllowedDomains.set(key, set);
+  }
+  for (const raw of domains) {
+    const host = normalizeDomainHost(String(raw));
+    if (host) set.add(host);
+  }
+  return Array.from(set);
+}
+
+export function grantThreadBrowserDomain(threadId: string, domainOrUrl: string): string[] {
+  return seedThreadBrowserDomains(threadId, [domainOrUrl]);
+}
+
+export function getThreadBrowserDomains(threadId: string): string[] {
+  const key = (threadId || "general").trim() || "general";
+  const set = threadBrowserAllowedDomains.get(key);
+  return set ? Array.from(set) : [];
+}
+
+export function clearThreadBrowserDomains(threadId: string): void {
+  const key = (threadId || "general").trim() || "general";
+  threadBrowserAllowedDomains.delete(key);
+}
 
 export function getPendingApprovals(
   threadId?: string,
@@ -67,12 +130,25 @@ export function getPendingApprovals(
   return all.filter((a) => a.status === "pending");
 }
 
+export interface CreatePendingApprovalMetadata {
+  category?: BrowserActionRiskCategory | string;
+  targetDomain?: string;
+  targetUrl?: string;
+  elementRef?: string;
+  elementName?: string;
+  formSummary?: BrowserFormFieldSummary[];
+  webContentTainted?: boolean;
+  browserPolicy?: BrowserPolicyPayload;
+  ownerKey?: string;
+}
+
 export function createPendingApproval(
   threadId: string,
   tool: string,
   args: Record<string, unknown>,
   riskReason: string,
-  now: number = Date.now()
+  now: number = Date.now(),
+  metadata?: CreatePendingApprovalMetadata
 ): HostApprovalRequest {
   const id = `approval-${crypto.randomUUID()}`;
   const approval: HostApprovalRequest = {
@@ -84,6 +160,17 @@ export function createPendingApproval(
     status: "pending",
     createdAt: now,
     expiresAt: now + 10 * 60 * 1000, // 10 minutes
+    ...(metadata?.category ? { category: metadata.category } : {}),
+    ...(metadata?.targetDomain ? { targetDomain: metadata.targetDomain } : {}),
+    ...(metadata?.targetUrl ? { targetUrl: metadata.targetUrl } : {}),
+    ...(metadata?.elementRef ? { elementRef: metadata.elementRef } : {}),
+    ...(metadata?.elementName ? { elementName: metadata.elementName } : {}),
+    ...(metadata?.formSummary ? { formSummary: metadata.formSummary } : {}),
+    ...(metadata?.webContentTainted !== undefined
+      ? { webContentTainted: metadata.webContentTainted }
+      : {}),
+    ...(metadata?.browserPolicy ? { browserPolicy: metadata.browserPolicy } : {}),
+    ...(metadata?.ownerKey ? { ownerKey: metadata.ownerKey } : {}),
   };
   pendingApprovals.set(id, approval);
   return approval;
@@ -176,6 +263,19 @@ export {
   isDestructiveHostAction,
   type DestructiveCheckResult,
 } from "../../host-bridge/classifier";
+
+export {
+  classifyBrowserAction,
+  extractDomainsFromPrompt,
+  isDomainAllowed,
+  isTaintEscalatedHostTool,
+  normalizeDomainHost,
+  type BrowserActionRiskCategory,
+  type BrowserClassificationContext,
+  type BrowserClassificationResult,
+  type BrowserElementMetadata,
+  type BrowserFormFieldSummary,
+};
 
 export function getHostRunnerBaseUrl(): string {
   return process.env.HOST_RUNNER_URL || "http://127.0.0.1:8765";
@@ -420,6 +520,10 @@ export interface ExecuteHostToolOptions {
   ownerKey?: string;
   /** Optional abort signal from the owning executor loop. */
   signal?: AbortSignal;
+  /** Optional per-session browser allowlist & audit metadata (never signed inside args). */
+  browserPolicy?: BrowserPolicyPayload;
+  /** True when untrusted web content was ingested earlier in the turn (escalates host mutations). */
+  taintedByWebContent?: boolean;
 }
 
 export async function executeHostTool(
@@ -559,6 +663,8 @@ export async function executeHostTool(
         capability,
         mergeGrant,
         ...(trimmedOwnerKey ? { ownerKey: trimmedOwnerKey } : {}),
+        ...(options?.browserPolicy ? { browserPolicy: options.browserPolicy } : {}),
+        ...(options?.taintedByWebContent === true ? { taintedByWebContent: true } : {}),
       }),
       signal: fetchSignal,
     });
@@ -595,6 +701,24 @@ export async function executeHostTool(
   }
 
   if (!res.ok) {
+    if (res.status === 403 && BROWSER_TOOL_NAMES.has(tool)) {
+      const errBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        ok: false,
+        success: false,
+        httpStatus: 403,
+        approvalRequired: errBody.code !== "SENSITIVE_PATH_BLOCKED",
+        error:
+          typeof errBody.error === "string"
+            ? errBody.error
+            : `Host runner returned HTTP ${res.status}`,
+        ...(typeof errBody.reason === "string" ? { reason: errBody.reason } : {}),
+        ...(typeof errBody.code === "string" ? { code: errBody.code } : {}),
+        ...(typeof errBody.category === "string" ? { category: errBody.category } : {}),
+        ...(typeof errBody.targetDomain === "string" ? { targetDomain: errBody.targetDomain } : {}),
+        ...(typeof errBody.targetUrl === "string" ? { targetUrl: errBody.targetUrl } : {}),
+      };
+    }
     throw new Error(`Host runner returned HTTP ${res.status}`);
   }
 
@@ -961,6 +1085,47 @@ export const BROWSER_TOOLS_DEFINITIONS = [
   {
     type: "function",
     function: {
+      name: "browser_act",
+      description:
+        "Interact with a page element by @eN ref (click, type, select, press, scroll, hover, check, upload). Always pass snapshotId from the latest snapshot. Form submits, purchases, deletions, uploads, and cross-domain jumps require owner approval; password/OTP/payment fields are hard-blocked (use browser_session handoff).",
+      parameters: {
+        type: "object",
+        properties: {
+          snapshotId: {
+            type: "string",
+            description: "snapshotId from the latest snapshot (prevents stale clicks).",
+          },
+          action: {
+            type: "string",
+            enum: ["click", "type", "select", "press", "scroll", "hover", "check", "upload"],
+          },
+          ref: {
+            type: "string",
+            description: "Element ref like @e12 (required except scroll/press).",
+          },
+          text: {
+            type: "string",
+            description: "Text for type or option value/label for select.",
+          },
+          key: {
+            type: "string",
+            description: "Key name for press (e.g. Enter, Escape, Tab).",
+          },
+          clearFirst: { type: "boolean", default: true },
+          direction: { type: "string", enum: ["down", "up"], default: "down" },
+          amount: { type: "integer", minimum: 100, maximum: 3000, default: 700 },
+          filePath: {
+            type: "string",
+            description: "Absolute host file path for action='upload' (requires owner approval).",
+          },
+        },
+        required: ["action"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "browser_screenshot",
       description:
         "Capture the current browser viewport (or an element ref) as a JPEG screenshot for visual inspection.",
@@ -1001,13 +1166,17 @@ export const BROWSER_TOOLS_DEFINITIONS = [
     function: {
       name: "browser_session",
       description:
-        "Inspect browser session status, wait up to 15s for page text/settle, or close the ephemeral browser session.",
+        "Inspect browser session status, wait up to 15s for page text/settle, request owner handoff (for login/2FA/CAPTCHA/credentials), or close the ephemeral browser session.",
       parameters: {
         type: "object",
         properties: {
-          op: { type: "string", enum: ["status", "wait", "close"] },
+          op: { type: "string", enum: ["status", "wait", "handoff", "close"] },
           waitMs: { type: "integer", minimum: 250, maximum: 15000 },
           waitForText: { type: "string" },
+          reason: {
+            type: "string",
+            description: "Required for handoff: explain what the owner should do.",
+          },
         },
         required: ["op"],
       },

@@ -1250,6 +1250,14 @@ export async function executeAgentHostTool(
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     return invalidToolCall("missing arguments object");
   }
+  if (call.name === "browser_act" || (call.name === "browser_session" && args.op === "handoff")) {
+    return {
+      ok: false,
+      blocked: true,
+      output:
+        "BLOCKED by safety policy: interactive browser actions and handoff are disabled in autonomous background tasks (read-only browser lane only).",
+    };
+  }
   if (!isHostAgentToolName(call.name)) {
     return invalidToolCall(`unknown host tool "${call.name || "(empty)"}"`);
   }
