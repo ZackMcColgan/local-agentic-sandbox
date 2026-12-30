@@ -286,6 +286,91 @@ describe("Browser Lane Rung 3 — Profile-Path Denylist (Unit & Bridge Enforceme
     );
   });
 
+  it("hard-blocks Windows-style credential paths and configured profile dirs under POSIX path semantics without blocking benign substrings", () => {
+    const mutablePath = path as unknown as {
+      basename: typeof path.basename;
+      resolve: typeof path.resolve;
+      isAbsolute: typeof path.isAbsolute;
+      sep: string;
+    };
+    const origBasename = mutablePath.basename;
+    const origResolve = mutablePath.resolve;
+    const origIsAbsolute = mutablePath.isAbsolute;
+    const origSep = mutablePath.sep;
+    const prevConfiguredDir = process.env.HOST_BROWSER_PROFILE_DIR;
+
+    mutablePath.basename = path.posix.basename;
+    mutablePath.resolve = path.posix.resolve;
+    mutablePath.isAbsolute = path.posix.isAbsolute;
+    mutablePath.sep = path.posix.sep;
+
+    try {
+      // Confirm POSIX path semantics are active for this test
+      assert.equal(path.basename("C:\\tmp\\some-copy\\Web Data"), "C:\\tmp\\some-copy\\Web Data");
+
+      const posixBlockedCredentialPaths = [
+        "C:\\tmp\\some-copy\\Web Data",
+        "C:\\tmp\\some-copy\\Cookies-wal",
+        "C:\\tmp\\some-copy\\Login Data-journal",
+        "C:\\tmp\\some-copy\\Local State",
+        "C:\\tmp\\some-copy\\Web Data\\",
+        "/tmp/some-copy/Web Data",
+      ];
+      for (const p of posixBlockedCredentialPaths) {
+        const check = isDeniedBrowserProfilePath(p);
+        assert.equal(check.denied, true, `Path must be hard-blocked under POSIX semantics: ${p}`);
+        assert.equal(check.code, BROWSER_PROFILE_PATH_DENIED_CODE);
+      }
+
+      // Benign filenames containing credential names as substrings must remain allowed
+      const benignSubstringPaths = [
+        "C:\\tmp\\my-web data-notes.txt",
+        "/tmp/web data backup/report.csv",
+        "C:\\tmp\\cookies-guide.md",
+        "C:\\tmp\\Web Data\\notes.txt",
+      ];
+      for (const p of benignSubstringPaths) {
+        assert.equal(
+          isDeniedBrowserProfilePath(p).denied,
+          false,
+          `Benign path must remain allowed under POSIX semantics: ${p}`
+        );
+      }
+
+      // Configured HOST_BROWSER_PROFILE_DIR containment under POSIX semantics
+      process.env.HOST_BROWSER_PROFILE_DIR = "/var/data/custom-profile";
+      assert.equal(
+        isDeniedBrowserProfilePath("/var/data/custom-profile/Default/History").denied,
+        true
+      );
+      assert.equal(
+        isDeniedBrowserProfilePath("/var/data/custom-profile-other/notes.txt").denied,
+        false
+      );
+
+      process.env.HOST_BROWSER_PROFILE_DIR = "C:\\custom\\my-profile";
+      assert.equal(
+        isDeniedBrowserProfilePath("C:\\custom\\my-profile\\Default\\History").denied,
+        true
+      );
+      assert.equal(
+        isDeniedBrowserProfilePath("C:/custom/my-profile/sub/../Default/History").denied,
+        true
+      );
+      assert.equal(
+        isDeniedBrowserProfilePath("C:\\custom\\my-profile-other\\notes.txt").denied,
+        false
+      );
+    } finally {
+      mutablePath.basename = origBasename;
+      mutablePath.resolve = origResolve;
+      mutablePath.isAbsolute = origIsAbsolute;
+      mutablePath.sep = origSep;
+      if (prevConfiguredDir === undefined) delete process.env.HOST_BROWSER_PROFILE_DIR;
+      else process.env.HOST_BROWSER_PROFILE_DIR = prevConfiguredDir;
+    }
+  });
+
   it("enforces HTTP 403 BROWSER_PROFILE_PATH_DENIED on host-bridge even with valid approval token", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-rung3-deny-"));
     cleanupFns.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));

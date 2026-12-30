@@ -45,16 +45,47 @@ const PROFILE_DENYLIST_HOST_TOOLS: ReadonlySet<string> = new Set([
   "host_run_powershell",
 ]);
 
+function stripSurroundingQuotes(p: string): string {
+  return p.trim().replace(/^["']+|["']+$/g, "");
+}
+
 function normalizePathForDenylist(p: string): string {
-  return p
-    .trim()
-    .replace(/^["']+|["']+$/g, "")
-    .replace(/\//g, "\\");
+  return stripSurroundingQuotes(p).replace(/\//g, "\\");
+}
+
+function isWindowsStylePath(p: string): boolean {
+  return /^[a-zA-Z]:(?:[\\/]|$)/.test(p) || /^\\\\/.test(p);
+}
+
+function extractPathBasename(p: string): string {
+  const withoutTrailingSep = p.replace(/[\\/]+$/, "");
+  if (!withoutTrailingSep) return "";
+  const segments = withoutTrailingSep.split(/[\\/]/);
+  return segments[segments.length - 1] || "";
 }
 
 function isInsideDirectory(candidatePath: string, rootDir: string): boolean {
-  const normCandidate = path.resolve(candidatePath).toLowerCase();
-  const normRoot = path.resolve(rootDir).toLowerCase();
+  const cleanCandidate = stripSurroundingQuotes(candidatePath);
+  const cleanRoot = stripSurroundingQuotes(rootDir);
+  if (!cleanCandidate || !cleanRoot) return false;
+
+  const candidateIsWin = isWindowsStylePath(cleanCandidate);
+  const rootIsWin = isWindowsStylePath(cleanRoot);
+
+  if (candidateIsWin && rootIsWin) {
+    const normCandidate = path.win32.resolve(cleanCandidate.replace(/\//g, "\\")).toLowerCase();
+    const normRoot = path.win32.resolve(cleanRoot.replace(/\//g, "\\")).toLowerCase();
+    if (normCandidate === normRoot) return true;
+    const prefix = normRoot.endsWith("\\") ? normRoot : `${normRoot}\\`;
+    return normCandidate.startsWith(prefix);
+  }
+
+  if (path.sep !== "\\" && (candidateIsWin || rootIsWin)) {
+    return false;
+  }
+
+  const normCandidate = path.resolve(cleanCandidate).toLowerCase();
+  const normRoot = path.resolve(cleanRoot).toLowerCase();
   if (normCandidate === normRoot) return true;
   const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
   return normCandidate.startsWith(prefix);
@@ -73,29 +104,40 @@ export function isDeniedBrowserProfilePath(
   const trimmed = (rawPath || "").trim();
   if (!trimmed) return { denied: false };
 
-  const candidates = new Set<string>();
-  const cleaned = normalizePathForDenylist(trimmed);
-  if (cleaned) candidates.add(cleaned);
+  const unquoted = stripSurroundingQuotes(trimmed);
+  if (!unquoted) return { denied: false };
 
-  const baseCwd = effectiveCwd && effectiveCwd.trim() ? effectiveCwd.trim() : process.cwd();
+  const nativeCandidates = new Set<string>([unquoted]);
+
+  const baseCwd =
+    effectiveCwd && effectiveCwd.trim() ? stripSurroundingQuotes(effectiveCwd) : process.cwd();
   let resolved = "";
   try {
-    resolved = path.isAbsolute(cleaned) ? path.resolve(cleaned) : path.resolve(baseCwd, cleaned);
-    candidates.add(normalizePathForDenylist(resolved));
+    if (isWindowsStylePath(unquoted)) {
+      resolved = path.win32.resolve(unquoted.replace(/\//g, "\\"));
+    } else if (isWindowsStylePath(baseCwd) && !path.isAbsolute(unquoted)) {
+      resolved = path.win32.resolve(baseCwd.replace(/\//g, "\\"), unquoted.replace(/\//g, "\\"));
+    } else {
+      resolved = path.isAbsolute(unquoted)
+        ? path.resolve(unquoted)
+        : path.resolve(baseCwd, unquoted);
+    }
+    if (resolved) nativeCandidates.add(resolved);
   } catch {}
 
   if (resolved) {
     try {
       if (fs.existsSync(resolved)) {
         const real = fs.realpathSync(resolved);
-        candidates.add(normalizePathForDenylist(real));
+        nativeCandidates.add(real);
       }
     } catch {}
   }
 
   const configuredProfileDir = process.env.HOST_BROWSER_PROFILE_DIR?.trim();
 
-  for (const candidate of candidates) {
+  for (const rawCandidate of nativeCandidates) {
+    const candidate = normalizePathForDenylist(rawCandidate);
     for (const pattern of DENIED_BROWSER_PROFILE_DIR_PATTERNS) {
       if (pattern.test(candidate)) {
         return {
@@ -106,7 +148,7 @@ export function isDeniedBrowserProfilePath(
       }
     }
 
-    const baseName = path.basename(candidate);
+    const baseName = extractPathBasename(candidate);
     if (baseName && DENIED_BROWSER_CREDENTIAL_FILENAMES.test(baseName)) {
       return {
         denied: true,
@@ -115,7 +157,7 @@ export function isDeniedBrowserProfilePath(
       };
     }
 
-    if (configuredProfileDir && isInsideDirectory(candidate, configuredProfileDir)) {
+    if (configuredProfileDir && isInsideDirectory(rawCandidate, configuredProfileDir)) {
       return {
         denied: true,
         code: BROWSER_PROFILE_PATH_DENIED_CODE,
