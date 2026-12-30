@@ -156,15 +156,34 @@ export interface UiHostApproval {
     path?: string;
     cwd?: string;
     recursive?: boolean;
+    url?: string;
+    filePath?: string;
     [key: string]: unknown;
   };
   riskReason: string;
+  category?: string;
+  targetDomain?: string;
+  targetUrl?: string;
+  elementRef?: string;
+  elementName?: string;
+  formSummary?: Array<{ label: string; filled: boolean }>;
   createdAt?: number;
   expiresAt?: number;
   status: "pending" | "executed" | "denied" | "expired" | "error";
   result?: unknown;
   error?: string;
   isSubmitting?: boolean;
+}
+
+export interface UiBrowserHandoff {
+  id: string;
+  threadId?: string;
+  code?: string;
+  reason: string;
+  url?: string;
+  title?: string;
+  thumbnailBase64?: string;
+  createdAt: number;
 }
 
 interface ChatStreamProps {
@@ -397,6 +416,7 @@ export function ChatStream({
   const [runnerState, setRunnerState] = useState<HostRunnerState | null>(null);
   const [runnerReason, setRunnerReason] = useState<string | null>(null);
   const [hostApprovals, setHostApprovals] = useState<UiHostApproval[]>([]);
+  const [browserHandoff, setBrowserHandoff] = useState<UiBrowserHandoff | null>(null);
 
   useEffect(() => {
     if (threadHostAccess !== undefined) {
@@ -1487,6 +1507,24 @@ export function ChatStream({
                     tool: approval.tool,
                     args: approval.args || {},
                     riskReason: approval.riskReason || "Destructive action requires approval",
+                    ...(typeof approval.category === "string"
+                      ? { category: approval.category }
+                      : {}),
+                    ...(typeof approval.targetDomain === "string"
+                      ? { targetDomain: approval.targetDomain }
+                      : {}),
+                    ...(typeof approval.targetUrl === "string"
+                      ? { targetUrl: approval.targetUrl }
+                      : {}),
+                    ...(typeof approval.elementRef === "string"
+                      ? { elementRef: approval.elementRef }
+                      : {}),
+                    ...(typeof approval.elementName === "string"
+                      ? { elementName: approval.elementName }
+                      : {}),
+                    ...(Array.isArray(approval.formSummary)
+                      ? { formSummary: approval.formSummary }
+                      : {}),
                     createdAt: approval.createdAt || Date.now(),
                     expiresAt: approval.expiresAt || Date.now() + 10 * 60 * 1000,
                     status: "pending",
@@ -1497,6 +1535,20 @@ export function ChatStream({
                     return copy;
                   }
                   return [...prev, item];
+                });
+              }
+            } else if (event.type === "browser_handoff") {
+              const handoff = event.handoff;
+              if (handoff && handoff.reason) {
+                setBrowserHandoff({
+                  id: handoff.id || `handoff-${Date.now()}`,
+                  threadId: handoff.threadId || targetThreadId || activeThreadId || threadId,
+                  code: handoff.code,
+                  reason: handoff.reason,
+                  url: handoff.url,
+                  title: handoff.title,
+                  thumbnailBase64: handoff.thumbnailBase64,
+                  createdAt: handoff.createdAt || Date.now(),
                 });
               }
             } else if (event.type === "done") {
@@ -1708,7 +1760,11 @@ export function ChatStream({
     }
   };
 
-  const handleApprovalDecision = async (approvalId: string, action: "approved" | "rejected") => {
+  const handleApprovalDecision = async (
+    approvalId: string,
+    action: "approved" | "rejected",
+    decisionOptions?: { allowDomainForSession?: boolean }
+  ) => {
     setHostApprovals((prev) =>
       prev.map((item) => (item.id === approvalId ? { ...item, isSubmitting: true } : item))
     );
@@ -1717,7 +1773,11 @@ export function ChatStream({
       const res = await fetch("/api/host/approvals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ approvalId, action }),
+        body: JSON.stringify({
+          approvalId,
+          action,
+          ...(decisionOptions?.allowDomainForSession ? { allowDomainForSession: true } : {}),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -3014,6 +3074,45 @@ export function ChatStream({
                     />
                   </div>
                 )}
+
+              {/* Browser Handoff Banner (CAPTCHA / Login / Credential Takeover) */}
+              {browserHandoff && (
+                <div
+                  data-testid="browser-handoff-banner"
+                  className="w-full max-w-[840px] rounded-2xl border border-zinc-500/40 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+                      Browser Handoff Required
+                      {browserHandoff.code ? ` (${browserHandoff.code})` : ""}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="browser-handoff-resume-btn"
+                      onClick={() => setBrowserHandoff(null)}
+                      className="min-h-[34px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                    >
+                      Resume
+                    </button>
+                  </div>
+                  <div className="text-xs text-slate-700 dark:text-zinc-200">
+                    {browserHandoff.reason}
+                  </div>
+                  {browserHandoff.url && (
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 truncate">
+                      {browserHandoff.url}
+                    </div>
+                  )}
+                  {browserHandoff.thumbnailBase64 && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={`data:image/jpeg;base64,${browserHandoff.thumbnailBase64}`}
+                      alt="Browser handoff viewport preview"
+                      className="max-h-48 rounded-lg border border-zinc-500/30 object-contain"
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Host Mode Approvals (Cards & Receipts) */}
               <HostApprovalsPanel approvals={hostApprovals} onDecision={handleApprovalDecision} />

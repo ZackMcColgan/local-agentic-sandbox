@@ -228,16 +228,17 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
   });
 
   describe("0. Surface, Contract, Snapshot Formatter & Pure SSRF Checks", () => {
-    it("exposes exactly the 5 Rung 1 read-only browser tools (no browser_act)", () => {
+    it("exposes all 6 Rung 1-2 browser tools in chat while keeping background agent host lane read-only", () => {
       const names = BROWSER_TOOLS_DEFINITIONS.map((t) => t.function.name);
       assert.deepEqual(names, [
         "browser_navigate",
         "browser_snapshot",
+        "browser_act",
         "browser_screenshot",
         "browser_tabs",
         "browser_session",
       ]);
-      assert.equal(BROWSER_TOOL_NAMES.has("browser_act"), false);
+      assert.equal(BROWSER_TOOL_NAMES.has("browser_act"), true);
       assert.equal(HOST_TOOLS_DEFINITIONS.length, 7);
 
       const sessionSchema = BROWSER_TOOLS_DEFINITIONS.find(
@@ -245,17 +246,18 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
       );
       const opEnum = (sessionSchema?.function.parameters.properties as { op?: { enum?: string[] } })
         ?.op?.enum;
-      assert.deepEqual(opEnum, ["status", "wait", "close"]);
+      assert.deepEqual(opEnum, ["status", "wait", "handoff", "close"]);
 
-      for (const name of names) {
+      for (const name of names.filter((n) => n !== "browser_act")) {
         assert.ok(
           MINIMAL_HOST_AGENT_TOOL_NAMES.includes(name),
           `Read-only browser tool ${name} should be available in background agent host lane`
         );
       }
+      assert.equal(MINIMAL_HOST_AGENT_TOOL_NAMES.includes("browser_act"), false);
     });
 
-    it("protocol-contract.json includes all 5 Rung 1 browser tools and matches manifest", () => {
+    it("protocol-contract.json includes all 6 browser tools and matches manifest", () => {
       const repoRoot = path.resolve(__dirname, "../..");
       const contract = JSON.parse(
         fs.readFileSync(path.join(repoRoot, "host-bridge", "protocol-contract.json"), "utf8")
@@ -263,7 +265,7 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
       for (const name of BROWSER_TOOL_NAMES) {
         assert.ok(contract.tools[name], `protocol-contract.json missing ${name}`);
       }
-      assert.equal(contract.tools["browser_act"], undefined);
+      assert.ok(contract.tools["browser_act"]);
 
       const manifest = getBridgeManifest(path.join(repoRoot, "host-bridge"));
       assert.match(manifest.protocolContractSha256 ?? "", /^[0-9a-f]{64}$/i);
@@ -399,7 +401,8 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         { action: "click", ref: "@e1" },
         "ssrf-portable-owner"
       );
-      assert.match(String(actAttempt.body.error || ""), /Unknown host tool: browser_act/);
+      assert.equal(actAttempt.body.success, false);
+      assert.match(String(actAttempt.body.error || ""), /No active browser page/);
 
       // Worker was spawned for ssrf-portable-owner; cancel-owner must kill it cleanly
       const workerPid = hostB.browserManager.getWorkerPid("ssrf-portable-owner");
@@ -499,14 +502,15 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         assert.equal(ssrfArgBypass.body.success, false);
         assert.equal(ssrfArgBypass.body.code, BLOCKED_SSRF_CODE);
 
-        // Unsupported act tool must be rejected in Rung 1
+        // Calling browser_act before navigating must cleanly report no active page
         const actAttempt = await postExecute(
           urlA,
           "browser_act",
           { action: "click", ref: "@e1" },
           "nav-owner"
         );
-        assert.match(String(actAttempt.body.error || ""), /Unknown host tool: browser_act/);
+        assert.equal(actAttempt.body.success, false);
+        assert.match(String(actAttempt.body.error || ""), /No active browser page/);
 
         // --- Acceptance 1: Local fixture navigate returns @eN refs + <untrusted_web_content> wrapper ---
         const navRes = await postExecute(
@@ -622,10 +626,12 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         const handoffRes = await postExecute(
           urlA,
           "browser_session",
-          { op: "handoff" },
+          { op: "handoff", reason: "Owner login required" },
           "nav-owner"
         );
-        assert.equal(handoffRes.body.success, false);
+        assert.equal(handoffRes.body.success, true);
+        assert.equal(handoffRes.body.status, "handoff");
+        assert.equal(handoffRes.body.handoffRequired, true);
 
         // --- Acceptance 4: cancel-owner kills worker AND leaves zero orphaned Chromium processes ---
         const workerPid = hostA.browserManager.getWorkerPid("nav-owner");
@@ -954,8 +960,13 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         };
 
         const deps: RunChatTurnDeps = {
-          messages: [{ role: "user", content: "Inspect the fixture page and take screenshots." }],
-          userPrompt: "Inspect the fixture page and take screenshots.",
+          messages: [
+            {
+              role: "user",
+              content: `Inspect the fixture page at ${fixture.baseUrl}/ and take screenshots.`,
+            },
+          ],
+          userPrompt: `Inspect the fixture page at ${fixture.baseUrl}/ and take screenshots.`,
           priorUserPrompt: "",
           approvalContinuationId: undefined,
           assistantMessageId: "asst-rung1-1",
@@ -1011,7 +1022,7 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         // Verify all 9 LLM calls ran (1 nav + 7 shots + 1 final)
         assert.equal(observedPayloads.length, 9);
 
-        // Verify Round 1 advertised the 5 Rung 1 browser tools (and NOT browser_act)
+        // Verify Round 1 advertised all 6 browser tools (including Rung 2 browser_act)
         const advertisedNames = (
           (observedPayloads[0].tools || []) as Array<{ function?: { name?: string } }>
         )
@@ -1020,7 +1031,7 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         for (const name of BROWSER_TOOL_NAMES) {
           assert.ok(advertisedNames.includes(name), `roundLoop must advertise ${name}`);
         }
-        assert.equal(advertisedNames.includes("browser_act"), false);
+        assert.equal(advertisedNames.includes("browser_act"), true);
 
         const countFullImagesInPayload = (payload: LLMChatRequest): number =>
           payload.messages.filter(

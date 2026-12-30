@@ -6,7 +6,11 @@ import type { UiHostApproval } from "../ChatStream";
 
 export interface HostApprovalsPanelProps {
   approvals: UiHostApproval[];
-  onDecision: (id: string, decision: "approved" | "rejected") => void;
+  onDecision: (
+    id: string,
+    decision: "approved" | "rejected",
+    options?: { allowDomainForSession?: boolean }
+  ) => void;
 }
 
 export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanelProps) {
@@ -50,15 +54,38 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                 {approval.riskReason}
               </div>
 
-              {(approval.args?.command || approval.args?.path) && (
+              {(approval.args?.command ||
+                approval.args?.path ||
+                approval.targetUrl ||
+                approval.args?.url ||
+                approval.args?.filePath) && (
                 <div className="rounded-xl bg-slate-950 p-3 overflow-x-auto text-xs text-zinc-200 font-mono">
                   <pre className="whitespace-pre-wrap break-all">
-                    <code>{approval.args?.command || approval.args?.path}</code>
+                    <code>
+                      {String(
+                        approval.args?.command ||
+                          approval.args?.path ||
+                          approval.targetUrl ||
+                          approval.args?.url ||
+                          approval.args?.filePath
+                      )}
+                    </code>
                   </pre>
                 </div>
               )}
 
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {approval.targetDomain && (
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-500/10 text-zinc-700 dark:text-zinc-300 border border-zinc-500/20 font-mono">
+                    domain: {approval.targetDomain}
+                  </span>
+                )}
+                {approval.elementRef && (
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 font-mono">
+                    element: {approval.elementRef}
+                    {approval.elementName ? ` "${approval.elementName}"` : ""}
+                  </span>
+                )}
                 {approval.args?.cwd && (
                   <span className="text-slate-500 dark:text-zinc-400 font-mono">
                     cwd:{" "}
@@ -72,7 +99,25 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                 )}
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-1">
+              {Array.isArray(approval.formSummary) && approval.formSummary.length > 0 && (
+                <div className="rounded-lg bg-slate-50 dark:bg-zinc-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-300 space-y-1">
+                  <div className="font-semibold text-slate-700 dark:text-zinc-200">
+                    Form fields summary:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {approval.formSummary.map((field, idx) => (
+                      <span
+                        key={`${field.label}-${idx}`}
+                        className="px-1.5 py-0.5 rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 font-mono"
+                      >
+                        {field.label}: {field.filled ? "filled" : "empty"}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
                   data-testid="host-deny-btn"
@@ -85,6 +130,19 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                   ) : null}
                   Deny
                 </button>
+                {approval.category === "cross_domain_navigation" && approval.targetDomain && (
+                  <button
+                    type="button"
+                    data-testid="host-allow-domain-btn"
+                    disabled={approval.isSubmitting}
+                    onClick={() =>
+                      onDecision(approval.id, "approved", { allowDomainForSession: true })
+                    }
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                  >
+                    Allow Domain for Session
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="host-approve-btn"
@@ -95,7 +153,7 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                   {approval.isSubmitting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1" />
                   ) : null}
-                  Approve
+                  {approval.category === "cross_domain_navigation" ? "Approve Once" : "Approve"}
                 </button>
               </div>
             </div>

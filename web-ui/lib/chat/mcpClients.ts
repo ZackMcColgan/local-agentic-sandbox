@@ -1,6 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { normalizeMcpUrl } from "@/lib/toolParser";
+import { normalizeMcpUrl } from "../toolParser";
 
 export interface McpClientLike {
   connect(transport: unknown): Promise<void>;

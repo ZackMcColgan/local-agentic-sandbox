@@ -1,0 +1,596 @@
+/**
+ * Shared Browser Action Risk Classifier, Domain Allowlist, & Taint Policy
+ *
+ * Single source of truth imported by both host-bridge (server.ts, browserManager.ts,
+ * browserWorker.ts) and web-ui (chat/roundLoop.ts, hostMode.ts).
+ *
+ * Enforces DESIGN.md Sections 2, 3, and 4:
+ * - State-mutating web actions (submit/send/purchase/delete/upload/cross-domain) require
+ *   explicit owner approval (dual-layer enforced in web-ui AND host-bridge).
+ * - Credential/OTP/payment fields are hard-blocked (CREDENTIAL_FIELD_BLOCKED -> handoff).
+ * - Cross-lane taint escalates host_run_powershell / host_write_file / host_replace_string /
+ *   host_delete_path to owner approval for the remainder of any turn after web content ingestion.
+ */
+
+export const BROWSER_MUTATING_LABEL_PATTERN =
+  /\b(?:submit|send|post|publish|reply|confirm|save|apply|book|reserve|order|checkout|pay|buy|purchase|transfer|delete|remove|cancel|unsubscribe|revoke|upload)\b/i;
+
+export const CREDENTIAL_AUTOCOMPLETE_TOKENS: ReadonlySet<string> = new Set([
+  "current-password",
+  "new-password",
+  "one-time-code",
+  "cc-number",
+  "cc-csc",
+  "cc-exp",
+  "cc-exp-month",
+  "cc-exp-year",
+]);
+
+export const CREDENTIAL_FIELD_HINT_PATTERN =
+  /\b(?:password|passwd|passcode|otp|one[-_ ]?time[-_ ]?code|2fa|mfa|cvv|cvc|csc|card[-_ ]?number|credit[-_ ]?card|ssn|social[-_ ]?security)\b/i;
+
+export const TAINT_ESCALATED_HOST_TOOLS: ReadonlySet<string> = new Set([
+  "host_run_powershell",
+  "host_write_file",
+  "host_replace_string",
+  "host_delete_path",
+]);
+
+export const EXECUTABLE_DOWNLOAD_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".exe",
+  ".msi",
+  ".bat",
+  ".ps1",
+  ".vbs",
+  ".scr",
+  ".cmd",
+  ".com",
+  ".pif",
+  ".hta",
+  ".jar",
+  ".jse",
+  ".wsf",
+  ".wsh",
+  ".reg",
+  ".cpl",
+  ".msc",
+  ".dll",
+]);
+
+const SENSITIVE_UPLOAD_PATH_PATTERNS: readonly RegExp[] = [
+  /[\\/]google[\\/]chrome[\\/]user data(?:[\\/]|$)/i,
+  /[\\/]microsoft[\\/]edge[\\/]user data(?:[\\/]|$)/i,
+  /[\\/]local-agentic-sandbox[\\/]browser-profiles(?:[\\/]|$)/i,
+  /[\\/](?:cookies|login data|web data|local state)$/i,
+  /[\\/]\.(?:ssh|aws|gnupg|kube)(?:[\\/]|$)/i,
+  /[\\/](?:id_rsa|id_ed25519|id_ecdsa|credentials\.json|\.env(?:\.[^\\/]+)?)$/i,
+  /\.(?:pem|key|pfx|p12)$/i,
+];
+
+const NON_DOMAIN_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "json",
+  "jsonl",
+  "md",
+  "txt",
+  "html",
+  "htm",
+  "css",
+  "scss",
+  "py",
+  "rs",
+  "go",
+  "java",
+  "rb",
+  "php",
+  "c",
+  "cpp",
+  "h",
+  "hpp",
+  "cs",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "cfg",
+  "conf",
+  "xml",
+  "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "ico",
+  "pdf",
+  "zip",
+  "tar",
+  "gz",
+  "exe",
+  "msi",
+  "bat",
+  "ps1",
+  "sh",
+  "log",
+  "env",
+  "lock",
+  "map",
+  "sql",
+  "db",
+  "sqlite",
+  "csv",
+  "tsv",
+]);
+
+export interface BrowserFormFieldSummary {
+  label: string;
+  filled: boolean;
+}
+
+export interface BrowserElementMetadata {
+  ref: string;
+  role: string;
+  name: string;
+  tagName?: string;
+  inputType?: string;
+  autocomplete?: string;
+  isSubmit?: boolean;
+  insidePostForm?: boolean;
+  insideForm?: boolean;
+  isCredential?: boolean;
+  isFileInput?: boolean;
+  href?: string;
+  formSummary?: BrowserFormFieldSummary[];
+}
+
+export interface BrowserClassificationContext {
+  /** Allowed hostnames/domains for the current session. */
+  allowedDomains?: ReadonlySet<string> | readonly string[];
+  /** When true, any domain not in allowedDomains requires approval (even on first nav). */
+  enforceAllowlist?: boolean;
+  /** Latest snapshot element metadata indexed by @eN ref. */
+  refs?: ReadonlyMap<string, BrowserElementMetadata>;
+  /** Current page URL (if a page is open). */
+  currentUrl?: string;
+  /** Current page normalized hostname (if a page is open). */
+  currentDomain?: string;
+  /** True when the currently focused element on the page is inside a <form>. */
+  activeElementInForm?: boolean;
+}
+
+export type BrowserActionRiskCategory =
+  | "read_only"
+  | "low_risk_nav"
+  | "low_risk_input"
+  | "form_submit"
+  | "file_upload"
+  | "cross_domain_navigation"
+  | "credential_field";
+
+export interface BrowserClassificationResult {
+  requiresApproval: boolean;
+  hardBlocked?: boolean;
+  code?: string;
+  category: BrowserActionRiskCategory;
+  reason?: string;
+  targetDomain?: string;
+  targetUrl?: string;
+  elementRef?: string;
+  elementName?: string;
+  formSummary?: BrowserFormFieldSummary[];
+}
+
+export function isTaintEscalatedHostTool(tool: string): boolean {
+  return TAINT_ESCALATED_HOST_TOOLS.has(tool);
+}
+
+export function isBlockedDownloadFilename(filename: string): boolean {
+  const lower = (filename || "").trim().toLowerCase();
+  if (!lower) return false;
+  const lastDot = lower.lastIndexOf(".");
+  if (lastDot === -1) return false;
+  const ext = lower.slice(lastDot);
+  return EXECUTABLE_DOWNLOAD_EXTENSIONS.has(ext);
+}
+
+export function isSensitiveUploadPath(filePath: string): boolean {
+  const normalized = (filePath || "").trim().replace(/\//g, "\\");
+  if (!normalized) return false;
+  return SENSITIVE_UPLOAD_PATH_PATTERNS.some((re) => re.test(normalized));
+}
+
+export function isCredentialFieldMetadata(meta: {
+  tagName?: string;
+  inputType?: string;
+  autocomplete?: string;
+  name?: string;
+  id?: string;
+  ariaLabel?: string;
+  placeholder?: string;
+}): boolean {
+  const inputType = (meta.inputType || "").trim().toLowerCase();
+  if (inputType === "password") {
+    return true;
+  }
+
+  const autocompleteRaw = (meta.autocomplete || "").trim().toLowerCase();
+  if (autocompleteRaw) {
+    for (const token of autocompleteRaw.split(/\s+/)) {
+      if (CREDENTIAL_AUTOCOMPLETE_TOKENS.has(token)) {
+        return true;
+      }
+    }
+  }
+
+  const tag = (meta.tagName || "").trim().toLowerCase();
+  const isTextLikeControl =
+    !tag ||
+    tag === "input" ||
+    tag === "textarea" ||
+    inputType === "text" ||
+    inputType === "tel" ||
+    inputType === "number";
+
+  if (isTextLikeControl) {
+    const hints = [meta.name, meta.id, meta.ariaLabel, meta.placeholder]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .join(" ");
+    if (hints && CREDENTIAL_FIELD_HINT_PATTERN.test(hints)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function normalizeDomainHost(urlOrHost: string): string | null {
+  const trimmed = (urlOrHost || "").trim();
+  if (!trimmed) return null;
+
+  let candidate = trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      candidate = parsed.hostname;
+    } catch {
+      return null;
+    }
+  } else {
+    // Strip path/query/port if bare host:port/path was passed
+    candidate = candidate.split(/[/?#]/, 1)[0] || "";
+    if (!candidate.startsWith("[")) {
+      candidate = candidate.split(":", 1)[0] || "";
+    }
+  }
+
+  const cleaned = candidate
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+    .toLowerCase()
+    .trim();
+  if (!cleaned) return null;
+  return cleaned;
+}
+
+function isIpLiteral(host: string): boolean {
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(":");
+}
+
+export function isDomainAllowed(urlOrHost: string, allowedDomains: Iterable<string>): boolean {
+  const target = normalizeDomainHost(urlOrHost);
+  if (!target) return false;
+
+  for (const rawAllowed of allowedDomains) {
+    const allowed = normalizeDomainHost(rawAllowed);
+    if (!allowed) continue;
+    if (target === allowed) return true;
+    if (!isIpLiteral(allowed) && allowed !== "localhost" && target.endsWith(`.${allowed}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts explicit web domains named in a user's prompt to seed the per-session
+ * browser domain allowlist (DESIGN.md Section 4 & Owner Decision #3).
+ */
+export function extractDomainsFromPrompt(prompt: string): string[] {
+  if (!prompt || typeof prompt !== "string") return [];
+  const domains = new Set<string>();
+
+  // 1. Explicit http:// or https:// URLs
+  const urlRe = /\bhttps?:\/\/[^\s"'<>()[\]{}]+/gi;
+  for (const match of prompt.matchAll(urlRe)) {
+    const host = normalizeDomainHost(match[0]);
+    if (host) domains.add(host);
+  }
+
+  // 2. Bare domain mentions like docs.python.org or example.com (excluding code/doc filenames)
+  const bareDomainRe =
+    /(?:^|[\s([{"'`])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})(?=$|[\s)\]}"'`,;:/?#])/gi;
+  for (const match of prompt.matchAll(bareDomainRe)) {
+    const candidate = (match[1] || "").toLowerCase().trim();
+    if (!candidate) continue;
+    const parts = candidate.split(".");
+    const tld = parts[parts.length - 1] || "";
+    if (NON_DOMAIN_FILE_EXTENSIONS.has(tld)) continue;
+    // Skip relative paths like "foo.bar" that look like dotted identifiers (e.g. req.body, page.goto)
+    // unless TLD is a real common/standard TLD or has >= 2 labels with known web TLD.
+    if (
+      parts.length === 2 &&
+      ![
+        "com",
+        "org",
+        "net",
+        "io",
+        "dev",
+        "ai",
+        "gov",
+        "edu",
+        "co",
+        "app",
+        "me",
+        "info",
+        "biz",
+        "uk",
+        "us",
+        "ca",
+        "de",
+        "fr",
+        "jp",
+        "au",
+        "xyz",
+        "cloud",
+        "site",
+        "tech",
+        "news",
+        "shop",
+        "store",
+        "example",
+        "test",
+      ].includes(tld)
+    ) {
+      continue;
+    }
+    domains.add(candidate);
+  }
+
+  return Array.from(domains);
+}
+
+function toAllowedSet(
+  allowed?: ReadonlySet<string> | readonly string[]
+): ReadonlySet<string> | null {
+  if (!allowed) return null;
+  if (allowed instanceof Set) return allowed;
+  return new Set(allowed);
+}
+
+/**
+ * Classifies a browser_* tool call against Rung 2 approval & security rules.
+ * Runs identically in both web-ui (roundLoop.ts) and host-bridge (server.ts) for
+ * dual-layer enforcement.
+ */
+export function classifyBrowserAction(
+  tool: string,
+  args: Record<string, unknown> = {},
+  ctx?: BrowserClassificationContext
+): BrowserClassificationResult {
+  if (tool === "browser_snapshot" || tool === "browser_screenshot" || tool === "browser_session") {
+    return { requiresApproval: false, category: "read_only" };
+  }
+
+  if (tool === "browser_navigate" || (tool === "browser_tabs" && args.op === "new" && args.url)) {
+    const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+    const targetDomain = normalizeDomainHost(rawUrl);
+    const allowedSet = toAllowedSet(ctx?.allowedDomains);
+    const shouldCheckAllowlist =
+      ctx?.enforceAllowlist === true || (allowedSet !== null && allowedSet.size > 0);
+
+    if (shouldCheckAllowlist && targetDomain) {
+      const allowed = allowedSet ? isDomainAllowed(targetDomain, allowedSet) : false;
+      if (!allowed) {
+        return {
+          requiresApproval: true,
+          category: "cross_domain_navigation",
+          targetDomain,
+          targetUrl: rawUrl,
+          reason: `Cross-domain navigation to '${targetDomain}' is outside the session allowlist and requires owner approval.`,
+        };
+      }
+    }
+
+    return {
+      requiresApproval: false,
+      category: "read_only",
+      ...(targetDomain ? { targetDomain } : {}),
+      ...(rawUrl ? { targetUrl: rawUrl } : {}),
+    };
+  }
+
+  if (tool === "browser_tabs") {
+    return { requiresApproval: false, category: "read_only" };
+  }
+
+  if (tool === "browser_act") {
+    const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
+    const ref = typeof args.ref === "string" ? args.ref.trim() : undefined;
+    const refMeta = ref && ctx?.refs ? ctx.refs.get(ref) : undefined;
+    const uploadPath =
+      typeof args.filePath === "string"
+        ? args.filePath.trim()
+        : typeof args.uploadFilePath === "string"
+          ? args.uploadFilePath.trim()
+          : "";
+
+    if (action === "upload" || uploadPath.length > 0) {
+      if (uploadPath && isSensitiveUploadPath(uploadPath)) {
+        return {
+          requiresApproval: true,
+          hardBlocked: true,
+          code: "SENSITIVE_PATH_BLOCKED",
+          category: "file_upload",
+          targetDomain: ctx?.currentDomain,
+          targetUrl: ctx?.currentUrl,
+          elementRef: ref,
+          elementName: refMeta?.name,
+          reason: `File upload of sensitive host path '${uploadPath}' is hard-blocked by security policy.`,
+        };
+      }
+      return {
+        requiresApproval: true,
+        category: "file_upload",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+        elementName: refMeta?.name,
+        reason: `Uploading host file '${uploadPath || "(selected file)"}' to '${ctx?.currentDomain || "current page"}' requires explicit owner approval.`,
+      };
+    }
+
+    if (action === "scroll" || action === "hover") {
+      return {
+        requiresApproval: false,
+        category: "read_only",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+      };
+    }
+
+    if (action === "type" && refMeta?.isCredential) {
+      return {
+        requiresApproval: false,
+        hardBlocked: true,
+        code: "CREDENTIAL_FIELD_BLOCKED",
+        category: "credential_field",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+        elementName: refMeta.name,
+        reason:
+          "CREDENTIAL_FIELD_BLOCKED: Refusing to type into password/OTP/payment field. Use browser_session(op='handoff') so the owner can enter credentials directly.",
+      };
+    }
+
+    if (action === "click") {
+      if (refMeta?.isFileInput) {
+        return {
+          requiresApproval: true,
+          category: "file_upload",
+          targetDomain: ctx?.currentDomain,
+          targetUrl: ctx?.currentUrl,
+          elementRef: ref,
+          elementName: refMeta.name,
+          reason: `Activating file upload input '${refMeta.name || ref}' at '${ctx?.currentDomain || "current page"}' requires owner approval.`,
+        };
+      }
+
+      // Check cross-domain anchor href before clicking
+      if (refMeta?.href && ctx?.currentUrl) {
+        let resolvedHref = "";
+        try {
+          resolvedHref = new URL(refMeta.href, ctx.currentUrl).toString();
+        } catch {}
+        const linkDomain = normalizeDomainHost(resolvedHref);
+        const allowedSet = toAllowedSet(ctx?.allowedDomains);
+        const shouldCheckAllowlist =
+          ctx?.enforceAllowlist === true || (allowedSet !== null && allowedSet.size > 0);
+        if (
+          shouldCheckAllowlist &&
+          linkDomain &&
+          allowedSet &&
+          !isDomainAllowed(linkDomain, allowedSet)
+        ) {
+          return {
+            requiresApproval: true,
+            category: "cross_domain_navigation",
+            targetDomain: linkDomain,
+            targetUrl: resolvedHref,
+            elementRef: ref,
+            elementName: refMeta.name,
+            reason: `Clicking link '${refMeta.name || ref}' navigates cross-domain to '${linkDomain}' outside session allowlist and requires owner approval.`,
+          };
+        }
+      }
+
+      const labelMutating = Boolean(
+        refMeta?.name && BROWSER_MUTATING_LABEL_PATTERN.test(refMeta.name)
+      );
+      if (refMeta?.isSubmit || refMeta?.insidePostForm || labelMutating) {
+        return {
+          requiresApproval: true,
+          category: "form_submit",
+          targetDomain: ctx?.currentDomain,
+          targetUrl: ctx?.currentUrl,
+          elementRef: ref,
+          elementName: refMeta?.name,
+          formSummary: refMeta?.formSummary,
+          reason: `Browser click on ${refMeta?.role || "element"} '${refMeta?.name || ref || "target"}' at '${ctx?.currentDomain || "current page"}' may submit or mutate external state and requires owner approval.`,
+        };
+      }
+
+      return {
+        requiresApproval: false,
+        category: "low_risk_nav",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+        elementName: refMeta?.name,
+      };
+    }
+
+    if (action === "press") {
+      const key = typeof args.key === "string" ? args.key.trim().toLowerCase() : "";
+      if (key === "enter") {
+        const labelMutating = Boolean(
+          refMeta?.name && BROWSER_MUTATING_LABEL_PATTERN.test(refMeta.name)
+        );
+        if (
+          refMeta?.isSubmit ||
+          refMeta?.insidePostForm ||
+          refMeta?.insideForm ||
+          labelMutating ||
+          ctx?.activeElementInForm
+        ) {
+          return {
+            requiresApproval: true,
+            category: "form_submit",
+            targetDomain: ctx?.currentDomain,
+            targetUrl: ctx?.currentUrl,
+            elementRef: ref,
+            elementName: refMeta?.name,
+            formSummary: refMeta?.formSummary,
+            reason: `Pressing Enter in form context at '${ctx?.currentDomain || "current page"}' may submit external state and requires owner approval.`,
+          };
+        }
+      }
+      return {
+        requiresApproval: false,
+        category: "low_risk_input",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+      };
+    }
+
+    if (action === "type" || action === "select" || action === "check") {
+      return {
+        requiresApproval: false,
+        category: "low_risk_input",
+        targetDomain: ctx?.currentDomain,
+        targetUrl: ctx?.currentUrl,
+        elementRef: ref,
+        elementName: refMeta?.name,
+      };
+    }
+  }
+
+  return { requiresApproval: false, category: "read_only" };
+}

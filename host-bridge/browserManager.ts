@@ -1,13 +1,16 @@
 /**
- * Browser Worker Supervisor & Session Manager (Rung 1 — Read-Only Browse + Screenshot)
+ * Browser Worker Supervisor & Session Manager (Rung 1-2)
  *
  * Manages per-ownerKey supervised browserWorker child processes under host-runner:
  * - Binds every ephemeral headless Chromium session to an ownerKey.
  * - Tears down worker + Chromium process tree synchronously on cancelOwner() (/jobs/cancel-owner)
  *   and on daemon shutdown, preventing orphaned Chromium processes.
- * - Reaps idle sessions after idleTimeoutMs (default 15 minutes).
+ * - Reaps idle sessions after idleTimeoutMs (default 15 minutes; 30 minutes during handoff).
  * - Recovers transparently if a worker crashes mid-session by reopening lastUrl.
- * - Strips untrusted model args such as allowLoopbackPorts (server-configured only).
+ * - Maintains per-ownerKey ref metadata cache & session domain allowlist for dual-layer
+ *   approval enforcement in host-bridge/server.ts.
+ * - Appends structured audit records to browser-ops.jsonl (never logging typed values).
+ * - Strips untrusted model args such as allowLoopbackPorts and _policy.
  */
 
 import crypto from "node:crypto";
@@ -15,6 +18,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
+import {
+  normalizeDomainHost,
+  type BrowserClassificationContext,
+  type BrowserElementMetadata,
+} from "./browserClassifier";
 import { parseAllowedLoopbackPorts } from "./ssrfGuard";
 
 export const BROWSER_RUNG1_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -25,14 +33,68 @@ export const BROWSER_RUNG1_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_session",
 ]);
 
+export const BROWSER_ALL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_act",
+  "browser_screenshot",
+  "browser_tabs",
+  "browser_session",
+]);
+
 export function isBrowserTool(tool: string): boolean {
-  return BROWSER_RUNG1_TOOL_NAMES.has(tool);
+  return BROWSER_ALL_TOOL_NAMES.has(tool);
 }
 
 export const DEFAULT_BROWSER_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes
+export const DEFAULT_BROWSER_HANDOFF_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 export const DEFAULT_BROWSER_RPC_TIMEOUT_MS = 45_000;
 const WORKER_READY_TIMEOUT_MS = 15_000;
 const DEFAULT_OWNER_KEY = "__default__";
+
+export function resolveDefaultBrowserAuditLogPath(): string {
+  if (process.env.HOST_BROWSER_AUDIT_LOG_PATH?.trim()) {
+    return process.env.HOST_BROWSER_AUDIT_LOG_PATH.trim();
+  }
+  if (process.platform === "win32") {
+    return "C:\\AI\\ai-control\\logs\\browser-ops.jsonl";
+  }
+  return path.join(os.homedir(), ".local-agentic-sandbox", "logs", "browser-ops.jsonl");
+}
+
+export interface BrowserRequestPolicy {
+  allowedDomains?: string[];
+  enforceAllowlist?: boolean;
+  allowDomainForSession?: boolean;
+  threadId?: string;
+}
+
+export interface BrowserAuditLogEntry {
+  ts: string;
+  threadId?: string;
+  ownerKey: string;
+  sessionId?: string;
+  tool: string;
+  action?: string;
+  domain?: string;
+  url?: string;
+  elementRef?: string;
+  elementName?: string;
+  gated: boolean;
+  approvalNonce?: string;
+  decision: "auto_allowed" | "approved" | "denied" | "blocked";
+  outcome: "ok" | "error" | "blocked";
+  error?: string;
+}
+
+export interface BrowserExecuteMeta {
+  policy?: BrowserRequestPolicy;
+  gated?: boolean;
+  approved?: boolean;
+  approvalNonce?: string;
+  elementName?: string;
+  targetDomain?: string;
+}
 
 export interface BrowserManagerOptions {
   /**
@@ -42,12 +104,28 @@ export interface BrowserManagerOptions {
   allowLoopbackPorts?: readonly number[];
   /** Idle timeout before reaping a browser worker (default 15 minutes). */
   idleTimeoutMs?: number;
+  /** Idle timeout for sessions awaiting owner handoff (default 30 minutes). */
+  handoffTimeoutMs?: number;
   /** Per-RPC execution timeout (default 45s). */
   rpcTimeoutMs?: number;
   /** Optional explicit path to compiled browser-worker.cjs or browserWorker.ts. */
   workerScriptPath?: string;
   /** Optional explicit path to playwright-core module directory. */
   playwrightPath?: string;
+  /** Optional explicit path to browser-ops.jsonl audit log. */
+  auditLogPath?: string;
+  /** Optional explicit quarantine base directory for downloads. */
+  downloadBaseDir?: string;
+}
+
+interface OwnerSessionState {
+  allowedDomains: Set<string>;
+  enforceAllowlist: boolean;
+  refs: Map<string, BrowserElementMetadata>;
+  currentUrl?: string;
+  currentDomain?: string;
+  activeElementInForm: boolean;
+  handoffActive: boolean;
 }
 
 interface PendingRpc {
@@ -185,8 +263,8 @@ function resolveNodeExecutable(): string {
 function sanitizeBrowserArgs(rawArgs: Record<string, unknown>): Record<string, unknown> {
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(rawArgs || {})) {
-    // Never allow model-provided tool arguments to override server SSRF loopback allowlist.
-    if (key === "allowLoopbackPorts") continue;
+    // Never allow model-provided tool arguments to override server SSRF or worker policy.
+    if (key === "allowLoopbackPorts" || key === "_policy") continue;
     clean[key] = value;
   }
   return clean;
@@ -195,10 +273,14 @@ function sanitizeBrowserArgs(rawArgs: Record<string, unknown>): Record<string, u
 export class BrowserManager {
   private readonly allowLoopbackPorts: number[];
   private readonly idleTimeoutMs: number;
+  private readonly handoffTimeoutMs: number;
   private readonly rpcTimeoutMs: number;
   private readonly workerScriptPath?: string;
   private readonly playwrightPath?: string;
+  private readonly auditLogPath: string;
+  private readonly downloadBaseDir?: string;
   private readonly sessions = new Map<string, WorkerSession>();
+  private readonly ownerStates = new Map<string, OwnerSessionState>();
   private readonly crashedRecoveryUrls = new Map<string, string>();
   private readonly reaperTimer: NodeJS.Timeout;
 
@@ -213,6 +295,12 @@ export class BrowserManager {
       options.idleTimeoutMs > 0
         ? Math.floor(options.idleTimeoutMs)
         : DEFAULT_BROWSER_IDLE_TIMEOUT_MS;
+    this.handoffTimeoutMs =
+      typeof options.handoffTimeoutMs === "number" &&
+      Number.isFinite(options.handoffTimeoutMs) &&
+      options.handoffTimeoutMs > 0
+        ? Math.floor(options.handoffTimeoutMs)
+        : DEFAULT_BROWSER_HANDOFF_TIMEOUT_MS;
     this.rpcTimeoutMs =
       typeof options.rpcTimeoutMs === "number" &&
       Number.isFinite(options.rpcTimeoutMs) &&
@@ -221,6 +309,8 @@ export class BrowserManager {
         : DEFAULT_BROWSER_RPC_TIMEOUT_MS;
     this.workerScriptPath = options.workerScriptPath;
     this.playwrightPath = options.playwrightPath;
+    this.auditLogPath = options.auditLogPath?.trim() || resolveDefaultBrowserAuditLogPath();
+    this.downloadBaseDir = options.downloadBaseDir?.trim() || undefined;
 
     const reapIntervalMs = Math.max(1_000, Math.min(60_000, Math.floor(this.idleTimeoutMs / 2)));
     this.reaperTimer = setInterval(() => this.reapIdleSessions(), reapIntervalMs);
@@ -231,6 +321,92 @@ export class BrowserManager {
 
   private normalizeOwner(ownerKey?: string): string {
     return typeof ownerKey === "string" && ownerKey.trim() ? ownerKey.trim() : DEFAULT_OWNER_KEY;
+  }
+
+  private getOrCreateOwnerState(owner: string): OwnerSessionState {
+    let state = this.ownerStates.get(owner);
+    if (!state) {
+      state = {
+        allowedDomains: new Set<string>(),
+        enforceAllowlist: false,
+        refs: new Map<string, BrowserElementMetadata>(),
+        activeElementInForm: false,
+        handoffActive: false,
+      };
+      this.ownerStates.set(owner, state);
+    }
+    return state;
+  }
+
+  public getAuditLogPath(): string {
+    return this.auditLogPath;
+  }
+
+  public appendAuditLog(entry: BrowserAuditLogEntry): void {
+    try {
+      const dir = path.dirname(this.auditLogPath);
+      if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      // Explicitly omit any form text values — log only structural audit fields.
+      const sanitized: BrowserAuditLogEntry = {
+        ts: entry.ts || new Date().toISOString(),
+        ...(entry.threadId ? { threadId: entry.threadId } : {}),
+        ownerKey: entry.ownerKey,
+        ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        tool: entry.tool,
+        ...(entry.action ? { action: entry.action } : {}),
+        ...(entry.domain ? { domain: entry.domain } : {}),
+        ...(entry.url ? { url: entry.url } : {}),
+        ...(entry.elementRef ? { elementRef: entry.elementRef } : {}),
+        ...(entry.elementName ? { elementName: entry.elementName } : {}),
+        gated: Boolean(entry.gated),
+        ...(entry.approvalNonce ? { approvalNonce: entry.approvalNonce } : {}),
+        decision: entry.decision,
+        outcome: entry.outcome,
+        ...(entry.error ? { error: entry.error.slice(0, 500) } : {}),
+      };
+      fs.appendFileSync(this.auditLogPath, `${JSON.stringify(sanitized)}\n`, "utf8");
+    } catch {}
+  }
+
+  public grantDomainForSession(ownerKey: string | undefined, domainOrUrl: string): void {
+    const owner = this.normalizeOwner(ownerKey);
+    const state = this.getOrCreateOwnerState(owner);
+    const normalized = normalizeDomainHost(domainOrUrl);
+    if (normalized) {
+      state.allowedDomains.add(normalized);
+    }
+  }
+
+  public getClassificationContext(
+    ownerKey?: string,
+    policy?: BrowserRequestPolicy
+  ): BrowserClassificationContext {
+    const owner = this.normalizeOwner(ownerKey);
+    const state = this.getOrCreateOwnerState(owner);
+    const mergedDomains = new Set<string>(state.allowedDomains);
+    if (Array.isArray(policy?.allowedDomains)) {
+      for (const raw of policy.allowedDomains) {
+        const host = normalizeDomainHost(String(raw));
+        if (host) mergedDomains.add(host);
+      }
+    }
+    const enforceAllowlist =
+      policy?.enforceAllowlist === true || state.enforceAllowlist || mergedDomains.size > 0;
+    return {
+      allowedDomains: mergedDomains,
+      enforceAllowlist,
+      refs: state.refs,
+      currentUrl: state.currentUrl,
+      currentDomain: state.currentDomain,
+      activeElementInForm: state.activeElementInForm,
+    };
+  }
+
+  public getSessionId(ownerKey?: string): string | undefined {
+    const owner = this.normalizeOwner(ownerKey);
+    return this.sessions.get(owner)?.sessionId;
   }
 
   private spawnSession(ownerKey: string): WorkerSession {
@@ -383,7 +559,8 @@ export class BrowserManager {
   public async execute(
     tool: string,
     rawArgs: Record<string, unknown>,
-    ownerKey?: string
+    ownerKey?: string,
+    execMeta?: BrowserExecuteMeta
   ): Promise<Record<string, unknown>> {
     if (!isBrowserTool(tool)) {
       return { success: false, error: `Unknown browser tool: ${tool}` };
@@ -391,10 +568,51 @@ export class BrowserManager {
 
     const owner = this.normalizeOwner(ownerKey);
     const args = sanitizeBrowserArgs(rawArgs);
+    const state = this.getOrCreateOwnerState(owner);
+    const policy = execMeta?.policy;
+
+    if (policy?.enforceAllowlist === true) {
+      state.enforceAllowlist = true;
+    }
+    if (Array.isArray(policy?.allowedDomains)) {
+      for (const raw of policy.allowedDomains) {
+        const host = normalizeDomainHost(String(raw));
+        if (host) state.allowedDomains.add(host);
+      }
+    }
+
+    const navUrl =
+      tool === "browser_navigate" || (tool === "browser_tabs" && args.op === "new")
+        ? typeof args.url === "string"
+          ? args.url.trim()
+          : ""
+        : "";
+    const navHost = navUrl ? normalizeDomainHost(navUrl) : null;
+
+    if (execMeta?.approved && policy?.allowDomainForSession) {
+      const domainToGrant = execMeta.targetDomain || navHost;
+      if (domainToGrant) {
+        state.allowedDomains.add(domainToGrant);
+      }
+    }
+
+    const actionName =
+      tool === "browser_act"
+        ? typeof args.action === "string"
+          ? args.action
+          : undefined
+        : tool === "browser_tabs" || tool === "browser_session"
+          ? typeof args.op === "string"
+            ? args.op
+            : undefined
+          : undefined;
+    const elementRef = typeof args.ref === "string" ? args.ref.trim() : undefined;
+    const elementName =
+      execMeta?.elementName || (elementRef ? state.refs.get(elementRef)?.name : undefined);
 
     // Avoid spawning Chromium for status/close on an idle owner.
     if (tool === "browser_session" && args.op === "status" && !this.sessions.has(owner)) {
-      return {
+      const res = {
         success: true,
         status: "idle",
         activeTabId: null,
@@ -403,12 +621,36 @@ export class BrowserManager {
         tabCount: 0,
         tabs: [],
       };
+      this.appendAuditLog({
+        ts: new Date().toISOString(),
+        threadId: policy?.threadId,
+        ownerKey: owner,
+        tool,
+        action: actionName,
+        gated: Boolean(execMeta?.gated),
+        approvalNonce: execMeta?.approvalNonce,
+        decision: execMeta?.approved ? "approved" : "auto_allowed",
+        outcome: "ok",
+      });
+      return res;
     }
 
     if (tool === "browser_session" && args.op === "close") {
       this.crashedRecoveryUrls.delete(owner);
       const existing = this.sessions.get(owner);
+      const existingSessionId = existing?.sessionId;
+      this.ownerStates.delete(owner);
       if (!existing) {
+        this.appendAuditLog({
+          ts: new Date().toISOString(),
+          threadId: policy?.threadId,
+          ownerKey: owner,
+          tool,
+          action: "close",
+          gated: false,
+          decision: "auto_allowed",
+          outcome: "ok",
+        });
         return { success: true, status: "closed", closed: true };
       }
       existing.intentionalClose = true;
@@ -419,11 +661,30 @@ export class BrowserManager {
         ]);
       } catch {}
       this.terminateSession(existing);
+      this.appendAuditLog({
+        ts: new Date().toISOString(),
+        threadId: policy?.threadId,
+        ownerKey: owner,
+        sessionId: existingSessionId,
+        tool,
+        action: "close",
+        gated: false,
+        decision: "auto_allowed",
+        outcome: "ok",
+      });
       return { success: true, status: "closed", closed: true };
     }
 
     let session = this.sessions.get(owner);
     let recoveredFromCrash = false;
+
+    const buildWorkerPolicy = (sessId: string, oneTimeUrl?: string): Record<string, unknown> => ({
+      sessionId: sessId,
+      ...(this.downloadBaseDir ? { downloadDir: this.downloadBaseDir } : {}),
+      allowedDomains: Array.from(state.allowedDomains),
+      enforceAllowlist: state.enforceAllowlist || state.allowedDomains.size > 0,
+      ...(oneTimeUrl ? { oneTimeApprovedUrl: oneTimeUrl } : {}),
+    });
 
     if (!session) {
       session = this.spawnSession(owner);
@@ -432,7 +693,10 @@ export class BrowserManager {
         this.crashedRecoveryUrls.delete(owner);
         if (tool !== "browser_navigate") {
           try {
-            await this.sendRpc(session, "tool", "browser_navigate", { url: recoveryUrl });
+            await this.sendRpc(session, "tool", "browser_navigate", {
+              url: recoveryUrl,
+              _policy: buildWorkerPolicy(session.sessionId, recoveryUrl),
+            });
             session.lastUrl = recoveryUrl;
             recoveredFromCrash = true;
           } catch {}
@@ -440,18 +704,110 @@ export class BrowserManager {
       }
     }
 
+    const oneTimeApprovedUrl =
+      execMeta?.approved && navUrl
+        ? navUrl
+        : execMeta?.approved && execMeta.targetDomain
+          ? `https://${execMeta.targetDomain}/`
+          : undefined;
+
     try {
-      const result = await this.sendRpc(session, "tool", tool, args);
+      const rawResult = await this.sendRpc(session, "tool", tool, {
+        ...args,
+        _policy: buildWorkerPolicy(session.sessionId, oneTimeApprovedUrl),
+      });
       session.lastActivityAt = Date.now();
+
+      // Update server-side cached element metadata & page URL for dual-layer classification,
+      // then strip internal _refMeta / _activeElementInForm before returning to caller.
+      const result: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rawResult)) {
+        if (k === "_refMeta" || k === "_activeElementInForm") continue;
+        result[k] = v;
+      }
+
+      if (Array.isArray(rawResult._refMeta)) {
+        state.refs.clear();
+        for (const item of rawResult._refMeta as BrowserElementMetadata[]) {
+          if (item && typeof item.ref === "string") {
+            state.refs.set(item.ref, item);
+          }
+        }
+      }
+      if (typeof rawResult._activeElementInForm === "boolean") {
+        state.activeElementInForm = rawResult._activeElementInForm;
+      }
+
       if (typeof result.url === "string" && /^https?:\/\//i.test(result.url)) {
         session.lastUrl = result.url;
+        state.currentUrl = result.url;
+        const pageHost = normalizeDomainHost(result.url);
+        if (pageHost) {
+          state.currentDomain = pageHost;
+          // Direct API callers without explicit enforceAllowlist seed their first navigated domain
+          // so subsequent cross-domain jumps are still gated.
+          if (
+            !state.enforceAllowlist &&
+            state.allowedDomains.size === 0 &&
+            result.success === true
+          ) {
+            state.allowedDomains.add(pageHost);
+          }
+        }
       }
+
+      state.handoffActive = result.status === "handoff" || result.handoffRequired === true;
+
+      const outcome: "ok" | "error" | "blocked" =
+        result.success === true
+          ? "ok"
+          : typeof result.code === "string" &&
+              (result.code.includes("BLOCKED") || result.code === "CROSS_DOMAIN_APPROVAL_REQUIRED")
+            ? "blocked"
+            : "error";
+
+      this.appendAuditLog({
+        ts: new Date().toISOString(),
+        threadId: policy?.threadId,
+        ownerKey: owner,
+        sessionId: session.sessionId,
+        tool,
+        action: actionName,
+        domain: state.currentDomain || navHost || undefined,
+        url: (typeof result.url === "string" ? result.url : navUrl) || undefined,
+        elementRef,
+        elementName,
+        gated: Boolean(execMeta?.gated),
+        approvalNonce: execMeta?.approvalNonce,
+        decision:
+          outcome === "blocked" ? "blocked" : execMeta?.approved ? "approved" : "auto_allowed",
+        outcome,
+        ...(typeof result.error === "string" ? { error: result.error } : {}),
+      });
+
       if (recoveredFromCrash) {
         return { ...result, recoveredFromCrash: true };
       }
       return result;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      this.appendAuditLog({
+        ts: new Date().toISOString(),
+        threadId: policy?.threadId,
+        ownerKey: owner,
+        sessionId: session.sessionId,
+        tool,
+        action: actionName,
+        domain: state.currentDomain || navHost || undefined,
+        url: navUrl || state.currentUrl,
+        elementRef,
+        elementName,
+        gated: Boolean(execMeta?.gated),
+        approvalNonce: execMeta?.approvalNonce,
+        decision: execMeta?.approved ? "approved" : "auto_allowed",
+        outcome: "error",
+        error: msg,
+      });
       return {
         success: false,
         error: msg || "Browser worker execution error",
@@ -479,6 +835,7 @@ export class BrowserManager {
   public cancelOwner(ownerKey: string): string[] {
     const owner = this.normalizeOwner(ownerKey);
     this.crashedRecoveryUrls.delete(owner);
+    this.ownerStates.delete(owner);
     const session = this.sessions.get(owner);
     if (!session) return [];
     const cancelledId = session.sessionId;
@@ -489,8 +846,11 @@ export class BrowserManager {
   public reapIdleSessions(now: number = Date.now()): string[] {
     const reaped: string[] = [];
     for (const session of Array.from(this.sessions.values())) {
-      if (now - session.lastActivityAt >= this.idleTimeoutMs) {
+      const ownerState = this.ownerStates.get(session.ownerKey);
+      const limitMs = ownerState?.handoffActive ? this.handoffTimeoutMs : this.idleTimeoutMs;
+      if (now - session.lastActivityAt >= limitMs) {
         reaped.push(session.sessionId);
+        this.ownerStates.delete(session.ownerKey);
         this.terminateSession(session);
       }
     }
