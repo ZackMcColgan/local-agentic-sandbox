@@ -526,10 +526,23 @@ interface PlaywrightPageLike {
   on(event: "framenavigated", listener: (frame: unknown) => void): void;
 }
 
+interface PlaywrightCookieLike {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires: number;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: "Strict" | "Lax" | "None";
+}
+
 interface PlaywrightContextLike {
   newPage(): Promise<PlaywrightPageLike>;
   pages?(): PlaywrightPageLike[];
   browser?(): PlaywrightBrowserLike | null;
+  cookies?(): Promise<PlaywrightCookieLike[]>;
+  addCookies?(cookies: PlaywrightCookieLike[]): Promise<void>;
   route(url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void): Promise<void>;
   on(event: "page", listener: (page: PlaywrightPageLike) => void): void;
   close(): Promise<void>;
@@ -674,6 +687,7 @@ class BrowserWorkerRuntime {
   private headed: boolean;
   private dedicatedProfileDir?: string;
   private ephemeralProfileDir: string | null = null;
+  private activeDedicatedDir: string | null = null;
   private handoffActive = false;
   private browser: PlaywrightBrowserLike | null = null;
   private context: PlaywrightContextLike | null = null;
@@ -762,9 +776,11 @@ class BrowserWorkerRuntime {
     if (this.profileMode === "dedicated") {
       userDataDir = resolveDefaultDedicatedProfileDir(this.dedicatedProfileDir);
       fs.mkdirSync(userDataDir, { recursive: true });
+      this.activeDedicatedDir = userDataDir;
     } else {
       userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-browser-ephemeral-"));
       this.ephemeralProfileDir = userDataDir;
+      this.activeDedicatedDir = null;
     }
 
     // Enforce hardened Chromium preferences on every launch (password manager + autofill off).
@@ -787,6 +803,14 @@ class BrowserWorkerRuntime {
       args: launchArgs,
     });
     this.browser = typeof this.context.browser === "function" ? this.context.browser() : null;
+
+    // Dedicated-profile cookie durability fallback: in Windows sessions where Chromium's
+    // DPAPI os_crypt returns Access Denied (0x5), Chromium cannot flush its SQLite cookie DB.
+    // Re-hydrate non-expired persistent cookies stored strictly inside the denylisted
+    // dedicated profile directory (never exposed to the model or any RPC output).
+    if (this.profileMode === "dedicated" && this.activeDedicatedDir) {
+      await this.restoreDedicatedPersistentCookies(this.activeDedicatedDir, this.context);
+    }
 
     await this.context.route("**/*", async (route) => {
       const req = route.request();
@@ -923,6 +947,60 @@ class BrowserWorkerRuntime {
     }
 
     return this.context;
+  }
+
+  private getDedicatedCookieBackupPath(profileDir: string): string {
+    return path.join(profileDir, ".sandbox-persistent-cookies.json");
+  }
+
+  private async restoreDedicatedPersistentCookies(
+    profileDir: string,
+    context: PlaywrightContextLike
+  ): Promise<void> {
+    if (typeof context.addCookies !== "function") return;
+    const backupPath = this.getDedicatedCookieBackupPath(profileDir);
+    if (!fs.existsSync(backupPath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(backupPath, "utf8"));
+      if (!Array.isArray(raw)) return;
+      const nowSec = Date.now() / 1000;
+      const valid = raw.filter(
+        (c): c is PlaywrightCookieLike =>
+          Boolean(c) &&
+          typeof c === "object" &&
+          typeof c.name === "string" &&
+          typeof c.value === "string" &&
+          typeof c.domain === "string" &&
+          typeof c.path === "string" &&
+          typeof c.expires === "number" &&
+          c.expires > nowSec
+      );
+      if (valid.length > 0) {
+        await context.addCookies(valid);
+      }
+    } catch {}
+  }
+
+  private async persistDedicatedCookiesIfNeeded(): Promise<void> {
+    if (
+      this.profileMode !== "dedicated" ||
+      !this.activeDedicatedDir ||
+      !this.context ||
+      typeof this.context.cookies !== "function"
+    ) {
+      return;
+    }
+    try {
+      const all = await this.context.cookies();
+      const nowSec = Date.now() / 1000;
+      const persistent = all.filter(
+        (c) => typeof c.expires === "number" && Number.isFinite(c.expires) && c.expires > nowSec
+      );
+      const backupPath = this.getDedicatedCookieBackupPath(this.activeDedicatedDir);
+      if (fs.existsSync(this.activeDedicatedDir)) {
+        fs.writeFileSync(backupPath, JSON.stringify(persistent), "utf8");
+      }
+    } catch {}
   }
 
   private handleDownloadEvent(download: PlaywrightDownloadLike): void {
@@ -1620,28 +1698,33 @@ class BrowserWorkerRuntime {
     }
 
     try {
+      let res: Record<string, unknown>;
       if (tool === "browser_navigate") {
-        return await this.handleNavigate(args);
+        res = await this.handleNavigate(args);
+      } else if (tool === "browser_snapshot") {
+        res = await this.handleSnapshot(args);
+      } else if (tool === "browser_act") {
+        res = await this.handleAct(args);
+      } else if (tool === "browser_screenshot") {
+        res = await this.handleScreenshot(args);
+      } else if (tool === "browser_tabs") {
+        res = await this.handleTabs(args);
+      } else if (tool === "browser_session") {
+        res = await this.handleSession(args);
+      } else {
+        return {
+          success: false,
+          error: `Unsupported browser tool: ${tool}`,
+        };
       }
-      if (tool === "browser_snapshot") {
-        return await this.handleSnapshot(args);
+      if (
+        tool === "browser_navigate" ||
+        tool === "browser_act" ||
+        (tool === "browser_session" && args.op === "resume")
+      ) {
+        await this.persistDedicatedCookiesIfNeeded();
       }
-      if (tool === "browser_act") {
-        return await this.handleAct(args);
-      }
-      if (tool === "browser_screenshot") {
-        return await this.handleScreenshot(args);
-      }
-      if (tool === "browser_tabs") {
-        return await this.handleTabs(args);
-      }
-      if (tool === "browser_session") {
-        return await this.handleSession(args);
-      }
-      return {
-        success: false,
-        error: `Unsupported browser tool: ${tool}`,
-      };
+      return res;
     } finally {
       // Clear single-use one-time approved URL after the call completes
       this.oneTimeApprovedUrl = null;
@@ -2614,9 +2697,11 @@ class BrowserWorkerRuntime {
   }
 
   public async close(): Promise<void> {
+    await this.persistDedicatedCookiesIfNeeded();
     this.handoffActive = false;
     this.tabs.clear();
     this.activeTabId = null;
+    this.activeDedicatedDir = null;
     if (this.context) {
       await this.context.close().catch(() => {});
       this.context = null;

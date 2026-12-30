@@ -24,7 +24,7 @@ const DENIED_BROWSER_PROFILE_DIR_PATTERNS: readonly RegExp[] = [
 ];
 
 const DENIED_BROWSER_CREDENTIAL_FILENAMES =
-  /^(?:cookies|login data|web data|local state)(?:-(?:journal|wal|shm))?$/i;
+  /^(?:cookies|login data|web data|local state|\.sandbox-persistent-cookies\.json)(?:-(?:journal|wal|shm))?$/i;
 
 const DENIED_BROWSER_PROFILE_CMD_PATTERNS: readonly RegExp[] = [
   /google[\\/]chrome[\\/]user\s*data\b/i,
