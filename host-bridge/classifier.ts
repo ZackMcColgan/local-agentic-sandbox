@@ -1,8 +1,295 @@
 /**
  * Shared Host Classifier Module
  * Single source of truth for destructive host action classification
+ * and hardcoded browser profile-path denylist.
  * Imported by both host daemon and web-ui.
  */
+
+import fs from "fs";
+import path from "path";
+
+export const BROWSER_PROFILE_PATH_DENIED_CODE = "BROWSER_PROFILE_PATH_DENIED" as const;
+
+export interface BrowserProfileDenylistResult {
+  denied: boolean;
+  code?: typeof BROWSER_PROFILE_PATH_DENIED_CODE;
+  reason?: string;
+}
+
+const DENIED_BROWSER_PROFILE_DIR_PATTERNS: readonly RegExp[] = [
+  /(?:^|[\\/])google[\\/]chrome[\\/]user data(?:[\\/]|$)/i,
+  /(?:^|[\\/])microsoft[\\/]edge[\\/]user data(?:[\\/]|$)/i,
+  /(?:^|[\\/])local-agentic-sandbox[\\/]browser-profiles(?:[\\/]|$)/i,
+  /(?:^|[\\/])browser-profiles(?:[\\/]|$)/i,
+];
+
+const DENIED_BROWSER_CREDENTIAL_FILENAMES =
+  /^(?:cookies|login data|web data|local state|\.sandbox-persistent-cookies\.json)(?:-(?:journal|wal|shm))?$/i;
+
+const DENIED_BROWSER_PROFILE_CMD_PATTERNS: readonly RegExp[] = [
+  /google[\\/]chrome[\\/]user\s*data\b/i,
+  /microsoft[\\/]edge[\\/]user\s*data\b/i,
+  /local-agentic-sandbox[\\/]browser-profiles\b/i,
+  /(?:^|[\s"'\\/:=`(,])browser-profiles(?=$|[\s"'\\/;)`},])/i,
+  /\b(?:chrome|edge)\b[^\r\n]{0,80}\buser\s+data\b/i,
+  /[\\/](?:cookies|login\s+data|web\s+data|local\s+state)(?:-(?:journal|wal|shm))?(?=$|[\s"'\\/;)`},])/i,
+];
+
+const PROFILE_DENYLIST_HOST_TOOLS: ReadonlySet<string> = new Set([
+  "host_read_file",
+  "host_read_image",
+  "host_list_dir",
+  "host_write_file",
+  "host_replace_string",
+  "host_delete_path",
+  "host_run_powershell",
+]);
+
+function stripSurroundingQuotes(p: string): string {
+  return p.trim().replace(/^["']+|["']+$/g, "");
+}
+
+function normalizePathForDenylist(p: string): string {
+  return stripSurroundingQuotes(p).replace(/\//g, "\\");
+}
+
+function isWindowsStylePath(p: string): boolean {
+  return /^[a-zA-Z]:(?:[\\/]|$)/.test(p) || /^\\\\/.test(p);
+}
+
+function extractPathBasename(p: string): string {
+  const withoutTrailingSep = p.replace(/[\\/]+$/, "");
+  if (!withoutTrailingSep) return "";
+  const segments = withoutTrailingSep.split(/[\\/]/);
+  return segments[segments.length - 1] || "";
+}
+
+function isInsideDirectory(candidatePath: string, rootDir: string): boolean {
+  const cleanCandidate = stripSurroundingQuotes(candidatePath);
+  const cleanRoot = stripSurroundingQuotes(rootDir);
+  if (!cleanCandidate || !cleanRoot) return false;
+
+  const candidateIsWin = isWindowsStylePath(cleanCandidate);
+  const rootIsWin = isWindowsStylePath(cleanRoot);
+
+  if (candidateIsWin && rootIsWin) {
+    const normCandidate = path.win32.resolve(cleanCandidate.replace(/\//g, "\\")).toLowerCase();
+    const normRoot = path.win32.resolve(cleanRoot.replace(/\//g, "\\")).toLowerCase();
+    if (normCandidate === normRoot) return true;
+    const prefix = normRoot.endsWith("\\") ? normRoot : `${normRoot}\\`;
+    return normCandidate.startsWith(prefix);
+  }
+
+  if (path.sep !== "\\" && (candidateIsWin || rootIsWin)) {
+    return false;
+  }
+
+  const normCandidate = path.resolve(cleanCandidate).toLowerCase();
+  const normRoot = path.resolve(cleanRoot).toLowerCase();
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+/**
+ * Hardcoded profile-path denylist (DESIGN.md Section 2, Rung 3).
+ * Blocks access to the isolated automation profile (`browser-profiles`), daily Chrome/Edge
+ * `User Data`, and Chromium credential/cookie/state databases (`Cookies`, `Login Data`,
+ * `Web Data`, `Local State`). Cannot be overridden by settings or approval tokens.
+ */
+export function isDeniedBrowserProfilePath(
+  rawPath: string,
+  effectiveCwd?: string
+): BrowserProfileDenylistResult {
+  const trimmed = (rawPath || "").trim();
+  if (!trimmed) return { denied: false };
+
+  const unquoted = stripSurroundingQuotes(trimmed);
+  if (!unquoted) return { denied: false };
+
+  const nativeCandidates = new Set<string>([unquoted]);
+
+  const baseCwd =
+    effectiveCwd && effectiveCwd.trim() ? stripSurroundingQuotes(effectiveCwd) : process.cwd();
+  let resolved = "";
+  try {
+    if (isWindowsStylePath(unquoted)) {
+      resolved = path.win32.resolve(unquoted.replace(/\//g, "\\"));
+    } else if (isWindowsStylePath(baseCwd) && !path.isAbsolute(unquoted)) {
+      resolved = path.win32.resolve(baseCwd.replace(/\//g, "\\"), unquoted.replace(/\//g, "\\"));
+    } else {
+      resolved = path.isAbsolute(unquoted)
+        ? path.resolve(unquoted)
+        : path.resolve(baseCwd, unquoted);
+    }
+    if (resolved) nativeCandidates.add(resolved);
+  } catch {}
+
+  if (resolved) {
+    try {
+      if (fs.existsSync(resolved)) {
+        const real = fs.realpathSync(resolved);
+        nativeCandidates.add(real);
+      }
+    } catch {}
+  }
+
+  const configuredProfileDir = process.env.HOST_BROWSER_PROFILE_DIR?.trim();
+
+  for (const rawCandidate of nativeCandidates) {
+    const candidate = normalizePathForDenylist(rawCandidate);
+    for (const pattern of DENIED_BROWSER_PROFILE_DIR_PATTERNS) {
+      if (pattern.test(candidate)) {
+        return {
+          denied: true,
+          code: BROWSER_PROFILE_PATH_DENIED_CODE,
+          reason: `Access to browser profile directory is hard-blocked by security policy: '${trimmed}'`,
+        };
+      }
+    }
+
+    const baseName = extractPathBasename(candidate);
+    if (baseName && DENIED_BROWSER_CREDENTIAL_FILENAMES.test(baseName)) {
+      return {
+        denied: true,
+        code: BROWSER_PROFILE_PATH_DENIED_CODE,
+        reason: `Access to browser credential/cookie database '${baseName}' is hard-blocked by security policy.`,
+      };
+    }
+
+    if (configuredProfileDir && isInsideDirectory(rawCandidate, configuredProfileDir)) {
+      return {
+        denied: true,
+        code: BROWSER_PROFILE_PATH_DENIED_CODE,
+        reason: `Access to configured browser profile directory is hard-blocked by security policy: '${trimmed}'`,
+      };
+    }
+  }
+
+  return { denied: false };
+}
+
+function collapseStringConcatenations(cmd: string): string {
+  // Collapse simple PowerShell string literal concatenations like 'browser-' + 'profiles' or "User" + " Data"
+  return cmd.replace(/(['"])([^'"\r\n]*)\1(?:\s*\+\s*(['"])([^'"\r\n]*)\3)+/g, (match) => {
+    const parts = Array.from(match.matchAll(/(['"])([^'"\r\n]*)\1/g)).map((m) => m[2]);
+    return `"${parts.join("")}"`;
+  });
+}
+
+/**
+ * Inspects a PowerShell command (including backtick escapes, string concatenations,
+ * subexpressions, and base64 `-EncodedCommand` payloads) for access to browser profiles
+ * or Chrome/Edge User Data directories.
+ */
+export function isDeniedBrowserProfileCommand(
+  rawCmd: string,
+  depth = 0
+): BrowserProfileDenylistResult {
+  const cmd = String(rawCmd || "");
+  if (!cmd.trim()) return { denied: false };
+
+  const normalized = unquoteInvokedCommands(normalizeBackticks(cmd));
+  const concatFolded = collapseStringConcatenations(normalized);
+  const views = new Set<string>([cmd, normalized, concatFolded]);
+  const configuredProfileDir = process.env.HOST_BROWSER_PROFILE_DIR?.trim();
+
+  for (const view of views) {
+    for (const pattern of DENIED_BROWSER_PROFILE_CMD_PATTERNS) {
+      if (pattern.test(view)) {
+        return {
+          denied: true,
+          code: BROWSER_PROFILE_PATH_DENIED_CODE,
+          reason:
+            "PowerShell command targeting browser profile or Chrome/Edge User Data is hard-blocked by security policy.",
+        };
+      }
+    }
+    if (
+      configuredProfileDir &&
+      view
+        .replace(/\//g, "\\")
+        .toLowerCase()
+        .includes(configuredProfileDir.replace(/\//g, "\\").toLowerCase())
+    ) {
+      return {
+        denied: true,
+        code: BROWSER_PROFILE_PATH_DENIED_CODE,
+        reason:
+          "PowerShell command targeting configured browser profile directory is hard-blocked by security policy.",
+      };
+    }
+
+    const encodedMatch = ENCODED_COMMAND_ARG_PATTERN.exec(view);
+    if (encodedMatch?.[1] && depth < 4) {
+      try {
+        const decoded = Buffer.from(encodedMatch[1], "base64").toString("utf16le");
+        const decodedCheck = isDeniedBrowserProfileCommand(decoded, depth + 1);
+        if (decodedCheck.denied) {
+          return decodedCheck;
+        }
+      } catch {}
+    }
+  }
+
+  if (depth < 4) {
+    for (const view of views) {
+      const subexpressions = extractSubexpressions(view);
+      for (const sub of subexpressions) {
+        const subCheck = isDeniedBrowserProfileCommand(sub, depth + 1);
+        if (subCheck.denied) {
+          return subCheck;
+        }
+      }
+    }
+  }
+
+  return { denied: false };
+}
+
+/**
+ * Checks any host_* tool call against the hardcoded browser profile-path denylist.
+ * Hard-blocks host_read_file, host_read_image, host_list_dir, host_write_file,
+ * host_replace_string, host_delete_path, and host_run_powershell targeting browser-profiles,
+ * Chrome/Edge User Data, or browser credential databases.
+ */
+export function checkBrowserProfilePathDenylist(
+  tool: string,
+  args: Record<string, unknown> | undefined | null,
+  effectiveCwd?: string
+): BrowserProfileDenylistResult {
+  if (!PROFILE_DENYLIST_HOST_TOOLS.has(tool)) {
+    return { denied: false };
+  }
+
+  const cwdArg = typeof args?.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+  const baseCwd = cwdArg || effectiveCwd || process.cwd();
+
+  if (cwdArg) {
+    const cwdCheck = isDeniedBrowserProfilePath(cwdArg, effectiveCwd);
+    if (cwdCheck.denied) return cwdCheck;
+  }
+
+  if (tool === "host_run_powershell") {
+    return isDeniedBrowserProfileCommand(String(args?.command || ""));
+  }
+
+  if (typeof args?.path === "string" && args.path.trim()) {
+    const pathCheck = isDeniedBrowserProfilePath(args.path, baseCwd);
+    if (pathCheck.denied) return pathCheck;
+  }
+
+  if (Array.isArray(args?.paths)) {
+    for (const entry of args.paths) {
+      if (typeof entry === "string" && entry.trim()) {
+        const entryCheck = isDeniedBrowserProfilePath(entry, baseCwd);
+        if (entryCheck.denied) return entryCheck;
+      }
+    }
+  }
+
+  return { denied: false };
+}
 
 /**
  * Strips single-quoted ('...') and double-quoted ("...") string literals from PowerShell code,

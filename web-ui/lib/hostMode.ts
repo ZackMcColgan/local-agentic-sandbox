@@ -14,6 +14,10 @@ import {
 } from "../../host-bridge/manifest";
 import { issueApprovalToken } from "../../host-bridge/approvalToken";
 import {
+  checkBrowserProfilePathDenylist,
+  BROWSER_PROFILE_PATH_DENIED_CODE,
+} from "../../host-bridge/classifier";
+import {
   classifyBrowserAction,
   extractDomainsFromPrompt,
   isDomainAllowed,
@@ -26,7 +30,7 @@ import {
   type BrowserFormFieldSummary,
 } from "../../host-bridge/browserClassifier";
 import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
-import { getHostSettings } from "./hostSettings";
+import { getHostSettings, type BrowserProfileMode } from "./hostSettings";
 import { evaluateFileRestriction } from "./hostPathRestriction";
 import { detectProtocolLeak, validateFilePayload } from "./subagents/fileMutationGateway";
 
@@ -35,6 +39,24 @@ export interface BrowserPolicyPayload {
   enforceAllowlist?: boolean;
   allowDomainForSession?: boolean;
   threadId?: string;
+  profileMode?: BrowserProfileMode;
+  headed?: boolean;
+}
+
+export interface PendingBrowserHandoff {
+  id: string;
+  threadId: string;
+  ownerKey: string;
+  code?: string;
+  reason: string;
+  url?: string;
+  title?: string;
+  thumbnailBase64?: string;
+  headed?: boolean;
+  profileMode?: BrowserProfileMode;
+  status: "pending" | "resumed";
+  createdAt: number;
+  expiresAt: number; // createdAt + 30 * 60 * 1000 (30 minutes)
 }
 
 export interface HostApprovalRequest {
@@ -81,6 +103,99 @@ const continuationBuffer = new Map<string, HostContinuationEntry>();
 
 // Strictly in-memory per-thread browser domain allowlist. Zero disk persistence.
 const threadBrowserAllowedDomains = new Map<string, Set<string>>();
+
+// Strictly in-memory pending browser handoffs (30-min TTL). Zero disk persistence.
+const pendingBrowserHandoffs = new Map<string, PendingBrowserHandoff>();
+const consumedBrowserHandoffIds = new Set<string>();
+
+export const BROWSER_HANDOFF_TTL_MS = 30 * 60 * 1000;
+
+export function createPendingBrowserHandoff(
+  threadId: string,
+  opts: {
+    ownerKey?: string;
+    code?: string;
+    reason: string;
+    url?: string;
+    title?: string;
+    thumbnailBase64?: string;
+    headed?: boolean;
+    profileMode?: BrowserProfileMode;
+  },
+  now: number = Date.now()
+): PendingBrowserHandoff {
+  const id = `handoff-${crypto.randomUUID()}`;
+  const handoff: PendingBrowserHandoff = {
+    id,
+    threadId,
+    ownerKey: opts.ownerKey || threadId,
+    ...(opts.code ? { code: opts.code } : {}),
+    reason: opts.reason,
+    ...(opts.url ? { url: opts.url } : {}),
+    ...(opts.title ? { title: opts.title } : {}),
+    ...(opts.thumbnailBase64 ? { thumbnailBase64: opts.thumbnailBase64 } : {}),
+    ...(typeof opts.headed === "boolean" ? { headed: opts.headed } : {}),
+    ...(opts.profileMode ? { profileMode: opts.profileMode } : {}),
+    status: "pending",
+    createdAt: now,
+    expiresAt: now + BROWSER_HANDOFF_TTL_MS,
+  };
+  pendingBrowserHandoffs.set(id, handoff);
+  return handoff;
+}
+
+export function getPendingBrowserHandoffs(
+  threadId?: string,
+  now: number = Date.now()
+): PendingBrowserHandoff[] {
+  for (const [id, entry] of pendingBrowserHandoffs.entries()) {
+    if (entry.expiresAt <= now) {
+      pendingBrowserHandoffs.delete(id);
+      consumedBrowserHandoffIds.add(id);
+    }
+  }
+  const all = Array.from(pendingBrowserHandoffs.values());
+  if (threadId) {
+    return all.filter((h) => h.threadId === threadId && h.status === "pending");
+  }
+  return all.filter((h) => h.status === "pending");
+}
+
+export type ConsumeBrowserHandoffResult =
+  | { status: "not_found" }
+  | { status: "conflict" }
+  | { status: "expired"; handoff: PendingBrowserHandoff }
+  | { status: "resumed"; handoff: PendingBrowserHandoff };
+
+export function consumePendingBrowserHandoff(
+  handoffId: string,
+  now: number = Date.now()
+): ConsumeBrowserHandoffResult {
+  if (consumedBrowserHandoffIds.has(handoffId)) {
+    return { status: "conflict" };
+  }
+  const entry = pendingBrowserHandoffs.get(handoffId);
+  if (!entry) {
+    return { status: "not_found" };
+  }
+  if (entry.expiresAt <= now) {
+    pendingBrowserHandoffs.delete(handoffId);
+    consumedBrowserHandoffIds.add(handoffId);
+    return { status: "expired", handoff: entry };
+  }
+  pendingBrowserHandoffs.delete(handoffId);
+  consumedBrowserHandoffIds.add(handoffId);
+  entry.status = "resumed";
+  return { status: "resumed", handoff: entry };
+}
+
+export function clearPendingBrowserHandoffsForThread(threadId: string): void {
+  for (const [id, entry] of pendingBrowserHandoffs.entries()) {
+    if (entry.threadId === threadId) {
+      pendingBrowserHandoffs.delete(id);
+    }
+  }
+}
 
 export function seedThreadBrowserDomains(threadId: string, domains: Iterable<string>): string[] {
   const key = (threadId || "general").trim() || "general";
@@ -261,7 +376,12 @@ export {
   stripQuotedStrings,
   DESTRUCTIVE_POWERSHELL_PATTERNS,
   isDestructiveHostAction,
+  checkBrowserProfilePathDenylist,
+  isDeniedBrowserProfilePath,
+  isDeniedBrowserProfileCommand,
+  BROWSER_PROFILE_PATH_DENIED_CODE,
   type DestructiveCheckResult,
+  type BrowserProfileDenylistResult,
 } from "../../host-bridge/classifier";
 
 export {
@@ -540,9 +660,29 @@ export async function executeHostTool(
   dialectGuard?: { ruleIds: string[]; traceNotes: string[] };
   [key: string]: unknown;
 }> {
+  // Hardcoded browser profile-path denylist (Rung 3): hard-blocked regardless of settings.
+  const profileDenylist = checkBrowserProfilePathDenylist(tool, args);
+  if (profileDenylist.denied) {
+    return {
+      ok: false,
+      success: false,
+      code: profileDenylist.code ?? BROWSER_PROFILE_PATH_DENIED_CODE,
+      error: profileDenylist.reason || "Access to browser profile path is hard-blocked.",
+    };
+  }
+
   // Board #132: opt-in host file-folder restriction. Enforced ONLY when the
   // owner turned the Settings toggle ON; default OFF means no restriction.
-  const restriction = evaluateFileRestriction(getHostSettings(), tool, args);
+  const currentHostSettings = getHostSettings();
+  if (BROWSER_TOOL_NAMES.has(tool) && currentHostSettings.browserEnabled === false) {
+    return {
+      ok: false,
+      success: false,
+      code: "BROWSER_DISABLED",
+      error: "Browser lane is disabled in Host Settings.",
+    };
+  }
+  const restriction = evaluateFileRestriction(currentHostSettings, tool, args);
   if (!restriction.allowed) {
     return { ok: false, error: `Blocked by host file restriction: ${restriction.reason}` };
   }
@@ -1042,7 +1182,7 @@ export const BROWSER_TOOLS_DEFINITIONS = [
     function: {
       name: "browser_navigate",
       description:
-        "Open a public http:// or https:// URL in the ephemeral headless Chromium browser and return a compact accessibility-tree snapshot with @eN element refs wrapped in <untrusted_web_content>.",
+        "Open a public http:// or https:// URL in the isolated Chromium browser (dedicated automation profile or ephemeral per-session profile) and return a compact accessibility-tree snapshot with @eN element refs wrapped in <untrusted_web_content>.",
       parameters: {
         type: "object",
         properties: {
@@ -1166,11 +1306,11 @@ export const BROWSER_TOOLS_DEFINITIONS = [
     function: {
       name: "browser_session",
       description:
-        "Inspect browser session status, wait up to 15s for page text/settle, request owner handoff (for login/2FA/CAPTCHA/credentials), or close the ephemeral browser session.",
+        "Inspect browser session status, wait up to 15s for page text/settle, request owner handoff (for login/2FA/CAPTCHA/credentials), resume after handoff, or close the browser session.",
       parameters: {
         type: "object",
         properties: {
-          op: { type: "string", enum: ["status", "wait", "handoff", "close"] },
+          op: { type: "string", enum: ["status", "wait", "handoff", "resume", "close"] },
           waitMs: { type: "integer", minimum: 250, maximum: 15000 },
           waitForText: { type: "string" },
           reason: {
@@ -1190,9 +1330,63 @@ export const BROWSER_TOOL_NAMES = new Set(BROWSER_TOOLS_DEFINITIONS.map((t) => t
 
 export function shouldAdvertiseBrowserTools(
   hostAccess: boolean,
-  runnerHealthy: boolean | HostRunnerState
+  runnerHealthy: boolean | HostRunnerState,
+  browserEnabled: boolean = true
 ): boolean {
+  if (browserEnabled === false) return false;
   return shouldAdvertiseHostTools(hostAccess, runnerHealthy);
+}
+
+/**
+ * Owner-confirmed reset of the isolated dedicated automation browser profile
+ * (%LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default) via host-runner.
+ */
+export async function resetDedicatedBrowserProfile(): Promise<{
+  success: boolean;
+  reset: boolean;
+  existed?: boolean;
+  profilePath?: string;
+  error?: string;
+}> {
+  const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
+  try {
+    const res = await fetch(`${getHostRunnerBaseUrl()}/browser/profile/reset`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Host-Runner-Secret": secret,
+      },
+      body: JSON.stringify({ confirm: true }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      reset?: boolean;
+      existed?: boolean;
+      profilePath?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      return {
+        success: false,
+        reset: false,
+        error: data.error || `Host runner returned HTTP ${res.status}`,
+      };
+    }
+    return {
+      success: Boolean(data.success),
+      reset: Boolean(data.reset),
+      existed: data.existed,
+      profilePath: data.profilePath,
+      ...(data.error ? { error: data.error } : {}),
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      reset: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export const UNATTENDED_GIT_TOOL_NAMES = new Set(

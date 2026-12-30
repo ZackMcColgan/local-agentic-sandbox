@@ -589,6 +589,24 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       return NextResponse.json({ thread: freshThread });
     }
 
+    // 5b. Action: Set Per-Thread Browser Profile Mode ("ephemeral" | "dedicated" | null)
+    if (body.action === "setBrowserProfileMode") {
+      const freshThread = (await getThreadStore().getThread(id)) || thread;
+      const modeVal = body.browserProfileMode;
+      if (modeVal === "ephemeral" || modeVal === "dedicated") {
+        freshThread.browserProfileMode = modeVal;
+      } else if (modeVal === null || modeVal === undefined) {
+        delete freshThread.browserProfileMode;
+      } else {
+        return NextResponse.json(
+          { error: 'Invalid browserProfileMode (expected "ephemeral", "dedicated", or null)' },
+          { status: 400 }
+        );
+      }
+      getThreadStore().saveThread(freshThread);
+      return NextResponse.json({ thread: freshThread });
+    }
+
     // 6. Action: Set Model & Reasoning Effort
     if (body.action === "setModel") {
       const freshThread = (await getThreadStore().getThread(id)) || thread;

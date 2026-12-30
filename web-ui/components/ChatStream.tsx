@@ -183,6 +183,8 @@ export interface UiBrowserHandoff {
   url?: string;
   title?: string;
   thumbnailBase64?: string;
+  headed?: boolean;
+  profileMode?: "ephemeral" | "dedicated";
   createdAt: number;
 }
 
@@ -417,6 +419,12 @@ export function ChatStream({
   const [runnerReason, setRunnerReason] = useState<string | null>(null);
   const [hostApprovals, setHostApprovals] = useState<UiHostApproval[]>([]);
   const [browserHandoff, setBrowserHandoff] = useState<UiBrowserHandoff | null>(null);
+  const [browserEnabled, setBrowserEnabled] = useState<boolean>(true);
+  const [browserProfileMode, setBrowserProfileMode] = useState<"ephemeral" | "dedicated">(
+    "dedicated"
+  );
+  const [browserTakeoverPending, setBrowserTakeoverPending] = useState<boolean>(false);
+  const [browserResuming, setBrowserResuming] = useState<boolean>(false);
 
   useEffect(() => {
     if (threadHostAccess !== undefined) {
@@ -460,6 +468,54 @@ export function ChatStream({
       active = false;
     };
   }, [threadId, threadHostAccess]);
+
+  // Rehydration of browser lane settings, per-thread profile mode, and pending handoffs
+  useEffect(() => {
+    let active = true;
+    const url = threadId
+      ? `/api/host/browser?threadId=${encodeURIComponent(threadId)}`
+      : "/api/host/browser";
+    fetch(url, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (typeof data.browserEnabled === "boolean") {
+          setBrowserEnabled(data.browserEnabled);
+        }
+        if (
+          data.effectiveProfileMode === "ephemeral" ||
+          data.effectiveProfileMode === "dedicated"
+        ) {
+          setBrowserProfileMode(data.effectiveProfileMode);
+        } else if (
+          data.browserProfileMode === "ephemeral" ||
+          data.browserProfileMode === "dedicated"
+        ) {
+          setBrowserProfileMode(data.browserProfileMode);
+        }
+        if (Array.isArray(data.handoffs) && data.handoffs.length > 0) {
+          const latest = data.handoffs[data.handoffs.length - 1];
+          if (latest && latest.reason) {
+            setBrowserHandoff({
+              id: latest.id,
+              threadId: latest.threadId,
+              code: latest.code,
+              reason: latest.reason,
+              url: latest.url,
+              title: latest.title,
+              thumbnailBase64: latest.thumbnailBase64,
+              headed: latest.headed,
+              profileMode: latest.profileMode,
+              createdAt: latest.createdAt || Date.now(),
+            });
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [threadId]);
 
   // Rehydration of pending host approvals on thread load
   useEffect(() => {
@@ -1548,6 +1604,11 @@ export function ChatStream({
                   url: handoff.url,
                   title: handoff.title,
                   thumbnailBase64: handoff.thumbnailBase64,
+                  headed: typeof handoff.headed === "boolean" ? handoff.headed : undefined,
+                  profileMode:
+                    handoff.profileMode === "ephemeral" || handoff.profileMode === "dedicated"
+                      ? handoff.profileMode
+                      : undefined,
                   createdAt: handoff.createdAt || Date.now(),
                 });
               }
@@ -1757,6 +1818,95 @@ export function ChatStream({
       setStreamStatus(null);
       abortControllerRef.current = null;
       activeAssistantMsgIdRef.current = null;
+    }
+  };
+
+  const handleBrowserTakeOver = async () => {
+    const targetThreadId = activeThreadId || threadId || "general";
+    if (browserTakeoverPending) return;
+    setBrowserTakeoverPending(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/host/browser", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "takeover",
+          threadId: targetThreadId,
+          profileMode: browserProfileMode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.handoff) {
+        setBrowserHandoff({
+          id: data.handoff.id,
+          threadId: data.handoff.threadId || targetThreadId,
+          code: data.handoff.code || "OWNER_TAKEOVER",
+          reason: data.handoff.reason,
+          url: data.handoff.url,
+          title: data.handoff.title,
+          thumbnailBase64: data.handoff.thumbnailBase64,
+          headed: data.handoff.headed,
+          profileMode: data.handoff.profileMode || browserProfileMode,
+          createdAt: data.handoff.createdAt || Date.now(),
+        });
+      } else {
+        setErrorMsg(data.error || "Failed to enter browser takeover mode.");
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to enter browser takeover mode.");
+    } finally {
+      setBrowserTakeoverPending(false);
+    }
+  };
+
+  const handleBrowserResume = async () => {
+    if (!browserHandoff || browserResuming) return;
+    const targetThreadId = browserHandoff.threadId || activeThreadId || threadId || "general";
+    setBrowserResuming(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch("/api/host/browser", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resume",
+          threadId: targetThreadId,
+          handoffId: browserHandoff.id,
+          profileMode: browserProfileMode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setBrowserHandoff(null);
+      if (res.ok && typeof data.continuationId === "string" && data.continuationId) {
+        await runApprovalContinuation(data.continuationId);
+      } else if (!res.ok) {
+        setErrorMsg(data.error || "Failed to resume browser session.");
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to resume browser session.");
+    } finally {
+      setBrowserResuming(false);
+    }
+  };
+
+  const handleToggleThreadBrowserProfile = async () => {
+    const nextMode: "ephemeral" | "dedicated" =
+      browserProfileMode === "dedicated" ? "ephemeral" : "dedicated";
+    setBrowserProfileMode(nextMode);
+    const targetThreadId = activeThreadId || threadId;
+    if (!targetThreadId) return;
+    try {
+      await fetch(`/api/threads/${encodeURIComponent(targetThreadId)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "setBrowserProfileMode",
+          browserProfileMode: nextMode,
+        }),
+      });
+    } catch {
+      // Best-effort persistence when offline
     }
   };
 
@@ -2720,6 +2870,32 @@ export function ChatStream({
                         {isCompactingManually ? "Compacting history..." : "Compact history now"}
                       </button>
                     )}
+                    {hostAccess && browserEnabled && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="thread-browser-profile-toggle"
+                          onClick={handleToggleThreadBrowserProfile}
+                          className="w-full text-left px-3 py-2 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl"
+                        >
+                          Browser profile:{" "}
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {browserProfileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
+                          </span>
+                        </button>
+                        {!browserHandoff && (
+                          <button
+                            type="button"
+                            data-testid="browser-takeover-menu-btn"
+                            disabled={browserTakeoverPending}
+                            onClick={handleBrowserTakeOver}
+                            className="w-full text-left px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl disabled:opacity-50"
+                          >
+                            {browserTakeoverPending ? "Opening browser..." : "Take over browser"}
+                          </button>
+                        )}
+                      </>
+                    )}
                     {onViewSecurityTelemetry && (
                       <button
                         type="button"
@@ -2782,12 +2958,23 @@ export function ChatStream({
               !activeSimulation &&
               hostDisconnectChipVisible({ hostAccess, runnerState, runnerAvailable })
             );
+            const hasBrowserActivity = Boolean(
+              browserHandoff ||
+              liveTurnTraces.some((t) => String(t.tool || "").startsWith("browser_")) ||
+              messages.some((m) =>
+                (m.traces || []).some((t) => String(t.tool || "").startsWith("browser_"))
+              )
+            );
+            const showBrowserControls = Boolean(
+              !activeSimulation && hostAccess && browserEnabled && hasBrowserActivity
+            );
             const hasStripItems = Boolean(
               hasSupervisorBadge ||
               activeSimulation ||
               hasScopeBadge ||
               threadCompaction ||
-              showDisconnectChip
+              showDisconnectChip ||
+              showBrowserControls
             );
             if (!hasStripItems) return null;
             return (
@@ -2863,6 +3050,31 @@ export function ChatStream({
                     <span className="min-[420px]:hidden">DISCONNECTED</span>
                     <span className="sr-only">HOST DISCONNECTED</span>
                   </button>
+                )}
+                {showBrowserControls && (
+                  <div className="inline-flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="browser-profile-pill"
+                      onClick={handleToggleThreadBrowserProfile}
+                      className="min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center rounded-full text-[11px] font-semibold bg-zinc-100 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-200 dark:hover:bg-zinc-800 transition-colors"
+                      title="Toggle per-thread browser profile mode (Dedicated vs Ephemeral)"
+                    >
+                      Profile: {browserProfileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
+                    </button>
+                    {!browserHandoff && (
+                      <button
+                        type="button"
+                        data-testid="browser-takeover-btn"
+                        disabled={browserTakeoverPending}
+                        onClick={handleBrowserTakeOver}
+                        className="min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors disabled:opacity-50"
+                        title="Pause browser automation and take over in the Chromium window"
+                      >
+                        {browserTakeoverPending ? "Taking over..." : "Take Over"}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             );
@@ -3075,24 +3287,37 @@ export function ChatStream({
                   </div>
                 )}
 
-              {/* Browser Handoff Banner (CAPTCHA / Login / Credential Takeover) */}
+              {/* Browser Handoff Banner (CAPTCHA / Login / Credential / Owner Takeover) */}
               {browserHandoff && (
                 <div
                   data-testid="browser-handoff-banner"
-                  className="w-full max-w-[840px] rounded-2xl border border-zinc-500/40 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
+                  className="w-full max-w-[840px] rounded-2xl border border-emerald-500/40 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
-                      Browser Handoff Required
-                      {browserHandoff.code ? ` (${browserHandoff.code})` : ""}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">
+                        Browser Handoff Active
+                        {browserHandoff.code ? ` (${browserHandoff.code})` : ""}
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                        {(browserHandoff.profileMode || browserProfileMode) === "dedicated"
+                          ? "Dedicated profile"
+                          : "Ephemeral"}
+                      </span>
+                      {browserHandoff.headed !== false && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300">
+                          Headed window
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
                       data-testid="browser-handoff-resume-btn"
-                      onClick={() => setBrowserHandoff(null)}
-                      className="min-h-[34px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                      disabled={browserResuming}
+                      onClick={handleBrowserResume}
+                      className="min-h-[34px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
                     >
-                      Resume
+                      {browserResuming ? "Resuming..." : "Resume"}
                     </button>
                   </div>
                   <div className="text-xs text-slate-700 dark:text-zinc-200">

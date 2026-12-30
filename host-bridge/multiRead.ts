@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { isDeniedBrowserProfilePath } from "./classifier";
 
 export const MAX_FILE_READ_BYTES = 2 * 1024 * 1024; // 2 MB per-file cap
 export const MAX_MULTI_READ_CHARS = 256 * 1024; // 256 KiB aggregate cap (matches explorerFs DEFAULT_MAX_BYTES)
@@ -79,6 +80,7 @@ export const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
 
 export type MultiReadSkipReason =
   | "excluded_directory"
+  | "denied_browser_profile"
   | "binary_file"
   | "exceeds_2mb_limit"
   | "aggregate_limit_reached"
@@ -228,6 +230,17 @@ export function readMultipleFiles(
 
       const childAbs = path.join(currentAbs, entry.name);
       const childDisplay = path.join(currentDisplay, entry.name);
+
+      const deniedCheck = isDeniedBrowserProfilePath(childAbs, effectiveCwd);
+      if (deniedCheck.denied) {
+        manifest.push({
+          path: childDisplay,
+          status: "skipped",
+          reason: "denied_browser_profile",
+          detail: deniedCheck.reason,
+        });
+        continue;
+      }
 
       if (entry.isDirectory()) {
         if (MULTI_READ_SKIP_DIRS.has(entry.name)) {

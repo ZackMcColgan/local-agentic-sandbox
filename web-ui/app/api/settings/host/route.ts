@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { getHostSettings, setHostSettings, fetchRecentGitActivity } from "@/lib/hostSettings";
+import {
+  getHostSettings,
+  setHostSettings,
+  fetchRecentGitActivity,
+  type BrowserProfileMode,
+} from "@/lib/hostSettings";
 import { determineHostRunnerState } from "@/lib/hostMode";
 import { parseJsonBody } from "@/lib/apiJson";
 
@@ -15,6 +20,9 @@ export async function GET() {
       jobChunkingEnabled: settings.jobChunkingEnabled,
       fileRestrictionEnabled: settings.fileRestrictionEnabled,
       allowedHostPaths: settings.allowedHostPaths,
+      browserEnabled: settings.browserEnabled,
+      browserHeadedDefault: settings.browserHeadedDefault,
+      browserProfileMode: settings.browserProfileMode,
       runnerAvailable: runnerStatus.runnerAvailable,
       runnerState: runnerStatus.runnerState,
       runnerReason: runnerStatus.reason,
@@ -39,6 +47,9 @@ export async function POST(req: Request) {
       jobChunkingEnabled?: boolean;
       fileRestrictionEnabled?: boolean;
       allowedHostPaths?: string[];
+      browserEnabled?: boolean;
+      browserHeadedDefault?: boolean;
+      browserProfileMode?: BrowserProfileMode;
     } = {};
 
     if (typeof body.hostAccessEnabled === "boolean") {
@@ -58,6 +69,15 @@ export async function POST(req: Request) {
         (p: unknown): p is string => typeof p === "string"
       );
     }
+    if (typeof body.browserEnabled === "boolean") {
+      updates.browserEnabled = body.browserEnabled;
+    }
+    if (typeof body.browserHeadedDefault === "boolean") {
+      updates.browserHeadedDefault = body.browserHeadedDefault;
+    }
+    if (body.browserProfileMode === "ephemeral" || body.browserProfileMode === "dedicated") {
+      updates.browserProfileMode = body.browserProfileMode;
+    }
 
     if (Object.keys(updates).length > 0) {
       const next = setHostSettings(updates);
@@ -68,13 +88,16 @@ export async function POST(req: Request) {
         jobChunkingEnabled: next.jobChunkingEnabled,
         fileRestrictionEnabled: next.fileRestrictionEnabled,
         allowedHostPaths: next.allowedHostPaths,
+        browserEnabled: next.browserEnabled,
+        browserHeadedDefault: next.browserHeadedDefault,
+        browserProfileMode: next.browserProfileMode,
       });
     }
 
     return NextResponse.json(
       {
         error:
-          "Invalid payload: hostAccessEnabled, allowUnattendedHostGit, jobChunkingEnabled, fileRestrictionEnabled boolean, or allowedHostPaths array required",
+          "Invalid payload: expected a host or browser setting field (hostAccessEnabled, allowUnattendedHostGit, jobChunkingEnabled, fileRestrictionEnabled, allowedHostPaths, browserEnabled, browserHeadedDefault, or browserProfileMode)",
       },
       { status: 400 }
     );

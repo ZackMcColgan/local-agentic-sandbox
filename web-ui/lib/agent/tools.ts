@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { isDestructiveHostAction } from "../../../host-bridge/classifier";
+import {
+  checkBrowserProfilePathDenylist,
+  isDestructiveHostAction,
+} from "../../../host-bridge/classifier";
 import { connectMcpClient, getBrowserMcpUrl } from "../chat/mcpClients";
 import { BROWSER_TOOLS_DEFINITIONS, executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
+import { getHostSettings } from "../hostSettings";
 import { isStrictlyInsideRoot } from "../securityHardening";
 import type { AgentMessageContentPart, AgentToolCall, AgentToolSchema } from "./modelClient";
 
@@ -1258,8 +1262,24 @@ export async function executeAgentHostTool(
         "BLOCKED by safety policy: interactive browser actions and handoff are disabled in autonomous background tasks (read-only browser lane only).",
     };
   }
+  if (BROWSER_AGENT_TOOL_NAMES.has(call.name) && getHostSettings().browserEnabled === false) {
+    return {
+      ok: false,
+      blocked: true,
+      output: "BLOCKED: browser lane is disabled in Host Settings.",
+    };
+  }
   if (!isHostAgentToolName(call.name)) {
     return invalidToolCall(`unknown host tool "${call.name || "(empty)"}"`);
+  }
+
+  const profileDenylist = checkBrowserProfilePathDenylist(call.name, args);
+  if (profileDenylist.denied) {
+    return {
+      ok: false,
+      blocked: true,
+      output: `BLOCKED by safety policy (${profileDenylist.code}): ${profileDenylist.reason}`,
+    };
   }
 
   const safety = isDestructiveHostAction(call.name, args);
@@ -1280,6 +1300,9 @@ export async function executeAgentHostTool(
         heartbeatIntervalMs: options.heartbeatIntervalMs,
         ownerKey: options.ownerKey,
         signal: options.signal,
+        ...(BROWSER_AGENT_TOOL_NAMES.has(tool)
+          ? { browserPolicy: { profileMode: "ephemeral", headed: false } }
+          : {}),
       }));
   try {
     const result = await executor(call.name, args);

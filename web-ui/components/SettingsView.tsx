@@ -104,6 +104,9 @@ export function SettingsView({
     jobChunkingEnabled: true,
     fileRestrictionEnabled: false,
     allowedHostPaths: [],
+    browserEnabled: true,
+    browserHeadedDefault: true,
+    browserProfileMode: "dedicated",
     runnerAvailable: false,
     recentActivity: [],
   });
@@ -260,6 +263,86 @@ export function SettingsView({
     } catch {
       fetchHostSettings();
     }
+  };
+
+  const handleToggleBrowserEnabled = async () => {
+    const nextState = hostSettings.browserEnabled === false;
+    setHostSettingsState((prev) => ({ ...prev, browserEnabled: nextState }));
+    try {
+      const res = await fetch("/api/settings/host", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ browserEnabled: nextState }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setHostSettingsState((prev) => ({ ...prev, browserEnabled: json.browserEnabled }));
+      }
+    } catch {
+      fetchHostSettings();
+    }
+  };
+
+  const handleToggleBrowserHeadedDefault = async () => {
+    const nextState = hostSettings.browserHeadedDefault === false;
+    setHostSettingsState((prev) => ({ ...prev, browserHeadedDefault: nextState }));
+    try {
+      const res = await fetch("/api/settings/host", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ browserHeadedDefault: nextState }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setHostSettingsState((prev) => ({
+          ...prev,
+          browserHeadedDefault: json.browserHeadedDefault,
+        }));
+      }
+    } catch {
+      fetchHostSettings();
+    }
+  };
+
+  const handleBrowserProfileModeChange = async (mode: "ephemeral" | "dedicated") => {
+    setHostSettingsState((prev) => ({ ...prev, browserProfileMode: mode }));
+    try {
+      const res = await fetch("/api/settings/host", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ browserProfileMode: mode }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setHostSettingsState((prev) => ({
+          ...prev,
+          browserProfileMode: json.browserProfileMode,
+        }));
+      }
+    } catch {
+      fetchHostSettings();
+    }
+  };
+
+  const handleResetBrowserProfile = async (): Promise<{ ok: boolean; message: string }> => {
+    const res = await fetch("/api/host/browser", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset_profile", confirm: true }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json.success) {
+      return {
+        ok: true,
+        message: json.existed
+          ? "Dedicated automation browser profile deleted cleanly."
+          : "Dedicated automation browser profile was already clean.",
+      };
+    }
+    return {
+      ok: false,
+      message: json.error || `Reset failed (HTTP ${res.status}).`,
+    };
   };
 
   const fetchNotificationStatus = async () => {
@@ -500,6 +583,10 @@ export function SettingsView({
             onToggleFileRestriction={handleToggleFileRestriction}
             onAllowedPathsChange={handleSaveAllowedPaths}
             onToggleGitActivityExpanded={() => setGitActivityExpanded(!gitActivityExpanded)}
+            onToggleBrowserEnabled={handleToggleBrowserEnabled}
+            onToggleBrowserHeadedDefault={handleToggleBrowserHeadedDefault}
+            onBrowserProfileModeChange={handleBrowserProfileModeChange}
+            onResetBrowserProfile={handleResetBrowserProfile}
           />
         </div>
 
