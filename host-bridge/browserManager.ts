@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
 import {
+  getRegistrableDomain,
   normalizeDomainHost,
   type BrowserClassificationContext,
   type BrowserElementMetadata,
@@ -213,6 +214,7 @@ interface OwnerSessionState {
   currentTitle: string;
   currentTabId: string | null;
   activeElementInForm: boolean;
+  activeElementInSearchForm: boolean;
   handoffActive: boolean;
   takeoverActive: boolean;
   waitingApproval: boolean;
@@ -442,6 +444,7 @@ export class BrowserManager {
         currentTitle: "",
         currentTabId: null,
         activeElementInForm: false,
+        activeElementInSearchForm: false,
         handoffActive: false,
         takeoverActive: false,
         waitingApproval: false,
@@ -461,9 +464,12 @@ export class BrowserManager {
 
   public computeSessionState(ownerKey?: string): BrowserLiveSessionState {
     const owner = this.normalizeOwner(ownerKey);
-    const hasSession = this.sessions.has(owner);
-    if (!hasSession) return "idle";
     const state = this.ownerStates.get(owner);
+    const hasSession = this.sessions.has(owner);
+    if (!hasSession) {
+      if (state?.waitingApproval) return "waiting_approval";
+      return "idle";
+    }
     if (!state) return "agent_acting";
     if (state.takeoverActive) return "owner_takeover";
     if (state.handoffActive) return "handoff";
@@ -913,7 +919,7 @@ export class BrowserManager {
   public grantDomainForSession(ownerKey: string | undefined, domainOrUrl: string): void {
     const owner = this.normalizeOwner(ownerKey);
     const state = this.getOrCreateOwnerState(owner);
-    const normalized = normalizeDomainHost(domainOrUrl);
+    const normalized = getRegistrableDomain(domainOrUrl) || normalizeDomainHost(domainOrUrl);
     if (normalized) {
       state.allowedDomains.add(normalized);
     }
@@ -928,12 +934,14 @@ export class BrowserManager {
     const mergedDomains = new Set<string>(state.allowedDomains);
     if (Array.isArray(policy?.allowedDomains)) {
       for (const raw of policy.allowedDomains) {
-        const host = normalizeDomainHost(String(raw));
+        const host = getRegistrableDomain(String(raw)) || normalizeDomainHost(String(raw));
         if (host) mergedDomains.add(host);
       }
     }
     const enforceAllowlist =
-      policy?.enforceAllowlist === true || state.enforceAllowlist || mergedDomains.size > 0;
+      typeof policy?.enforceAllowlist === "boolean"
+        ? policy.enforceAllowlist
+        : state.enforceAllowlist || mergedDomains.size > 0;
     return {
       allowedDomains: mergedDomains,
       enforceAllowlist,
@@ -941,6 +949,7 @@ export class BrowserManager {
       currentUrl: state.currentUrl,
       currentDomain: state.currentDomain,
       activeElementInForm: state.activeElementInForm,
+      activeElementInSearchForm: state.activeElementInSearchForm,
     };
   }
 
@@ -1279,7 +1288,7 @@ export class BrowserManager {
     }
     if (Array.isArray(policy?.allowedDomains)) {
       for (const raw of policy.allowedDomains) {
-        const host = normalizeDomainHost(String(raw));
+        const host = getRegistrableDomain(String(raw)) || normalizeDomainHost(String(raw));
         if (host) state.allowedDomains.add(host);
       }
     }
@@ -1293,7 +1302,10 @@ export class BrowserManager {
     const navHost = navUrl ? normalizeDomainHost(navUrl) : null;
 
     if (execMeta?.approved && policy?.allowDomainForSession) {
-      const domainToGrant = execMeta.targetDomain || navHost;
+      const rawGrant = execMeta.targetDomain || navHost;
+      const domainToGrant = rawGrant
+        ? getRegistrableDomain(rawGrant) || normalizeDomainHost(rawGrant)
+        : null;
       if (domainToGrant) {
         state.allowedDomains.add(domainToGrant);
       }
@@ -1423,7 +1435,10 @@ export class BrowserManager {
       sessionId: sessId,
       ...(this.downloadBaseDir ? { downloadDir: this.downloadBaseDir } : {}),
       allowedDomains: Array.from(state.allowedDomains),
-      enforceAllowlist: state.enforceAllowlist || state.allowedDomains.size > 0,
+      enforceAllowlist:
+        typeof policy?.enforceAllowlist === "boolean"
+          ? policy.enforceAllowlist
+          : state.enforceAllowlist || state.allowedDomains.size > 0,
       profileMode: effectiveProfileMode,
       headed: effectiveHeaded,
       dedicatedProfileDir: this.getDedicatedProfileDir(),
@@ -1486,10 +1501,16 @@ export class BrowserManager {
       state.agentActing = false;
 
       // Update server-side cached element metadata & page URL for dual-layer classification,
-      // then strip internal _refMeta / _activeElementInForm before returning to caller.
+      // then strip internal _refMeta / _activeElementInForm / _activeElementInSearchForm before returning to caller.
       const result: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(rawResult)) {
-        if (k === "_refMeta" || k === "_activeElementInForm") continue;
+        if (
+          k === "_refMeta" ||
+          k === "_activeElementInForm" ||
+          k === "_activeElementInSearchForm"
+        ) {
+          continue;
+        }
         result[k] = v;
       }
 
@@ -1504,6 +1525,9 @@ export class BrowserManager {
       if (typeof rawResult._activeElementInForm === "boolean") {
         state.activeElementInForm = rawResult._activeElementInForm;
       }
+      if (typeof rawResult._activeElementInSearchForm === "boolean") {
+        state.activeElementInSearchForm = rawResult._activeElementInSearchForm;
+      }
 
       if (typeof result.url === "string" && /^https?:\/\//i.test(result.url)) {
         session.lastUrl = result.url;
@@ -1511,14 +1535,15 @@ export class BrowserManager {
         const pageHost = normalizeDomainHost(result.url);
         if (pageHost) {
           state.currentDomain = pageHost;
-          // Direct API callers without explicit enforceAllowlist seed their first navigated domain
-          // so subsequent cross-domain jumps are still gated.
+          const registrablePageHost = getRegistrableDomain(pageHost) || pageHost;
+          // Seed navigated registrable domain on clean owner-requested navs (enforceAllowlist: false)
+          // or first direct API nav so subsequent cross-domain jumps after web taint stay gated.
           if (
-            !state.enforceAllowlist &&
-            state.allowedDomains.size === 0 &&
-            result.success === true
+            result.success === true &&
+            (policy?.enforceAllowlist === false ||
+              (!state.enforceAllowlist && state.allowedDomains.size === 0))
           ) {
-            state.allowedDomains.add(pageHost);
+            state.allowedDomains.add(registrablePageHost);
           }
         }
       }

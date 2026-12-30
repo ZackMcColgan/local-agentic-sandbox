@@ -717,6 +717,7 @@ interface TabRecord {
   navSeq: number;
   lastSnapshotNavSeq: number;
   activeElementInForm: boolean;
+  activeElementInSearchForm: boolean;
   pendingFileChooser: PlaywrightFileChooserLike | null;
 }
 
@@ -1360,9 +1361,7 @@ class BrowserWorkerRuntime {
     }
     if (this.oneTimeApprovedUrl) {
       if (targetUrl === this.oneTimeApprovedUrl) return true;
-      const approvedHost = normalizeDomainHost(this.oneTimeApprovedUrl);
-      const targetHost = normalizeDomainHost(targetUrl);
-      if (approvedHost && targetHost && approvedHost === targetHost) return true;
+      if (isDomainAllowed(targetUrl, [this.oneTimeApprovedUrl])) return true;
     }
     return isDomainAllowed(targetUrl, this.allowedDomains);
   }
@@ -1738,6 +1737,7 @@ class BrowserWorkerRuntime {
       navSeq: 0,
       lastSnapshotNavSeq: 0,
       activeElementInForm: false,
+      activeElementInSearchForm: false,
       pendingFileChooser: null,
     };
     this.tabs.set(tabId, record);
@@ -1909,11 +1909,33 @@ class BrowserWorkerRuntime {
           const form = el.closest?.("form") as {
             getAttribute?: (k: string) => string | null;
             method?: string;
+            querySelector?: (sel: string) => unknown;
             querySelectorAll?: (sel: string) => Iterable<unknown>;
           } | null;
           const insideForm = Boolean(form);
           const formMethod = (form?.getAttribute?.("method") || form?.method || "").toLowerCase();
           const insidePostForm = Boolean(form && formMethod === "post");
+          const formRole = (form?.getAttribute?.("role") || "").toLowerCase();
+          const inSearchRole = formRole === "search" || Boolean(el.closest?.('[role="search"]'));
+          const formHasSearchInput = Boolean(
+            form?.querySelector?.('input[type="search"], [role="searchbox"]')
+          );
+          const formHasSensitiveControl = Boolean(
+            form?.querySelector?.('input[type="password"], input[type="file"]')
+          );
+          const searchHint = [nameAttr, idAttr, ariaLabel, placeholder, stamp.role, stamp.name]
+            .filter(Boolean)
+            .join(" ");
+          const isSearchForm = Boolean(
+            insideForm &&
+            !insidePostForm &&
+            !formHasSensitiveControl &&
+            (inputType === "search" ||
+              stamp.role === "searchbox" ||
+              inSearchRole ||
+              formHasSearchInput ||
+              /\bsearch\b/i.test(searchHint))
+          );
           const isSubmit =
             (tagName === "input" && (inputType === "submit" || inputType === "image")) ||
             (tagName === "button" &&
@@ -1959,12 +1981,14 @@ class BrowserWorkerRuntime {
             href,
             insideForm,
             insidePostForm,
+            formMethod,
+            isSearchForm,
             isSubmit,
             isFileInput,
             formSummary,
           };
         },
-        { ref: entry.ref, snapId: snapshotId || "" },
+        { ref: entry.ref, snapId: snapshotId || "", role: entry.role, name: entry.name },
         { timeout: 1_500 }
       );
 
@@ -1988,6 +2012,8 @@ class BrowserWorkerRuntime {
         isSubmit: dom.isSubmit,
         insideForm: dom.insideForm,
         insidePostForm: dom.insidePostForm,
+        ...(dom.formMethod ? { formMethod: dom.formMethod } : {}),
+        ...(dom.isSearchForm ? { isSearchForm: true } : {}),
         isCredential,
         isFileInput: dom.isFileInput,
         ...(dom.href ? { href: dom.href } : {}),
@@ -2261,6 +2287,7 @@ class BrowserWorkerRuntime {
     truncated: boolean;
     _refMeta: BrowserElementMetadata[];
     _activeElementInForm: boolean;
+    _activeElementInSearchForm: boolean;
   }> {
     const url = tab.page.url();
     let title = "";
@@ -2308,15 +2335,23 @@ class BrowserWorkerRuntime {
 
     // Install/reset DOM mutation observer AFTER stamping refs so stamping itself never triggers stale.
     let activeElementInForm = false;
+    let activeElementInSearchForm = false;
     try {
-      activeElementInForm = await tab.page.evaluate((snapId: string) => {
+      const activeFormState = await tab.page.evaluate((snapId: string) => {
         const g = globalThis as unknown as {
           __sandboxSnapshotId?: string;
           __sandboxDomMutated?: boolean;
           __sandboxObserver?: { disconnect?: () => void };
           document?: {
             documentElement?: unknown;
-            activeElement?: { closest?: (sel: string) => unknown } | null;
+            activeElement?: {
+              getAttribute?: (k: string) => string | null;
+              closest?: (sel: string) => {
+                getAttribute?: (k: string) => string | null;
+                method?: string;
+                querySelector?: (sel: string) => unknown;
+              } | null;
+            } | null;
           };
           MutationObserver?: new (
             cb: (
@@ -2381,10 +2416,46 @@ class BrowserWorkerRuntime {
           });
           g.__sandboxObserver = obs;
         }
-        return Boolean(g.document?.activeElement?.closest?.("form"));
+        const activeEl = g.document?.activeElement;
+        const form = activeEl?.closest?.("form") ?? null;
+        if (!form) {
+          return { inForm: false, inSearchForm: false };
+        }
+        const method = (form.getAttribute?.("method") || form.method || "").toLowerCase();
+        const isPost = method === "post";
+        const formRole = (form.getAttribute?.("role") || "").toLowerCase();
+        const activeType = (activeEl?.getAttribute?.("type") || "").toLowerCase();
+        const activeRole = (activeEl?.getAttribute?.("role") || "").toLowerCase();
+        const activeHint = [
+          activeEl?.getAttribute?.("name"),
+          activeEl?.getAttribute?.("id"),
+          activeEl?.getAttribute?.("aria-label"),
+          activeEl?.getAttribute?.("placeholder"),
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const hasSensitive = Boolean(
+          form.querySelector?.('input[type="password"], input[type="file"]')
+        );
+        const hasSearchInput = Boolean(
+          form.querySelector?.('input[type="search"], [role="searchbox"]')
+        );
+        const inSearchForm =
+          !isPost &&
+          !hasSensitive &&
+          (formRole === "search" ||
+            Boolean(activeEl?.closest?.('[role="search"]')) ||
+            activeType === "search" ||
+            activeRole === "searchbox" ||
+            hasSearchInput ||
+            /\bsearch\b/i.test(activeHint));
+        return { inForm: true, inSearchForm };
       }, snapshotId);
+      activeElementInForm = activeFormState.inForm;
+      activeElementInSearchForm = activeFormState.inSearchForm;
     } catch {}
     tab.activeElementInForm = activeElementInForm;
+    tab.activeElementInSearchForm = activeElementInSearchForm;
 
     return {
       tabId: tab.tabId,
@@ -2395,6 +2466,7 @@ class BrowserWorkerRuntime {
       truncated: formatted.truncated,
       _refMeta: Array.from(tab.refMeta.values()),
       _activeElementInForm: activeElementInForm,
+      _activeElementInSearchForm: activeElementInSearchForm,
     };
   }
 

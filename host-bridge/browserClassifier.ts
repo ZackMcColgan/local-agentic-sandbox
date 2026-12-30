@@ -142,6 +142,8 @@ export interface BrowserElementMetadata {
   isSubmit?: boolean;
   insidePostForm?: boolean;
   insideForm?: boolean;
+  formMethod?: string;
+  isSearchForm?: boolean;
   isCredential?: boolean;
   isFileInput?: boolean;
   href?: string;
@@ -151,7 +153,7 @@ export interface BrowserElementMetadata {
 export interface BrowserClassificationContext {
   /** Allowed hostnames/domains for the current session. */
   allowedDomains?: ReadonlySet<string> | readonly string[];
-  /** When true, any domain not in allowedDomains requires approval (even on first nav). */
+  /** When true, any domain not in allowedDomains requires approval; when explicitly false, top-level read nav is auto-allowed. */
   enforceAllowlist?: boolean;
   /** Latest snapshot element metadata indexed by @eN ref. */
   refs?: ReadonlyMap<string, BrowserElementMetadata>;
@@ -161,6 +163,8 @@ export interface BrowserClassificationContext {
   currentDomain?: string;
   /** True when the currently focused element on the page is inside a <form>. */
   activeElementInForm?: boolean;
+  /** True when the currently focused element is inside a read-only GET search form. */
+  activeElementInSearchForm?: boolean;
 }
 
 export type BrowserActionRiskCategory =
@@ -344,17 +348,62 @@ export function getRegistrableDomain(urlOrHost: string): string | null {
 export function isDomainAllowed(urlOrHost: string, allowedDomains: Iterable<string>): boolean {
   const target = normalizeDomainHost(urlOrHost);
   if (!target) return false;
+  const targetRegistrable = getRegistrableDomain(target);
 
   for (const rawAllowed of allowedDomains) {
     const allowed = normalizeDomainHost(rawAllowed);
     if (!allowed) continue;
     if (target === allowed) return true;
-    if (!isIpLiteral(allowed) && allowed !== "localhost" && target.endsWith(`.${allowed}`)) {
+    if (isIpLiteral(allowed) || allowed === "localhost") continue;
+    if (target.endsWith(`.${allowed}`)) return true;
+    const allowedRegistrable = getRegistrableDomain(allowed);
+    if (
+      targetRegistrable &&
+      allowedRegistrable &&
+      !isIpLiteral(target) &&
+      target !== "localhost" &&
+      targetRegistrable === allowedRegistrable
+    ) {
       return true;
     }
   }
   return false;
 }
+
+const AUTOCORRECT_DOMAIN_STOPWORDS: ReadonlySet<string> = new Set([
+  "to",
+  "the",
+  "a",
+  "an",
+  "this",
+  "that",
+  "it",
+  "is",
+  "be",
+  "do",
+  "go",
+  "no",
+  "so",
+  "or",
+  "and",
+  "for",
+  "not",
+  "but",
+  "in",
+  "on",
+  "of",
+  "at",
+  "by",
+  "as",
+  "if",
+  "we",
+  "he",
+  "me",
+  "my",
+  "up",
+  "us",
+  "ok",
+]);
 
 /**
  * Extracts explicit web domains named in a user's prompt to seed the per-session
@@ -421,6 +470,17 @@ export function extractDomainsFromPrompt(prompt: string): string[] {
     domains.add(candidate);
   }
 
+  // 3. Mobile autocorrect spaced domains like "Amazon. Com" or "weather . com"
+  const autocorrectDomainRe =
+    /(?:^|[\s([{"'`])([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\s*\.\s*(com|org|gov|edu|io|dev)\b/gi;
+  for (const match of prompt.matchAll(autocorrectDomainRe)) {
+    const label = (match[1] || "").toLowerCase().trim();
+    const tld = (match[2] || "").toLowerCase().trim();
+    if (!label || !tld || label.length < 2) continue;
+    if (AUTOCORRECT_DOMAIN_STOPWORDS.has(label)) continue;
+    domains.add(`${label}.${tld}`);
+  }
+
   return Array.from(domains);
 }
 
@@ -451,17 +511,20 @@ export function classifyBrowserAction(
     const targetDomain = normalizeDomainHost(rawUrl);
     const allowedSet = toAllowedSet(ctx?.allowedDomains);
     const shouldCheckAllowlist =
-      ctx?.enforceAllowlist === true || (allowedSet !== null && allowedSet.size > 0);
+      typeof ctx?.enforceAllowlist === "boolean"
+        ? ctx.enforceAllowlist
+        : allowedSet !== null && allowedSet.size > 0;
 
     if (shouldCheckAllowlist && targetDomain) {
       const allowed = allowedSet ? isDomainAllowed(targetDomain, allowedSet) : false;
       if (!allowed) {
+        const displayDomain = getRegistrableDomain(targetDomain) || targetDomain;
         return {
           requiresApproval: true,
           category: "cross_domain_navigation",
-          targetDomain,
+          targetDomain: displayDomain,
           targetUrl: rawUrl,
-          reason: `Cross-domain navigation to '${targetDomain}' is outside the session allowlist and requires owner approval.`,
+          reason: `Open ${displayDomain}? This site is outside your allowed sites for this chat.`,
         };
       }
     }
@@ -561,21 +624,24 @@ export function classifyBrowserAction(
         const linkDomain = normalizeDomainHost(resolvedHref);
         const allowedSet = toAllowedSet(ctx?.allowedDomains);
         const shouldCheckAllowlist =
-          ctx?.enforceAllowlist === true || (allowedSet !== null && allowedSet.size > 0);
+          typeof ctx?.enforceAllowlist === "boolean"
+            ? ctx.enforceAllowlist
+            : allowedSet !== null && allowedSet.size > 0;
         if (
           shouldCheckAllowlist &&
           linkDomain &&
           allowedSet &&
           !isDomainAllowed(linkDomain, allowedSet)
         ) {
+          const displayDomain = getRegistrableDomain(linkDomain) || linkDomain;
           return {
             requiresApproval: true,
             category: "cross_domain_navigation",
-            targetDomain: linkDomain,
+            targetDomain: displayDomain,
             targetUrl: resolvedHref,
             elementRef: ref,
             elementName: refMeta.name,
-            reason: `Clicking link '${refMeta.name || ref}' navigates cross-domain to '${linkDomain}' outside session allowlist and requires owner approval.`,
+            reason: `Open ${displayDomain}? Clicking "${refMeta.name || ref}" leaves your allowed sites for this chat.`,
           };
         }
       }
@@ -583,6 +649,16 @@ export function classifyBrowserAction(
       const labelMutating = Boolean(
         refMeta?.name && BROWSER_MUTATING_LABEL_PATTERN.test(refMeta.name)
       );
+      if (refMeta?.isSearchForm && !refMeta?.insidePostForm && !labelMutating) {
+        return {
+          requiresApproval: false,
+          category: "low_risk_nav",
+          targetDomain: ctx?.currentDomain,
+          targetUrl: ctx?.currentUrl,
+          elementRef: ref,
+          elementName: refMeta?.name,
+        };
+      }
       if (refMeta?.isSubmit || refMeta?.insidePostForm || labelMutating) {
         return {
           requiresApproval: true,
@@ -592,7 +668,7 @@ export function classifyBrowserAction(
           elementRef: ref,
           elementName: refMeta?.name,
           formSummary: refMeta?.formSummary,
-          reason: `Browser click on ${refMeta?.role || "element"} '${refMeta?.name || ref || "target"}' at '${ctx?.currentDomain || "current page"}' may submit or mutate external state and requires owner approval.`,
+          reason: `Clicking "${refMeta?.name || ref || "target"}" on ${ctx?.currentDomain || "this page"} submits or changes external state.`,
         };
       }
 
@@ -612,12 +688,17 @@ export function classifyBrowserAction(
         const labelMutating = Boolean(
           refMeta?.name && BROWSER_MUTATING_LABEL_PATTERN.test(refMeta.name)
         );
+        const isReadOnlySearchEnter =
+          (refMeta?.isSearchForm === true || ctx?.activeElementInSearchForm === true) &&
+          !refMeta?.insidePostForm &&
+          !labelMutating;
         if (
-          refMeta?.isSubmit ||
-          refMeta?.insidePostForm ||
-          refMeta?.insideForm ||
-          labelMutating ||
-          ctx?.activeElementInForm
+          !isReadOnlySearchEnter &&
+          (refMeta?.isSubmit ||
+            refMeta?.insidePostForm ||
+            refMeta?.insideForm ||
+            labelMutating ||
+            ctx?.activeElementInForm)
         ) {
           return {
             requiresApproval: true,
@@ -627,7 +708,7 @@ export function classifyBrowserAction(
             elementRef: ref,
             elementName: refMeta?.name,
             formSummary: refMeta?.formSummary,
-            reason: `Pressing Enter in form context at '${ctx?.currentDomain || "current page"}' may submit external state and requires owner approval.`,
+            reason: `Pressing Enter in this form on ${ctx?.currentDomain || "this page"} may submit external state.`,
           };
         }
       }
