@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, execSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { isDestructiveHostAction } from "../../../host-bridge/classifier";
+import { connectMcpClient, getBrowserMcpUrl } from "../chat/mcpClients";
 import { BROWSER_TOOLS_DEFINITIONS, executeHostTool, HOST_TOOLS_DEFINITIONS } from "../hostMode";
 import { isStrictlyInsideRoot } from "../securityHardening";
 import type { AgentMessageContentPart, AgentToolCall, AgentToolSchema } from "./modelClient";
@@ -94,6 +95,97 @@ export type HostToolExecutor = (
   args: Record<string, unknown>
 ) => Promise<Record<string, unknown>>;
 
+export type WebResearchToolExecutor = (
+  tool: string,
+  args: Record<string, unknown>
+) => Promise<unknown>;
+
+export const WEB_RESEARCH_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "search_web",
+  "fetch_webpage_markdown",
+]);
+
+export const WEB_RESEARCH_AGENT_TOOL_SCHEMAS: AgentToolSchema[] = [
+  {
+    type: "function",
+    function: {
+      name: "search_web",
+      description:
+        "Search the public internet via browser-mcp (DuckDuckGo Lite) for live facts, current events, technical documentation, or library APIs. Returns untrusted web content wrapped in <untrusted_web_content>.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description:
+              "Search keywords or technical question (e.g. 'latest PyTorch release notes').",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 10,
+            description: "Maximum number of search results to return (default 5).",
+          },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "fetch_webpage_markdown",
+      description:
+        "Fetch a public http:// or https:// web page via browser-mcp and convert HTML into clean Markdown. Returns untrusted web content wrapped in <untrusted_web_content>.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: {
+            type: "string",
+            description: "Public http:// or https:// URL to fetch.",
+          },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+export function isWebResearchAgentToolName(name: string): boolean {
+  return WEB_RESEARCH_AGENT_TOOL_NAMES.has(name);
+}
+
+export function wrapUntrustedWebContent(
+  text: string,
+  meta: {
+    source: string;
+    tool: string;
+    url?: string;
+    domain?: string;
+    query?: string;
+  }
+): string {
+  const escapeTag = (value: string): string =>
+    value.replace(/<\s*\/\s*untrusted_web_content\s*>/gi, "&lt;/untrusted_web_content&gt;");
+  const escapeAttr = (value: string): string =>
+    escapeTag(value)
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/"/g, "&quot;")
+      .trim();
+
+  const attrs: string[] = [
+    `source="${escapeAttr(meta.source)}"`,
+    `tool="${escapeAttr(meta.tool)}"`,
+  ];
+  if (meta.domain) attrs.push(`domain="${escapeAttr(meta.domain)}"`);
+  if (meta.url) attrs.push(`url="${escapeAttr(meta.url)}"`);
+  if (meta.query) attrs.push(`query="${escapeAttr(meta.query)}"`);
+  const safeBody = escapeTag(sanitizeUtf8Text(text));
+  return `<untrusted_web_content ${attrs.join(" ")}>\n${safeBody}\n</untrusted_web_content>`;
+}
+
 export const BROWSER_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_navigate",
   "browser_snapshot",
@@ -164,13 +256,16 @@ export function isHostAgentToolName(name: string): boolean {
 }
 
 export function getAgentToolSchemas(options?: { hostToolsEnabled?: boolean }): AgentToolSchema[] {
+  const finishSchema = AGENT_TOOL_SCHEMAS.find((schema) => schema.function.name === "finish");
   if (options?.hostToolsEnabled === true) {
-    const finishSchema = AGENT_TOOL_SCHEMAS.find((schema) => schema.function.name === "finish");
     return finishSchema
-      ? [...getMinimalHostAgentToolSchemas(), finishSchema]
-      : [...getMinimalHostAgentToolSchemas()];
+      ? [...getMinimalHostAgentToolSchemas(), ...WEB_RESEARCH_AGENT_TOOL_SCHEMAS, finishSchema]
+      : [...getMinimalHostAgentToolSchemas(), ...WEB_RESEARCH_AGENT_TOOL_SCHEMAS];
   }
-  return AGENT_TOOL_SCHEMAS;
+  const nonFinish = AGENT_TOOL_SCHEMAS.filter((schema) => schema.function.name !== "finish");
+  return finishSchema
+    ? [...nonFinish, ...WEB_RESEARCH_AGENT_TOOL_SCHEMAS, finishSchema]
+    : [...nonFinish, ...WEB_RESEARCH_AGENT_TOOL_SCHEMAS];
 }
 
 export const AGENT_TOOL_SCHEMAS: AgentToolSchema[] = [
@@ -1181,6 +1276,142 @@ export async function executeAgentHostTool(
   try {
     const result = await executor(call.name, args);
     return formatHostToolResult(call.name, args, result ?? {});
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      blocked: false,
+      output: `ERROR: ${sanitizeUtf8Text(err instanceof Error ? err.message : String(err))}`,
+    };
+  }
+}
+
+function extractMcpTextPayload(raw: unknown): { text: string; isError: boolean } {
+  if (typeof raw === "string") {
+    return { text: raw, isError: false };
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as {
+      isError?: boolean;
+      error?: unknown;
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    if (Array.isArray(obj.content)) {
+      const texts = obj.content
+        .filter((part) => part && typeof part.text === "string")
+        .map((part) => String(part.text));
+      if (texts.length > 0) {
+        const joined = texts.join("\n");
+        let parsedError = Boolean(obj.isError);
+        if (!parsedError) {
+          try {
+            const parsed = JSON.parse(joined) as { status?: string };
+            if (
+              parsed?.status === "BLOCKED_SSRF" ||
+              parsed?.status === "FETCH_ERROR" ||
+              parsed?.status === "SEARCH_ERROR"
+            ) {
+              parsedError = true;
+            }
+          } catch {}
+        }
+        return { text: joined, isError: parsedError };
+      }
+    }
+    const isErr = Boolean(obj.isError) || typeof obj.error === "string";
+    return { text: JSON.stringify(raw, null, 2), isError: isErr };
+  }
+  return { text: String(raw ?? ""), isError: false };
+}
+
+/**
+ * Executes Layer 1 (`search_web`) and Layer 2 (`fetch_webpage_markdown`) via browser-mcp
+ * for background agent tasks, wrapping all returned payloads in <untrusted_web_content>.
+ */
+export async function executeAgentWebResearchTool(
+  call: AgentToolCall,
+  options?: {
+    webResearchExecutor?: WebResearchToolExecutor;
+    browserMcpUrl?: string;
+  }
+): Promise<AgentToolExecutionResult> {
+  if (call.parseError) {
+    return invalidToolCall(call.parseError);
+  }
+  const args = call.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return invalidToolCall("missing arguments object");
+  }
+  if (!isWebResearchAgentToolName(call.name)) {
+    return invalidToolCall(`unknown web research tool "${call.name || "(empty)"}"`);
+  }
+
+  let normalizedArgs: Record<string, unknown>;
+  let metaUrl: string | undefined;
+  let metaDomain: string | undefined;
+  let metaQuery: string | undefined;
+
+  if (call.name === "search_web") {
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    if (!query) {
+      return invalidToolCall("search_web requires a non-empty string 'query'");
+    }
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(10, Math.floor(args.limit)))
+        : undefined;
+    normalizedArgs = limit !== undefined ? { query, limit } : { query };
+    metaQuery = query;
+  } else {
+    const url = typeof args.url === "string" ? args.url.trim() : "";
+    if (!url) {
+      return invalidToolCall("fetch_webpage_markdown requires a non-empty string 'url'");
+    }
+    normalizedArgs = { url };
+    metaUrl = url;
+    try {
+      metaDomain = new URL(url).hostname || undefined;
+    } catch {}
+  }
+
+  try {
+    let rawResult: unknown;
+    if (options?.webResearchExecutor) {
+      rawResult = await options.webResearchExecutor(call.name, normalizedArgs);
+    } else {
+      const url = options?.browserMcpUrl || getBrowserMcpUrl();
+      const session = await connectMcpClient(url, "agent-browser-mcp-client");
+      if (!session) {
+        return {
+          ok: false,
+          blocked: false,
+          output: `ERROR: browser-mcp is unreachable at ${url}. Cannot execute ${call.name}.`,
+        };
+      }
+      rawResult = await session.client.callTool({
+        name: call.name,
+        arguments: normalizedArgs,
+      });
+    }
+
+    const { text, isError } = extractMcpTextPayload(rawResult);
+    const capped = capHostToolOutput(
+      sanitizeUtf8Text(text),
+      HOST_RUN_COMMAND_CAP_CHARS,
+      HOST_RUN_COMMAND_HEAD_CHARS,
+      HOST_RUN_COMMAND_TAIL_CHARS
+    );
+    const wrapped = wrapUntrustedWebContent(capped, {
+      source: "browser-mcp",
+      tool: call.name,
+      url: metaUrl,
+      domain: metaDomain,
+      query: metaQuery,
+    });
+    return {
+      ok: !isError,
+      blocked: false,
+      output: wrapped,
+    };
   } catch (err: unknown) {
     return {
       ok: false,

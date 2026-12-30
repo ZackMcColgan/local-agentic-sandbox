@@ -33,9 +33,12 @@ import {
 import {
   executeAgentHostTool,
   executeAgentToolAsync,
+  executeAgentWebResearchTool,
   getAgentToolSchemas,
   isHostAgentToolName,
+  isWebResearchAgentToolName,
   type HostToolExecutor,
+  type WebResearchToolExecutor,
 } from "./tools";
 import {
   buildAgentSystemPrompt,
@@ -196,6 +199,10 @@ export interface AgentLoopOptions {
   isSubagent?: boolean;
   /** Optional host bridge executor override for tests/DI (defaults to hostMode.executeHostTool). */
   hostToolExecutor?: HostToolExecutor;
+  /** Optional browser-mcp Layer 1-2 executor override for tests/DI (defaults to connectMcpClient(getBrowserMcpUrl())). */
+  webResearchExecutor?: WebResearchToolExecutor;
+  /** Optional browser-mcp URL override for background agent Layer 1-2 calls. */
+  browserMcpUrl?: string;
   /** Optional explicit Windows host workspace root for read-only progress probing. */
   hostWorkspaceRoot?: string;
   /** When true on HOST scope, finish requires verified evidence (in-loop retry feedback before blocking). */
@@ -1525,17 +1532,22 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentRunR
               options.onHeartbeat?.(call.name, elapsedMs);
             }
           : undefined;
-        const toolRes = isHostAgentToolName(call.name)
-          ? await executeAgentHostTool(call, {
-              hostToolsEnabled,
-              hostToolExecutor: options.hostToolExecutor,
-              onHeartbeat: heartbeat,
-              ownerKey: options.taskId,
-              signal: options.signal,
+        const toolRes = isWebResearchAgentToolName(call.name)
+          ? await executeAgentWebResearchTool(call, {
+              webResearchExecutor: options.webResearchExecutor,
+              browserMcpUrl: options.browserMcpUrl,
             })
-          : await executeAgentToolAsync(options.worktreeRoot, call, {
-              onHeartbeat: heartbeat,
-            });
+          : isHostAgentToolName(call.name)
+            ? await executeAgentHostTool(call, {
+                hostToolsEnabled,
+                hostToolExecutor: options.hostToolExecutor,
+                onHeartbeat: heartbeat,
+                ownerKey: options.taskId,
+                signal: options.signal,
+              })
+            : await executeAgentToolAsync(options.worktreeRoot, call, {
+                onHeartbeat: heartbeat,
+              });
         if (isHostScope && isHostAgentToolName(call.name)) {
           hostActionSeq += 1;
         }

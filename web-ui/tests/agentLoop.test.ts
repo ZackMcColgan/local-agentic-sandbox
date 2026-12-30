@@ -22,6 +22,7 @@ import {
   MINIMAL_HOST_AGENT_TOOL_NAMES,
   READ_FILE_CAP_CHARS,
   RUN_COMMAND_CAP_CHARS,
+  WEB_RESEARCH_AGENT_TOOL_NAMES,
 } from "../lib/agent/tools";
 import { resetHostSettingsCache, setHostSettings } from "../lib/hostSettings";
 import {
@@ -2687,8 +2688,8 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
       assert.equal(hostRun.status, "finished");
       assert.deepEqual(
         seenHostToolNames,
-        [...MINIMAL_HOST_AGENT_TOOL_NAMES, "finish"],
-        "HOST direct executor must expose minimal host powershell/read/write + finish tool surface only"
+        [...MINIMAL_HOST_AGENT_TOOL_NAMES, ...Array.from(WEB_RESEARCH_AGENT_TOOL_NAMES), "finish"],
+        "HOST direct executor must expose minimal host powershell/read/write + Layer 1-2 web research + finish tool surface only"
       );
       assert.equal(
         seenHostToolNames.some((n) =>
