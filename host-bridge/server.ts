@@ -24,6 +24,7 @@ import {
   type BrowserExecuteMeta,
   type BrowserRequestPolicy,
 } from "./browserManager";
+import type { BrowserProfileMode } from "./browserWorker";
 import {
   executeGitVerb,
   resolveDefaultGitOpsLogPath,
@@ -52,6 +53,12 @@ export interface HostServerOptions {
   browserAuditLogPath?: string;
   /** Optional explicit download quarantine base directory. */
   browserDownloadBaseDir?: string;
+  /** Optional explicit dedicated browser profile directory (defaults to %LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default). */
+  browserDedicatedProfileDir?: string;
+  /** Optional default browser profile mode ("ephemeral" | "dedicated"). */
+  browserDefaultProfileMode?: BrowserProfileMode;
+  /** Optional default headed mode for browser sessions. */
+  browserDefaultHeaded?: boolean;
 }
 
 const MAX_OUTPUT_CHARS = 65536;
@@ -130,7 +137,7 @@ export function createHostServer(options: HostServerOptions = {}) {
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
 
-  // Ephemeral headless Chromium sessions bound to ownerKey (Rung 1-2 browser lane).
+  // Supervised Chromium sessions bound to ownerKey (Rung 1-3 browser lane).
   const browserManager = new BrowserManager({
     allowLoopbackPorts: options.browserAllowLoopbackPorts,
     idleTimeoutMs: options.browserIdleTimeoutMs,
@@ -138,6 +145,9 @@ export function createHostServer(options: HostServerOptions = {}) {
     playwrightPath: options.browserPlaywrightPath,
     auditLogPath: options.browserAuditLogPath,
     downloadBaseDir: options.browserDownloadBaseDir,
+    dedicatedProfileDir: options.browserDedicatedProfileDir,
+    defaultProfileMode: options.browserDefaultProfileMode,
+    defaultHeaded: options.browserDefaultHeaded,
   });
 
   // Synchronous /execute calls keyed by ownerKey so POST /jobs/cancel-owner
@@ -319,6 +329,57 @@ export function createHostServer(options: HostServerOptions = {}) {
 
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ logs }));
+      return;
+    }
+
+    // 3d. POST /browser/profile/reset route (Rung 3: owner-confirmed dedicated profile reset)
+    if (req.method === "POST" && url.pathname === "/browser/profile/reset") {
+      const authHeader = req.headers["x-host-runner-secret"];
+      const secretStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+
+      if (!constantTimeSecretEquals(secretStr, sharedSecret)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", async () => {
+        let confirm = false;
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          confirm = parsed?.confirm === true;
+        } catch {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Invalid JSON body" }));
+          return;
+        }
+        if (!confirm) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error:
+                "Explicit owner confirmation (confirm: true) is required to reset the dedicated browser profile.",
+            })
+          );
+          return;
+        }
+        try {
+          const resetRes = await browserManager.resetDedicatedProfile();
+          res.writeHead(resetRes.success ? 200 : 500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(resetRes));
+        } catch (err: unknown) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              success: false,
+              reset: false,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+      });
       return;
     }
 

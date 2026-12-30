@@ -1,14 +1,16 @@
 /**
- * Supervised Ephemeral Headless Chromium Worker (Rung 1 — Read-Only Browse + Screenshot)
+ * Supervised Chromium Worker (Rung 1-3 — Dedicated Profile + Headed Takeover)
  *
  * Spawned as a child process by host-bridge/browserManager.ts over stdio JSON-RPC.
- * - Ephemeral in-memory Chromium context ONLY (never touches daily Chrome profile,
- *   cookies, password manager, autofill, or extensions).
+ * - Supports isolated dedicated automation profile
+ *   (%LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default) and ephemeral per-session
+ *   temporary profiles (deleted cleanly on close). NEVER touches daily Chrome profile.
+ * - Forces hardened Chromium Preferences on every launch (credentials_enable_service=false,
+ *   profile.password_manager_enabled=false, autofill off, extensions disabled).
+ * - Supports headed window mode with bringToFront() for owner Take Over / Resume handoffs.
  * - Enforces SSRF guard on both pre-navigation and Playwright context.route().
  * - Emits compact accessibility-tree snapshots with @eN refs wrapped in
  *   <untrusted_web_content> and strictly bounded by maxChars.
- * - Rung 1 read-only tools ONLY: browser_navigate, browser_snapshot,
- *   browser_screenshot, browser_tabs, browser_session(status/wait/close).
  */
 
 import crypto from "node:crypto";
@@ -49,6 +51,101 @@ export const NAVIGATION_SETTLE_MS = 400;
 export const MIN_WAIT_MS = 250;
 export const MAX_WAIT_MS = 15_000;
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 } as const;
+
+export type BrowserProfileMode = "ephemeral" | "dedicated";
+
+export const HARDENED_CHROMIUM_PREFERENCES = {
+  credentials_enable_service: false,
+  credentials_enable_autosignin: false,
+  profile: {
+    name: "Sandbox Automation",
+    password_manager_enabled: false,
+    password_manager_leak_detection: false,
+  },
+  autofill: {
+    enabled: false,
+    profile_enabled: false,
+    credit_card_enabled: false,
+  },
+} as const;
+
+export const HARDENED_CHROMIUM_LAUNCH_ARGS: readonly string[] = [
+  "--disable-extensions",
+  "--disable-save-password-bubble",
+  "--disable-features=AutofillServerCommunication,PasswordManagerOnboarding",
+  "--no-first-run",
+  "--no-default-browser-check",
+];
+
+/**
+ * Resolves the isolated dedicated automation profile path:
+ * Windows: %LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default
+ * Non-Windows: ~/.local-agentic-sandbox/browser-profiles/default
+ * Optional override via HOST_BROWSER_PROFILE_DIR (e.g. test fixtures).
+ * NEVER resolves to Chrome or Edge User Data.
+ */
+export function resolveDefaultDedicatedProfileDir(explicitDir?: string): string {
+  if (explicitDir && explicitDir.trim()) {
+    return path.resolve(explicitDir.trim());
+  }
+  if (process.env.HOST_BROWSER_PROFILE_DIR?.trim()) {
+    return path.resolve(process.env.HOST_BROWSER_PROFILE_DIR.trim());
+  }
+  if (process.platform === "win32") {
+    const localAppData =
+      process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), "AppData", "Local");
+    return path.join(localAppData, "local-agentic-sandbox", "browser-profiles", "default");
+  }
+  return path.join(os.homedir(), ".local-agentic-sandbox", "browser-profiles", "default");
+}
+
+/**
+ * Writes/merges hardened Chromium profile preferences before launching Chromium so
+ * password saving and autofill are strictly disabled while preserving other session prefs.
+ */
+export function ensureHardenedChromiumPreferences(userDataDir: string): string {
+  const defaultProfileSubdir = path.join(userDataDir, "Default");
+  fs.mkdirSync(defaultProfileSubdir, { recursive: true });
+  const prefsPath = path.join(defaultProfileSubdir, "Preferences");
+
+  let existing: Record<string, unknown> = {};
+  if (fs.existsSync(prefsPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existing = parsed as Record<string, unknown>;
+      }
+    } catch {
+      existing = {};
+    }
+  }
+
+  const existingProfile =
+    existing.profile && typeof existing.profile === "object" && !Array.isArray(existing.profile)
+      ? (existing.profile as Record<string, unknown>)
+      : {};
+  const existingAutofill =
+    existing.autofill && typeof existing.autofill === "object" && !Array.isArray(existing.autofill)
+      ? (existing.autofill as Record<string, unknown>)
+      : {};
+
+  const merged: Record<string, unknown> = {
+    ...existing,
+    credentials_enable_service: HARDENED_CHROMIUM_PREFERENCES.credentials_enable_service,
+    credentials_enable_autosignin: HARDENED_CHROMIUM_PREFERENCES.credentials_enable_autosignin,
+    profile: {
+      ...existingProfile,
+      ...HARDENED_CHROMIUM_PREFERENCES.profile,
+    },
+    autofill: {
+      ...existingAutofill,
+      ...HARDENED_CHROMIUM_PREFERENCES.autofill,
+    },
+  };
+
+  fs.writeFileSync(prefsPath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+  return prefsPath;
+}
 
 export const INTERACTIVE_ARIA_ROLES: ReadonlySet<string> = new Set([
   "link",
@@ -405,6 +502,7 @@ interface PlaywrightPageLike {
   title(): Promise<string>;
   isClosed(): boolean;
   close(): Promise<void>;
+  bringToFront?(): Promise<void>;
   waitForTimeout(ms: number): Promise<void>;
   locator(selector: string): PlaywrightLocatorLike;
   getByRole(role: string, options?: { name?: string; exact?: boolean }): PlaywrightLocatorLike;
@@ -430,6 +528,8 @@ interface PlaywrightPageLike {
 
 interface PlaywrightContextLike {
   newPage(): Promise<PlaywrightPageLike>;
+  pages?(): PlaywrightPageLike[];
+  browser?(): PlaywrightBrowserLike | null;
   route(url: string, handler: (route: PlaywrightRouteLike) => Promise<void> | void): Promise<void>;
   on(event: "page", listener: (page: PlaywrightPageLike) => void): void;
   close(): Promise<void>;
@@ -447,6 +547,15 @@ interface PlaywrightBrowserLike {
 interface PlaywrightCoreLike {
   chromium: {
     launch(options?: { headless?: boolean; args?: string[] }): Promise<PlaywrightBrowserLike>;
+    launchPersistentContext(
+      userDataDir: string,
+      options?: {
+        headless?: boolean;
+        viewport?: { width: number; height: number };
+        acceptDownloads?: boolean;
+        args?: string[];
+      }
+    ): Promise<PlaywrightContextLike>;
   };
 }
 
@@ -518,6 +627,9 @@ export interface WorkerPolicyOverride {
   allowedDomains?: string[];
   enforceAllowlist?: boolean;
   oneTimeApprovedUrl?: string;
+  profileMode?: BrowserProfileMode;
+  headed?: boolean;
+  dedicatedProfileDir?: string;
 }
 
 export interface BrowserWorkerConfig {
@@ -525,6 +637,9 @@ export interface BrowserWorkerConfig {
   playwrightPath?: string;
   downloadBaseDir?: string;
   sessionId?: string;
+  profileMode?: BrowserProfileMode;
+  headed?: boolean;
+  dedicatedProfileDir?: string;
 }
 
 export function sanitizeDownloadFilename(rawName: string): string {
@@ -555,6 +670,11 @@ class BrowserWorkerRuntime {
   private readonly playwrightPath?: string;
   private downloadBaseDir: string;
   private sessionId: string;
+  private profileMode: BrowserProfileMode;
+  private headed: boolean;
+  private dedicatedProfileDir?: string;
+  private ephemeralProfileDir: string | null = null;
+  private handoffActive = false;
   private browser: PlaywrightBrowserLike | null = null;
   private context: PlaywrightContextLike | null = null;
   private tabs = new Map<string, TabRecord>();
@@ -579,6 +699,9 @@ class BrowserWorkerRuntime {
     this.playwrightPath = config.playwrightPath;
     this.downloadBaseDir = config.downloadBaseDir || defaultDownloadBaseDir();
     this.sessionId = config.sessionId || `session-${crypto.randomUUID().slice(0, 8)}`;
+    this.profileMode = config.profileMode === "dedicated" ? "dedicated" : "ephemeral";
+    this.headed = config.headed === true;
+    this.dedicatedProfileDir = config.dedicatedProfileDir?.trim() || undefined;
   }
 
   private applyPolicy(policy?: WorkerPolicyOverride): void {
@@ -588,6 +711,17 @@ class BrowserWorkerRuntime {
     }
     if (typeof policy.downloadDir === "string" && policy.downloadDir.trim()) {
       this.downloadBaseDir = policy.downloadDir.trim();
+    }
+    if (!this.context) {
+      if (policy.profileMode === "dedicated" || policy.profileMode === "ephemeral") {
+        this.profileMode = policy.profileMode;
+      }
+      if (typeof policy.headed === "boolean") {
+        this.headed = policy.headed;
+      }
+      if (typeof policy.dedicatedProfileDir === "string" && policy.dedicatedProfileDir.trim()) {
+        this.dedicatedProfileDir = policy.dedicatedProfileDir.trim();
+      }
     }
     if (typeof policy.enforceAllowlist === "boolean") {
       this.enforceAllowlist = policy.enforceAllowlist;
@@ -619,26 +753,40 @@ class BrowserWorkerRuntime {
   }
 
   private async ensureContext(): Promise<PlaywrightContextLike> {
-    if (this.browser && this.browser.isConnected() && this.context) {
+    if (this.context && (!this.browser || this.browser.isConnected())) {
       return this.context;
     }
 
     const pw = loadPlaywrightCore(this.playwrightPath);
-    // Ephemeral headless Chromium: never touches daily Chrome profile, extensions, or password manager.
-    this.browser = await pw.chromium.launch({
-      headless: true,
-      args: [
-        "--disable-extensions",
-        "--disable-save-password-bubble",
-        "--disable-features=AutofillServerCommunication",
-        "--no-first-run",
-        "--no-default-browser-check",
-      ],
-    });
-    this.context = await this.browser.newContext({
+    let userDataDir: string;
+    if (this.profileMode === "dedicated") {
+      userDataDir = resolveDefaultDedicatedProfileDir(this.dedicatedProfileDir);
+      fs.mkdirSync(userDataDir, { recursive: true });
+    } else {
+      userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-browser-ephemeral-"));
+      this.ephemeralProfileDir = userDataDir;
+    }
+
+    // Enforce hardened Chromium preferences on every launch (password manager + autofill off).
+    ensureHardenedChromiumPreferences(userDataDir);
+
+    const launchArgs = [...HARDENED_CHROMIUM_LAUNCH_ARGS];
+    if (this.headed) {
+      launchArgs.push(
+        `--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`,
+        "--window-position=80,60"
+      );
+    }
+
+    // Isolated profile via launchPersistentContext (dedicated or ephemeral temp dir):
+    // NEVER touches daily Chrome profile, extensions, or browser password manager.
+    this.context = await pw.chromium.launchPersistentContext(userDataDir, {
+      headless: !this.headed,
       viewport: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
       acceptDownloads: true,
+      args: launchArgs,
     });
+    this.browser = typeof this.context.browser === "function" ? this.context.browser() : null;
 
     await this.context.route("**/*", async (route) => {
       const req = route.request();
@@ -762,6 +910,17 @@ class BrowserWorkerRuntime {
       const tabId = this.registerPage(newPage);
       this.recentlyOpenedTabs.push(tabId);
     });
+
+    // Register any initial blank page opened by launchPersistentContext so we reuse it cleanly.
+    const initialPages = typeof this.context.pages === "function" ? this.context.pages() : [];
+    for (const p of initialPages) {
+      if (!p.isClosed() && !this.pageToTabId.has(p)) {
+        const tabId = this.registerPage(p);
+        if (!this.activeTabId) {
+          this.activeTabId = tabId;
+        }
+      }
+    }
 
     return this.context;
   }
@@ -938,6 +1097,7 @@ class BrowserWorkerRuntime {
   }
 
   private async ensureActiveTab(): Promise<TabRecord> {
+    await this.ensureContext();
     if (this.activeTabId) {
       const existing = this.tabs.get(this.activeTabId);
       if (existing && !existing.page.isClosed()) {
@@ -2264,14 +2424,18 @@ class BrowserWorkerRuntime {
           title = await active.page.title();
         } catch {}
       }
+      const isRunning = Boolean(this.context && (!this.browser || this.browser.isConnected()));
       return {
         success: true,
-        status: this.browser && this.browser.isConnected() ? "active" : "idle",
+        status: this.handoffActive ? "handoff" : isRunning ? "active" : "idle",
         activeTabId: this.activeTabId,
         url: active && !active.page.isClosed() ? active.page.url() : null,
         title,
         tabCount: tabs.length,
         tabs,
+        headed: this.headed,
+        profileMode: this.profileMode,
+        handoffActive: this.handoffActive,
         ...this.drainEventExtras(),
       };
     }
@@ -2336,18 +2500,25 @@ class BrowserWorkerRuntime {
         typeof args.reason === "string" && args.reason.trim()
           ? args.reason.trim()
           : "Owner assistance required (login, 2FA, CAPTCHA, or credential entry).";
+      this.handoffActive = true;
       const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
       if (!active || active.page.isClosed()) {
         return {
           success: true,
           status: "handoff",
           handoffRequired: true,
+          handoffActive: true,
+          headed: this.headed,
+          profileMode: this.profileMode,
           reason,
           tabId: null,
           url: null,
           title: "",
           ...this.drainEventExtras(),
         };
+      }
+      if (this.headed && typeof active.page.bringToFront === "function") {
+        await active.page.bringToFront().catch(() => {});
       }
       const snap = await this.captureSnapshotForTab(
         active,
@@ -2370,9 +2541,57 @@ class BrowserWorkerRuntime {
         success: true,
         status: "handoff",
         handoffRequired: true,
+        handoffActive: true,
+        headed: this.headed,
+        profileMode: this.profileMode,
         reason,
         ...snap,
         ...(thumbnailBase64 ? { thumbnailBase64, thumbnailMimeType: "image/jpeg" } : {}),
+        ...this.drainEventExtras(),
+      };
+    }
+
+    if (op === "resume") {
+      this.handoffActive = false;
+      // Pick active tab or fall back to any open tab in the live context (e.g. if owner navigated/opened a tab).
+      let target = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+      if (!target || target.page.isClosed()) {
+        const openTabs = Array.from(this.tabs.values()).filter((t) => !t.page.isClosed());
+        if (openTabs.length > 0) {
+          target = openTabs[openTabs.length - 1];
+          this.activeTabId = target.tabId;
+        }
+      }
+      if (!target || target.page.isClosed()) {
+        return {
+          success: true,
+          status: "idle",
+          resumed: true,
+          handoffActive: false,
+          headed: this.headed,
+          profileMode: this.profileMode,
+          tabId: null,
+          url: null,
+          title: "",
+          tabs: [],
+          ...this.drainEventExtras(),
+        };
+      }
+      const snap = await this.captureSnapshotForTab(
+        target,
+        "interactive",
+        DEFAULT_SNAPSHOT_MAX_CHARS
+      );
+      const tabs = await this.listTabSummaries();
+      return {
+        success: true,
+        status: "active",
+        resumed: true,
+        handoffActive: false,
+        headed: this.headed,
+        profileMode: this.profileMode,
+        ...snap,
+        tabs,
         ...this.drainEventExtras(),
       };
     }
@@ -2383,16 +2602,19 @@ class BrowserWorkerRuntime {
         success: true,
         status: "closed",
         closed: true,
+        headed: this.headed,
+        profileMode: this.profileMode,
       };
     }
 
     return {
       success: false,
-      error: `Invalid browser_session op '${op}'. Allowed: status, wait, handoff, close.`,
+      error: `Invalid browser_session op '${op}'. Allowed: status, wait, handoff, resume, close.`,
     };
   }
 
   public async close(): Promise<void> {
+    this.handoffActive = false;
     this.tabs.clear();
     this.activeTabId = null;
     if (this.context) {
@@ -2400,8 +2622,24 @@ class BrowserWorkerRuntime {
       this.context = null;
     }
     if (this.browser) {
-      await this.browser.close().catch(() => {});
+      if (this.browser.isConnected()) {
+        await this.browser.close().catch(() => {});
+      }
       this.browser = null;
+    }
+    if (this.ephemeralProfileDir) {
+      const tmpDir = this.ephemeralProfileDir;
+      this.ephemeralProfileDir = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          if (fs.existsSync(tmpDir)) {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+          break;
+        } catch {
+          await new Promise<void>((r) => setTimeout(r, 80));
+        }
+      }
     }
   }
 }
@@ -2425,9 +2663,15 @@ export function startBrowserWorkerStdio(): void {
   const allowLoopbackPorts = parseAllowedLoopbackPorts(
     process.env.HOST_BROWSER_WORKER_ALLOW_LOOPBACK_PORTS
   );
+  const profileMode: BrowserProfileMode =
+    process.env.HOST_BROWSER_PROFILE_MODE === "dedicated" ? "dedicated" : "ephemeral";
+  const headed = process.env.HOST_BROWSER_HEADED === "true";
   const runtime = new BrowserWorkerRuntime({
     allowLoopbackPorts,
     playwrightPath: process.env.HOST_PLAYWRIGHT_PATH,
+    profileMode,
+    headed,
+    dedicatedProfileDir: process.env.HOST_BROWSER_PROFILE_DIR,
   });
 
   // Serialize requests sequentially so Playwright page state stays deterministic.

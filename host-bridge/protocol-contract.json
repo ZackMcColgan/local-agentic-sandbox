@@ -65,6 +65,18 @@
     },
     {
       "method": "POST",
+      "path": "/browser/profile/reset",
+      "auth": true,
+      "request": ["confirm"],
+      "response": {
+        "200": ["success", "reset", "existed", "profilePath"],
+        "400": ["error"],
+        "401": ["error"],
+        "500": ["error"]
+      }
+    },
+    {
+      "method": "POST",
       "path": "/execute",
       "auth": true,
       "approvalHeaderOnDestructive": "X-Host-Approval-Id",
@@ -397,6 +409,10 @@
         "truncated",
         "waitedMs",
         "closed",
+        "resumed",
+        "headed",
+        "profileMode",
+        "handoffActive",
         "handoffRequired",
         "reason",
         "thumbnailBase64",

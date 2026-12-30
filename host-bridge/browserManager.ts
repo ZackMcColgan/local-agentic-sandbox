@@ -23,6 +23,7 @@ import {
   type BrowserClassificationContext,
   type BrowserElementMetadata,
 } from "./browserClassifier";
+import { resolveDefaultDedicatedProfileDir, type BrowserProfileMode } from "./browserWorker";
 import { parseAllowedLoopbackPorts } from "./ssrfGuard";
 
 export const BROWSER_RUNG1_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -67,6 +68,8 @@ export interface BrowserRequestPolicy {
   enforceAllowlist?: boolean;
   allowDomainForSession?: boolean;
   threadId?: string;
+  profileMode?: BrowserProfileMode;
+  headed?: boolean;
 }
 
 export interface BrowserAuditLogEntry {
@@ -116,6 +119,44 @@ export interface BrowserManagerOptions {
   auditLogPath?: string;
   /** Optional explicit quarantine base directory for downloads. */
   downloadBaseDir?: string;
+  /** Optional explicit dedicated automation profile directory (defaults to %LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default). */
+  dedicatedProfileDir?: string;
+  /** Default profile mode when not specified in browserPolicy (default "ephemeral"). */
+  defaultProfileMode?: BrowserProfileMode;
+  /** Default headed mode when not specified in browserPolicy (default false). */
+  defaultHeaded?: boolean;
+}
+
+export interface BrowserProfileResetResult {
+  success: boolean;
+  reset: boolean;
+  existed: boolean;
+  profilePath: string;
+  error?: string;
+}
+
+/**
+ * Safety invariant for Reset Browser Profile:
+ * guarantees we ONLY ever delete a dedicated automation profile directory ending in
+ * `browser-profiles\default` (never Chrome/Edge User Data, never a parent directory,
+ * never home or %LOCALAPPDATA%).
+ */
+export function assertSafeDedicatedProfileResetTarget(targetDir: string): string {
+  const resolved = path.resolve(targetDir);
+  const normalized = resolved.replace(/\//g, "\\").toLowerCase();
+  if (
+    normalized.includes("\\google\\chrome\\user data") ||
+    normalized.includes("\\microsoft\\edge\\user data")
+  ) {
+    throw new Error(`Refusing to reset non-automation browser profile path: ${resolved}`);
+  }
+  const suffix = "\\browser-profiles\\default";
+  if (!normalized.endsWith(suffix)) {
+    throw new Error(
+      `Refusing to reset browser profile path outside dedicated automation directory (${resolved})`
+    );
+  }
+  return resolved;
 }
 
 interface OwnerSessionState {
@@ -137,6 +178,8 @@ interface PendingRpc {
 interface WorkerSession {
   sessionId: string;
   ownerKey: string;
+  profileMode: BrowserProfileMode;
+  headed: boolean;
   proc: ChildProcess;
   ready: Promise<void>;
   pending: Map<string, PendingRpc>;
@@ -279,6 +322,9 @@ export class BrowserManager {
   private readonly playwrightPath?: string;
   private readonly auditLogPath: string;
   private readonly downloadBaseDir?: string;
+  private readonly dedicatedProfileDir?: string;
+  private readonly defaultProfileMode: BrowserProfileMode;
+  private readonly defaultHeaded: boolean;
   private readonly sessions = new Map<string, WorkerSession>();
   private readonly ownerStates = new Map<string, OwnerSessionState>();
   private readonly crashedRecoveryUrls = new Map<string, string>();
@@ -311,6 +357,10 @@ export class BrowserManager {
     this.playwrightPath = options.playwrightPath;
     this.auditLogPath = options.auditLogPath?.trim() || resolveDefaultBrowserAuditLogPath();
     this.downloadBaseDir = options.downloadBaseDir?.trim() || undefined;
+    this.dedicatedProfileDir = options.dedicatedProfileDir?.trim() || undefined;
+    this.defaultProfileMode =
+      options.defaultProfileMode === "dedicated" ? "dedicated" : "ephemeral";
+    this.defaultHeaded = options.defaultHeaded === true;
 
     const reapIntervalMs = Math.max(1_000, Math.min(60_000, Math.floor(this.idleTimeoutMs / 2)));
     this.reaperTimer = setInterval(() => this.reapIdleSessions(), reapIntervalMs);
@@ -404,14 +454,104 @@ export class BrowserManager {
     };
   }
 
+  public getDedicatedProfileDir(): string {
+    return resolveDefaultDedicatedProfileDir(this.dedicatedProfileDir);
+  }
+
   public getSessionId(ownerKey?: string): string | undefined {
     const owner = this.normalizeOwner(ownerKey);
     return this.sessions.get(owner)?.sessionId;
   }
 
-  private spawnSession(ownerKey: string): WorkerSession {
+  private async closeSessionGracefully(session: WorkerSession): Promise<void> {
+    session.intentionalClose = true;
+    try {
+      await Promise.race([
+        this.sendRpc(session, "tool", "browser_session", { op: "close" }),
+        new Promise<void>((r) => setTimeout(r, 6_000)),
+      ]);
+    } catch {}
+    this.terminateSession(session);
+  }
+
+  /**
+   * Owner-confirmed reset of the isolated dedicated automation profile.
+   * Closes any active sessions using the dedicated profile and deletes ONLY
+   * `%LOCALAPPDATA%\local-agentic-sandbox\browser-profiles\default` (or configured test path).
+   */
+  public async resetDedicatedProfile(): Promise<BrowserProfileResetResult> {
+    const targetDir = assertSafeDedicatedProfileResetTarget(this.getDedicatedProfileDir());
+
+    // Gracefully close any live sessions holding the dedicated profile so SQLite/Chromium locks release.
+    const dedicatedSessions = Array.from(this.sessions.values()).filter(
+      (s) => s.profileMode === "dedicated"
+    );
+    for (const s of dedicatedSessions) {
+      this.crashedRecoveryUrls.delete(s.ownerKey);
+      this.ownerStates.delete(s.ownerKey);
+      await this.closeSessionGracefully(s);
+    }
+
+    const existed = fs.existsSync(targetDir);
+    if (existed) {
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        try {
+          fs.rmSync(targetDir, { recursive: true, force: true });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          await new Promise<void>((r) => setTimeout(r, 120));
+        }
+      }
+      if (lastErr) {
+        const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
+        this.appendAuditLog({
+          ts: new Date().toISOString(),
+          ownerKey: "__system__",
+          tool: "browser_profile_reset",
+          action: "reset",
+          gated: true,
+          decision: "approved",
+          outcome: "error",
+          error: msg,
+        });
+        return {
+          success: false,
+          reset: false,
+          existed,
+          profilePath: targetDir,
+          error: `Failed to delete dedicated browser profile: ${msg}`,
+        };
+      }
+    }
+
+    this.appendAuditLog({
+      ts: new Date().toISOString(),
+      ownerKey: "__system__",
+      tool: "browser_profile_reset",
+      action: "reset",
+      gated: true,
+      decision: "approved",
+      outcome: "ok",
+    });
+    return {
+      success: true,
+      reset: true,
+      existed,
+      profilePath: targetDir,
+    };
+  }
+
+  private spawnSession(
+    ownerKey: string,
+    profileMode: BrowserProfileMode,
+    headed: boolean
+  ): WorkerSession {
     const launch = resolveWorkerLaunchCommand(this.workerScriptPath);
     const sessionId = `browser-${crypto.randomUUID()}`;
+    const resolvedDedicatedDir = this.getDedicatedProfileDir();
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -419,11 +559,14 @@ export class BrowserManager {
         ? { HOST_BROWSER_WORKER_ALLOW_LOOPBACK_PORTS: this.allowLoopbackPorts.join(",") }
         : { HOST_BROWSER_WORKER_ALLOW_LOOPBACK_PORTS: "" }),
       ...(this.playwrightPath ? { HOST_PLAYWRIGHT_PATH: this.playwrightPath } : {}),
+      HOST_BROWSER_PROFILE_MODE: profileMode,
+      HOST_BROWSER_HEADED: headed ? "true" : "false",
+      HOST_BROWSER_PROFILE_DIR: resolvedDedicatedDir,
     };
 
     const proc = spawn(launch.command, launch.args, {
       stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
+      windowsHide: !headed,
       detached: process.platform !== "win32",
       env,
     });
@@ -443,6 +586,8 @@ export class BrowserManager {
     const session: WorkerSession = {
       sessionId,
       ownerKey,
+      profileMode,
+      headed,
       proc,
       ready,
       pending: new Map<string, PendingRpc>(),
@@ -610,6 +755,13 @@ export class BrowserManager {
     const elementName =
       execMeta?.elementName || (elementRef ? state.refs.get(elementRef)?.name : undefined);
 
+    const requestedProfileMode: BrowserProfileMode =
+      policy?.profileMode === "dedicated" || policy?.profileMode === "ephemeral"
+        ? policy.profileMode
+        : this.defaultProfileMode;
+    const requestedHeaded: boolean =
+      typeof policy?.headed === "boolean" ? policy.headed : this.defaultHeaded;
+
     // Avoid spawning Chromium for status/close on an idle owner.
     if (tool === "browser_session" && args.op === "status" && !this.sessions.has(owner)) {
       const res = {
@@ -620,6 +772,9 @@ export class BrowserManager {
         title: "",
         tabCount: 0,
         tabs: [],
+        headed: requestedHeaded,
+        profileMode: requestedProfileMode,
+        handoffActive: false,
       };
       this.appendAuditLog({
         ts: new Date().toISOString(),
@@ -653,14 +808,7 @@ export class BrowserManager {
         });
         return { success: true, status: "closed", closed: true };
       }
-      existing.intentionalClose = true;
-      try {
-        await Promise.race([
-          this.sendRpc(existing, "tool", "browser_session", { op: "close" }),
-          new Promise<void>((r) => setTimeout(r, 3_000)),
-        ]);
-      } catch {}
-      this.terminateSession(existing);
+      await this.closeSessionGracefully(existing);
       this.appendAuditLog({
         ts: new Date().toISOString(),
         threadId: policy?.threadId,
@@ -678,16 +826,44 @@ export class BrowserManager {
     let session = this.sessions.get(owner);
     let recoveredFromCrash = false;
 
+    // If the owner toggled profileMode (ephemeral <-> dedicated) mid-thread, cleanly close the
+    // existing worker before launching a new worker with the requested profile mode.
+    if (
+      session &&
+      policy?.profileMode &&
+      session.profileMode !== requestedProfileMode &&
+      !(tool === "browser_session" && (args.op === "status" || args.op === "resume"))
+    ) {
+      await this.closeSessionGracefully(session);
+      session = undefined;
+    }
+
+    const effectiveProfileMode = session ? session.profileMode : requestedProfileMode;
+    const effectiveHeaded = session ? session.headed : requestedHeaded;
+
     const buildWorkerPolicy = (sessId: string, oneTimeUrl?: string): Record<string, unknown> => ({
       sessionId: sessId,
       ...(this.downloadBaseDir ? { downloadDir: this.downloadBaseDir } : {}),
       allowedDomains: Array.from(state.allowedDomains),
       enforceAllowlist: state.enforceAllowlist || state.allowedDomains.size > 0,
+      profileMode: effectiveProfileMode,
+      headed: effectiveHeaded,
+      dedicatedProfileDir: this.getDedicatedProfileDir(),
       ...(oneTimeUrl ? { oneTimeApprovedUrl: oneTimeUrl } : {}),
     });
 
     if (!session) {
-      session = this.spawnSession(owner);
+      // Dedicated profile uses a single Chromium userDataDir lock; gracefully release any other
+      // owner's idle dedicated worker before spawning so cookies flush cleanly without lock errors.
+      if (effectiveProfileMode === "dedicated") {
+        for (const other of Array.from(this.sessions.values())) {
+          if (other.ownerKey !== owner && other.profileMode === "dedicated") {
+            await this.closeSessionGracefully(other);
+          }
+        }
+      }
+
+      session = this.spawnSession(owner, effectiveProfileMode, effectiveHeaded);
       const recoveryUrl = this.crashedRecoveryUrls.get(owner);
       if (recoveryUrl) {
         this.crashedRecoveryUrls.delete(owner);
