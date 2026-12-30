@@ -331,11 +331,27 @@ describe("SVG Viewer Component Suite", () => {
     assert.ok(renderedText.includes("Preview"), "Preview tab present");
     assert.ok(renderedText.includes("Code"), "Code tab present");
 
-    // 4. Assert ActivityTimeline renders the trace row cleanly while the SVG is fully visible
+    // 4. Assert ActivityTimeline is collapsed under the quiet summary toggle by default
+    //    (without hiding the inline SVG), and expands cleanly on tap.
+    const summaryToggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(summaryToggle !== null, "Collapsed turn summary toggle must render");
+    assert.equal(summaryToggle.getAttribute("aria-expanded"), "false");
+    assert.ok(container.querySelector("#web-tier") !== null, "SVG stays visible while collapsed");
+
+    await act(async () => {
+      summaryToggle.click();
+    });
+
     const timelineEl = container.querySelector('[data-testid="activity-timeline"]');
     assert.ok(
       timelineEl !== null,
       "ActivityTimeline renders the trace step without hiding the SVG"
+    );
+    assert.ok(
+      container.querySelector("#web-tier") !== null,
+      "SVG remains visible when trace summary is expanded"
     );
   });
 

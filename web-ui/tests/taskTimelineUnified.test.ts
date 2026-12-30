@@ -472,14 +472,26 @@ describe("Owner's rule DOM verification — every task thread renders ActivityTi
       );
     });
 
-    assert.ok(container.querySelector('[data-testid="activity-timeline"]'));
     assert.ok(
-      container.querySelector('[data-testid="stint-card"]'),
-      "Completed task thread must render StintCard"
+      container.querySelector('[data-testid="turn-summary-toggle"]'),
+      "Completed task thread must collapse to one quiet summary line"
     );
     assert.ok(
       container.querySelector('[data-testid="stint-pr-chip"]'),
-      "Completed task thread with prUrl must render PR chip on StintCard"
+      "Completed task thread with prUrl must render PR chip inline beside summary line"
+    );
+    assert.equal(
+      container.querySelector('[data-testid="activity-timeline"]'),
+      null,
+      "Completed task timeline starts collapsed"
+    );
+    await act(async () => {
+      (container.querySelector('[data-testid="turn-summary-toggle"]') as HTMLButtonElement).click();
+    });
+    assert.ok(container.querySelector('[data-testid="activity-timeline"]'));
+    assert.ok(
+      container.querySelector('[data-testid="stint-card"]'),
+      "Expanding completed task summary must render StintCard"
     );
     assert.ok(
       container
@@ -521,6 +533,21 @@ describe("Owner's rule DOM verification — every task thread renders ActivityTi
       );
     });
 
+    const toggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(toggle, "Completed chat turn must render collapsed quiet summary toggle");
+    assert.ok(toggle!.textContent?.includes("1 action"));
+    assert.ok(toggle!.textContent?.includes("4s"));
+    assert.ok(toggle!.textContent?.includes("120 tok"));
+    assert.equal(
+      container.querySelector('[data-testid="stint-card"]'),
+      null,
+      "Boxed StintCard must stay tucked inside collapsed summary line"
+    );
+    await act(async () => {
+      toggle!.click();
+    });
     assert.ok(container.querySelector('[data-testid="activity-timeline"]'));
     assert.equal(
       container.querySelector('[data-testid="timeline-milestone-checklist"]'),

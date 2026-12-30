@@ -104,6 +104,16 @@ describe("UI-011a: trace rows carry accessible names", () => {
         })
       );
     });
+    const toggle = container.querySelector(
+      '[data-testid="turn-summary-toggle"]'
+    ) as HTMLButtonElement | null;
+    assert.ok(toggle, "Completed-message turn summary toggle must render collapsed by default");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+
+    await act(async () => {
+      toggle.click();
+    });
+
     const row = Array.from(container.querySelectorAll("button")).find((b) =>
       (b.getAttribute("aria-label") || "").includes("Tool: workspace_grep")
     );

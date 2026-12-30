@@ -1,17 +1,20 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import NextImage from "next/image";
 import {
+  AlertCircle,
   Sparkles,
   Copy,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   FileText,
   FileCode,
   ExternalLink,
   Download,
+  GitPullRequest,
   RefreshCw,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -35,7 +38,6 @@ import { isMarkupOnlyToolCall, TURN_TOOL_MARKUP_MARKER } from "../../lib/toolCal
 import {
   getServedByNote,
   extractFileWriteDiffsFromTraces,
-  formatElapsedDuration,
   formatMessageTimestamp,
   coalesceTurnDiffs,
 } from "../../lib/chatUtils";
@@ -48,7 +50,20 @@ import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
-import { extractWriteDiffFromTrace, type TimelineWriteDiff } from "../../lib/activityTimeline";
+import {
+  extractTraceError,
+  extractTraceOutput,
+  extractWriteDiffFromTrace,
+  traceToTimelineRow,
+  type TimelineWriteDiff,
+} from "../../lib/activityTimeline";
+import { deriveStintMetrics, formatCompactTurnSummary } from "../../lib/stintDerivation";
+import {
+  extractLanguageFromClassName,
+  extractNodeText,
+  isExternalHttpUrl,
+  sanitizeMarkdownUrl,
+} from "../../lib/markdown";
 import type { ChatMessage } from "../ChatStream";
 
 // UI-014: long user briefs (>320 chars or >6 lines) collapse behind a
@@ -64,16 +79,61 @@ export function UserMessageContent({ content }: { content: string }) {
   const markdown = (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
+      urlTransform={sanitizeMarkdownUrl}
       components={{
-        code: ({ children }) => (
-          <code className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 font-mono text-xs">
-            {children}
-          </code>
-        ),
+        pre: ({ children }) => <>{children}</>,
+        a: ({ href, children }) => {
+          const safeHref = sanitizeMarkdownUrl(href ?? "");
+          if (!safeHref) return <span>{children}</span>;
+          const external = isExternalHttpUrl(safeHref);
+          return (
+            <a
+              href={safeHref}
+              {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+              className="text-emerald-800 dark:text-emerald-300 underline underline-offset-2 decoration-emerald-600/60 hover:decoration-emerald-400 break-words [overflow-wrap:anywhere]"
+            >
+              {children}
+            </a>
+          );
+        },
+        code: ({ className, children }) => {
+          const lang = extractLanguageFromClassName(className);
+          const rawText = extractNodeText(children);
+          if (lang || rawText.includes("\n")) {
+            return (
+              <pre className="my-2 overflow-x-auto rounded-lg bg-emerald-100/70 dark:bg-black/60 p-2.5 text-xs font-mono text-emerald-950 dark:text-emerald-100">
+                <code>{rawText.replace(/\n$/, "")}</code>
+              </pre>
+            );
+          }
+          return (
+            <code className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 font-mono text-xs break-words [overflow-wrap:anywhere]">
+              {children}
+            </code>
+          );
+        },
         p: ({ children }) => (
           <p className="mb-1 last:mb-0 leading-relaxed whitespace-pre-line text-emerald-950 dark:text-emerald-100">
             {children}
           </p>
+        ),
+        ul: ({ children }) => (
+          <ul className="list-disc pl-5 my-1.5 space-y-1 text-emerald-950 dark:text-emerald-100">
+            {children}
+          </ul>
+        ),
+        ol: ({ children, start }) => (
+          <ol
+            start={start}
+            className="list-decimal pl-5 my-1.5 space-y-1 text-emerald-950 dark:text-emerald-100"
+          >
+            {children}
+          </ol>
+        ),
+        blockquote: ({ children }) => (
+          <blockquote className="border-l-2 border-emerald-500 pl-3 my-1.5 italic text-emerald-900 dark:text-emerald-200">
+            {children}
+          </blockquote>
         ),
       }}
     >
@@ -159,7 +219,6 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   isLoading,
   isStoppingTask,
   activeAssistantMsgId,
-  completedTurnMsgId,
   hasResolvedDetachedTurn,
   activeModel,
   onPreviewImage,
@@ -203,12 +262,88 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
     ]
   );
 
-  const showDoneChip = Boolean(
-    !isTaskHostMessage &&
-    !streamModel.isStreaming &&
-    completedTurnMsgId === m.id &&
-    typeof m.durationMs === "number"
+  const isWelcome = m.id === "initial-welcome" || m.id === "welcome";
+
+  // Hybrid A Minimal + C Cards: stats and traces collapse into one quiet line per turn,
+  // auto-collapsing when streaming finishes. Active task runs keep their live checklist visible.
+  const [isDetailsExpanded, setIsDetailsExpanded] = useState(false);
+  const prevIsStreamingRef = useRef(streamModel.isStreaming);
+  useEffect(() => {
+    if (prevIsStreamingRef.current && !streamModel.isStreaming) {
+      setIsDetailsExpanded(false);
+    }
+    prevIsStreamingRef.current = streamModel.isStreaming;
+  }, [streamModel.isStreaming]);
+
+  const stintMetrics = useMemo(
+    () => (streamModel.stintInput ? deriveStintMetrics(streamModel.stintInput) : null),
+    [streamModel.stintInput]
   );
+
+  const hasThoughtContent = Boolean(
+    (streamModel.thinkingSegments &&
+      streamModel.thinkingSegments.some((s) => s && s.text && s.text.trim().length > 0)) ||
+    (m.thought && m.thought.trim().length > 0)
+  );
+
+  const turnSummary = useMemo(
+    () =>
+      formatCompactTurnSummary({
+        traces: streamModel.traces,
+        metrics: stintMetrics,
+        isStreaming: streamModel.isStreaming,
+        hasThought: hasThoughtContent,
+        thinkingDurationMs:
+          streamModel.traces.length === 0 &&
+          hasThoughtContent &&
+          !streamModel.isStreaming &&
+          streamModel.roundGenerationMs?.length
+            ? streamModel.roundGenerationMs.reduce((sum, v) => sum + (v > 0 ? v : 0), 0)
+            : undefined,
+      }),
+    [
+      streamModel.traces,
+      stintMetrics,
+      streamModel.isStreaming,
+      hasThoughtContent,
+      streamModel.roundGenerationMs,
+    ]
+  );
+
+  const failedTraceRows = useMemo(() => {
+    if (!Array.isArray(streamModel.traces) || streamModel.traces.length === 0) return [];
+    const rows = [];
+    for (let i = 0; i < streamModel.traces.length; i += 1) {
+      const t = streamModel.traces[i];
+      if (!t || t.status === "running") continue;
+      if (t.isError === true || t.status === "error" || extractTraceError(t.result, t.isError)) {
+        rows.push(traceToTimelineRow(t, i));
+      }
+    }
+    return rows;
+  }, [streamModel.traces]);
+
+  const isActiveTaskStream = Boolean(
+    isTaskHostMessage &&
+    activeTask &&
+    (streamModel.isStreaming ||
+      activeTask.status === "parked" ||
+      activeTask.status === "paused" ||
+      activeTask.status === "blocked")
+  );
+  const showCollapsedTurnSummary = Boolean(
+    !isUser &&
+    !isWelcome &&
+    !isActiveTaskStream &&
+    (turnSummary.label.length > 0 || streamModel.showStream || stintMetrics)
+  );
+  const showLiveSummaryHeader = Boolean(
+    streamModel.isStreaming &&
+    !isActiveTaskStream &&
+    streamModel.traces.length > 0 &&
+    turnSummary.label.length > 0
+  );
+  const suppressInlineStream = Boolean(showCollapsedTurnSummary && !isDetailsExpanded);
 
   const fileDiffCards = useMemo(() => {
     if (isUser || isSupersededTaskMessage) return [];
@@ -324,7 +459,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
         </div>
       ) : (
         /* Assistant Message View */
-        <div className="w-full max-w-[840px] space-y-3">
+        <div className="w-full max-w-[840px] min-w-0 space-y-3">
           {((!isUser &&
             m.compactedThisTurn &&
             m.tokensBeforeCompaction !== undefined &&
@@ -392,44 +527,157 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             </div>
           )}
 
-          {/* Single unified conversational stream for ALL turns (chat and task threads alike) */}
-          {(streamModel.showStream ||
+          {/* Single unified conversational stream — hybrid A Minimal + C Cards */}
+          {(showCollapsedTurnSummary ||
+            showLiveSummaryHeader ||
+            streamModel.showStream ||
             streamModel.showThinkingPlaceholder ||
-            showDoneChip ||
             Boolean(isTaskHostMessage && activeTask)) && (
             <div className="w-full space-y-2">
-              {showDoneChip && (
-                <div
-                  data-testid="turn-done-chip"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300 w-fit"
-                >
-                  <span>{`✓ DONE · ${streamModel.traces.length} ${streamModel.traces.length === 1 ? "trace" : "traces"} · ${formatElapsedDuration(Math.round((m.durationMs as number) / 1000))}`}</span>
+              {(showCollapsedTurnSummary || showLiveSummaryHeader) && turnSummary.label && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {turnSummary.isExpandable ? (
+                    <button
+                      type="button"
+                      data-testid="turn-summary-toggle"
+                      aria-expanded={isDetailsExpanded}
+                      onClick={() => setIsDetailsExpanded((v) => !v)}
+                      className="w-fit max-w-full min-h-[44px] sm:min-h-[32px] -my-1.5 sm:my-0 inline-flex items-center gap-1.5 py-1 rounded-lg text-[11px] font-mono text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-500 text-left"
+                    >
+                      {streamModel.isStreaming ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        />
+                      ) : turnSummary.failedCount > 0 ? (
+                        <AlertCircle
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0"
+                        />
+                      ) : (
+                        <Check
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0"
+                        />
+                      )}
+                      <span className="leading-snug">{turnSummary.label}</span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className={`h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400 transition-transform duration-150 ${
+                          isDetailsExpanded ? "rotate-90" : ""
+                        }`}
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      data-testid="turn-summary-line"
+                      className="w-fit max-w-full inline-flex items-center gap-1.5 py-0.5 text-[12px] font-mono text-stone-600 dark:text-zinc-400"
+                    >
+                      <span>{turnSummary.label}</span>
+                    </div>
+                  )}
+
+                  {!isDetailsExpanded && stintMetrics?.pr && (
+                    <a
+                      data-testid="stint-pr-chip"
+                      href={stintMetrics.pr.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-700 hover:border-emerald-500 dark:bg-emerald-950/40 dark:border-emerald-500/60 dark:text-emerald-400 dark:hover:border-emerald-400 text-[11px] font-mono font-semibold"
+                    >
+                      <GitPullRequest className="h-3 w-3" aria-hidden="true" />
+                      <span>PR #{stintMetrics.pr.number}</span>
+                    </a>
+                  )}
                 </div>
               )}
-              {streamModel.showThinkingPlaceholder && (
+
+              {/* Failed actions stay immediately visible with reason even while collapsed */}
+              {suppressInlineStream && failedTraceRows.length > 0 && (
+                <div data-testid="turn-failed-actions" className="space-y-1.5">
+                  {failedTraceRows.map((row) => {
+                    const detailsText = extractTraceOutput(row.traceResult) || row.errorSummary;
+                    return (
+                      <div
+                        key={row.id}
+                        data-testid="turn-failed-action-row"
+                        className="rounded-xl border border-rose-300 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2 text-xs space-y-1"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertCircle
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 mt-0.5 text-rose-600 dark:text-rose-400 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-medium text-rose-800 dark:text-rose-200 break-words">
+                              {row.label}
+                            </span>
+                            {row.errorSummary && (
+                              <p className="mt-0.5 text-[11px] font-mono text-rose-700 dark:text-rose-300 break-words">
+                                {row.errorSummary}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {detailsText && detailsText !== row.errorSummary && (
+                          <details className="pl-5 text-[11px]">
+                            <summary className="cursor-pointer select-none font-mono text-rose-700 dark:text-rose-400 hover:underline">
+                              Output
+                            </summary>
+                            <pre className="mt-1 max-h-48 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-black p-2 font-mono text-[11px] text-rose-800 dark:text-rose-300 break-words">
+                              {detailsText}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {streamModel.showThinkingPlaceholder && !suppressInlineStream && (
                 <ThinkingPreviewBlock
                   thought={undefined}
                   isStreaming={true}
                   hasContent={streamModel.hasSummaryContent}
                 />
               )}
-              {streamModel.showStream && (
-                <ActivityTimeline
-                  traces={streamModel.traces}
-                  thinkingSegments={streamModel.thinkingSegments}
-                  roundNarrations={streamModel.roundNarrations}
-                  roundGenerationMs={streamModel.roundGenerationMs}
-                  streamEvents={streamModel.streamEvents}
-                  persistedDiffs={m.diffs}
-                  planProse={streamModel.planProse}
-                  milestones={streamModel.milestones}
-                  milestoneGoal={isTaskHostMessage && activeTask ? activeTask.goal : undefined}
-                  taskStatusLabel={streamModel.taskStatusLabel}
-                  isStreaming={streamModel.isStreaming}
-                  hasContent={streamModel.hasSummaryContent}
-                  onOpenCanvasDiff={onOpenCanvasDiff}
-                />
-              )}
+
+              {!suppressInlineStream &&
+                (streamModel.showStream || (isDetailsExpanded && streamModel.stintInput)) && (
+                  <div
+                    data-testid={showCollapsedTurnSummary ? "turn-summary-details" : undefined}
+                    className={
+                      showCollapsedTurnSummary
+                        ? "ml-2 pl-3 border-l border-stone-200 dark:border-zinc-800 space-y-2.5"
+                        : "space-y-2"
+                    }
+                  >
+                    {streamModel.showStream && (
+                      <ActivityTimeline
+                        traces={streamModel.traces}
+                        thinkingSegments={streamModel.thinkingSegments}
+                        roundNarrations={streamModel.roundNarrations}
+                        roundGenerationMs={streamModel.roundGenerationMs}
+                        streamEvents={streamModel.streamEvents}
+                        persistedDiffs={m.diffs}
+                        planProse={streamModel.planProse}
+                        milestones={streamModel.milestones}
+                        milestoneGoal={
+                          isTaskHostMessage && activeTask ? activeTask.goal : undefined
+                        }
+                        taskStatusLabel={streamModel.taskStatusLabel}
+                        isStreaming={streamModel.isStreaming}
+                        hasContent={streamModel.hasSummaryContent}
+                        onOpenCanvasDiff={onOpenCanvasDiff}
+                      />
+                    )}
+                    {showCollapsedTurnSummary && isDetailsExpanded && streamModel.stintInput && (
+                      <StintCard {...streamModel.stintInput} />
+                    )}
+                  </div>
+                )}
+
               {isTaskHostMessage && activeTask && (
                 <TaskTimelineControls
                   task={activeTask}
@@ -487,31 +735,63 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   {renderedContent ? (
                     <div
                       data-testid="assistant-summary-content"
-                      className="text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
+                      className="w-full min-w-0 text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
                     >
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
+                        urlTransform={sanitizeMarkdownUrl}
                         components={{
+                          pre: ({ children }) => <>{children}</>,
+                          a: ({ href, children }) => {
+                            const safeHref = sanitizeMarkdownUrl(href ?? "");
+                            if (!safeHref) {
+                              return <span>{children}</span>;
+                            }
+                            const external = isExternalHttpUrl(safeHref);
+                            return (
+                              <a
+                                href={safeHref}
+                                {...(external
+                                  ? { target: "_blank", rel: "noopener noreferrer" }
+                                  : {})}
+                                className="inline text-emerald-700 dark:text-emerald-400 underline underline-offset-2 decoration-emerald-500/50 hover:text-emerald-800 dark:hover:text-emerald-300 hover:decoration-emerald-400 transition-colors break-words [overflow-wrap:anywhere]"
+                              >
+                                {children}
+                              </a>
+                            );
+                          },
+                          img: ({ src, alt }) => {
+                            const safeSrc = sanitizeMarkdownUrl(typeof src === "string" ? src : "");
+                            if (!safeSrc) return null;
+                            return (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={safeSrc}
+                                alt={alt || ""}
+                                loading="lazy"
+                                className="max-w-full h-auto rounded-xl border border-slate-200 dark:border-zinc-800 my-2"
+                              />
+                            );
+                          },
                           code: ({
-                            inline,
                             className,
                             children,
                             ...props
-                          }: React.ComponentPropsWithoutRef<"code"> & {
-                            inline?: boolean;
-                          }) => {
-                            const match = /language-(\w+)/.exec(className || "");
-                            const codeString = String(children).replace(/\n$/, "");
-                            const isSvg = isSvgCode(codeString, match ? match[1] : undefined);
-                            if (!inline && (match || codeString.includes("\n") || isSvg)) {
+                          }: React.ComponentPropsWithoutRef<"code">) => {
+                            const lang = extractLanguageFromClassName(className);
+                            const rawText = extractNodeText(children);
+                            const codeString = rawText.replace(/\n$/, "");
+                            const isSvg = isSvgCode(codeString, lang);
+                            const isBlock = Boolean(lang || rawText.includes("\n") || isSvg);
+                            if (isBlock) {
                               return (
                                 <CodeBlock
-                                  language={match ? match[1] : isSvg ? "svg" : "bash"}
+                                  language={lang ?? (isSvg ? "svg" : undefined)}
                                   code={codeString}
                                 />
                               );
                             }
-                            if (inline && isSvgFilePath(codeString)) {
+                            if (isSvgFilePath(codeString)) {
                               return (
                                 <SvgFileLink href={resolveSvgUrl(codeString)} rawHref={codeString}>
                                   {children}
@@ -520,7 +800,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                             }
                             return (
                               <code
-                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-emerald-700 dark:text-emerald-400 font-mono text-xs border border-slate-200 dark:border-zinc-700 break-all max-w-full"
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 font-mono text-xs border border-slate-200 dark:border-zinc-700 break-words [overflow-wrap:anywhere] max-w-full"
                                 {...props}
                               >
                                 {children}
@@ -545,41 +825,86 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                               {children}
                             </ol>
                           ),
-                          li: ({ children }) => <li className="leading-[1.6]">{children}</li>,
+                          li: ({ children, className }) => {
+                            const isTaskItem =
+                              typeof className === "string" && className.includes("task-list-item");
+                            return (
+                              <li
+                                className={
+                                  isTaskItem
+                                    ? "leading-[1.6] list-none -ml-5 flex items-start gap-2"
+                                    : "leading-[1.6]"
+                                }
+                              >
+                                {children}
+                              </li>
+                            );
+                          },
+                          input: ({ type, checked }) => {
+                            if (type !== "checkbox") return null;
+                            return (
+                              <input
+                                type="checkbox"
+                                checked={Boolean(checked)}
+                                readOnly
+                                disabled
+                                className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 dark:border-zinc-600 accent-emerald-600 dark:accent-emerald-400"
+                              />
+                            );
+                          },
                           blockquote: ({ children }) => (
-                            <blockquote className="border-l-4 border-emerald-500 bg-slate-50/80 dark:bg-zinc-900/60 pl-3.5 py-1.5 my-3 italic text-slate-700 dark:text-zinc-300 rounded-r-xl">
+                            <blockquote className="border-l-4 border-emerald-500 bg-slate-50/80 dark:bg-zinc-900/70 pl-3.5 pr-3 py-2 my-3 italic text-slate-700 dark:text-zinc-300 rounded-r-xl">
                               {children}
                             </blockquote>
                           ),
+                          hr: () => (
+                            <hr className="my-4 border-0 border-t border-slate-200 dark:border-zinc-800" />
+                          ),
+                          del: ({ children }) => (
+                            <del className="line-through text-slate-500 dark:text-zinc-400">
+                              {children}
+                            </del>
+                          ),
+                          strong: ({ children }) => (
+                            <strong className="font-semibold text-slate-950 dark:text-white">
+                              {children}
+                            </strong>
+                          ),
                           table: ({ children }) => (
-                            <div className="overflow-x-auto my-3 rounded-xl border border-slate-200 dark:border-zinc-800">
-                              <table className="min-w-full text-left text-xs divide-y divide-slate-200 dark:divide-zinc-800">
+                            <div
+                              tabIndex={0}
+                              role="region"
+                              aria-label="Table"
+                              data-testid="markdown-table-wrapper"
+                              className="w-full max-w-full overflow-x-auto overscroll-x-contain my-3 rounded-xl border border-slate-200 dark:border-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                            >
+                              <table className="min-w-full w-max sm:w-full border-collapse text-left text-xs">
                                 {children}
                               </table>
                             </div>
                           ),
                           thead: ({ children }) => (
-                            <thead className="bg-[#f4eff4] dark:bg-[#2b2930] text-slate-900 dark:text-zinc-100 font-semibold">
+                            <thead className="bg-[#f4eff4] dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 font-semibold border-b border-slate-200 dark:border-zinc-800">
                               {children}
                             </thead>
                           ),
                           tbody: ({ children }) => (
-                            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-zinc-900">
+                            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-black">
                               {children}
                             </tbody>
                           ),
                           tr: ({ children }) => (
-                            <tr className="hover:bg-slate-50/50 dark:hover:bg-zinc-850/50 transition-colors">
+                            <tr className="hover:bg-slate-50/70 dark:hover:bg-zinc-900/50 transition-colors">
                               {children}
                             </tr>
                           ),
                           th: ({ children }) => (
-                            <th className="px-3.5 py-2 font-semibold text-xs tracking-wider">
+                            <th className="px-3.5 py-2.5 font-semibold text-xs tracking-wide whitespace-nowrap">
                               {children}
                             </th>
                           ),
                           td: ({ children }) => (
-                            <td className="px-3.5 py-2 text-xs leading-relaxed text-slate-800 dark:text-zinc-200">
+                            <td className="px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 dark:text-zinc-200 align-top min-w-[6rem]">
                               {children}
                             </td>
                           ),
@@ -589,14 +914,29 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                             </h1>
                           ),
                           h2: ({ children }) => (
-                            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-3.5 mb-1.5">
+                            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-3.5 mb-1.5 first:mt-0">
                               {children}
                             </h2>
                           ),
                           h3: ({ children }) => (
-                            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-3 mb-1">
+                            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-3 mb-1 first:mt-0">
                               {children}
                             </h3>
+                          ),
+                          h4: ({ children }) => (
+                            <h4 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-2.5 mb-1">
+                              {children}
+                            </h4>
+                          ),
+                          h5: ({ children }) => (
+                            <h5 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 mt-2.5 mb-1">
+                              {children}
+                            </h5>
+                          ),
+                          h6: ({ children }) => (
+                            <h6 className="text-xs font-medium text-slate-600 dark:text-zinc-400 mt-2 mb-1">
+                              {children}
+                            </h6>
                           ),
                         }}
                       >
@@ -786,8 +1126,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
               </div>
             )}
 
-          {/* Unified closing stint card attachment for all settled turns */}
-          {streamModel.stintInput && <StintCard {...streamModel.stintInput} />}
+          {/* Diff Cards stay visible when expanded or standalone */}
 
           {/* Partial output stopped indicator */}
           {m.isStopped && (

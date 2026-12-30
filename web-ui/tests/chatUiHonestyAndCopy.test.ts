@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import React from "react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
+import { GlobalWindow } from "happy-dom";
 import fs from "node:fs";
 import path from "node:path";
 import { formatHumanReadableTrace } from "../lib/chatUtils";
@@ -97,7 +99,7 @@ describe("FIX A — Tool-Card Tier Badge Honesty Suite", () => {
     assert.equal(hUnknown.badge, "sandbox");
   });
 
-  it("ChatStream renders honest ActivityTimeline rows for host, workspace, web, and sandbox tool traces", () => {
+  it("ChatStream renders honest ActivityTimeline rows for host, workspace, web, and sandbox tool traces", async () => {
     const messages: Record<string, unknown>[] = [
       {
         id: "msg-mixed-traces-1",
@@ -139,27 +141,67 @@ describe("FIX A — Tool-Card Tier Badge Honesty Suite", () => {
       },
     ];
 
-    const html = renderToString(
-      React.createElement(ChatStreamComponent, {
-        onTracesUpdate: () => {},
-        activeModel: "qwen3.8:27b-q3_k_m",
-        reasoningEffort: "medium",
-        messages,
-      })
+    const win = new GlobalWindow();
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
+      true;
+    globalThis.window = win as unknown as Window & typeof globalThis;
+    globalThis.document = win.document as unknown as Document;
+    const container = win.document.createElement("div") as unknown as HTMLDivElement;
+    win.document.body.appendChild(
+      container as unknown as Parameters<typeof win.document.body.appendChild>[0]
     );
+    const root = createRoot(container);
 
-    // Each trace renders once in the single ActivityTimeline with honest verb-first labels
-    assert.ok(html.includes('aria-label="Tool: host_list_dir"'), "Host tool row rendered");
-    assert.ok(
-      html.includes('aria-label="Tool: workspace_read_file"'),
-      "Workspace tool row rendered"
-    );
-    assert.ok(html.includes("Read README.md"), "Workspace read target rendered");
-    assert.ok(html.includes('aria-label="Tool: search_web"'), "Web search tool row rendered");
-    assert.ok(
-      html.includes('aria-label="Tool: execute_sandboxed_python"'),
-      "Sandbox python tool row rendered"
-    );
+    try {
+      await act(async () => {
+        root.render(
+          React.createElement(ChatStreamComponent, {
+            onTracesUpdate: () => {},
+            activeModel: "qwen3.8:27b-q3_k_m",
+            reasoningEffort: "medium",
+            messages,
+          })
+        );
+      });
+
+      // Completed turns start collapsed to one quiet summary line per turn
+      const toggles = Array.from(
+        container.querySelectorAll('[data-testid="turn-summary-toggle"]')
+      ) as HTMLButtonElement[];
+      assert.equal(toggles.length, 2, "Each completed turn renders one quiet summary toggle");
+      assert.ok(toggles[0].textContent?.includes("2 actions"));
+      assert.ok(toggles[1].textContent?.includes("2 actions"));
+      assert.equal(
+        container.querySelectorAll('[data-testid="stream-tool-card"]').length,
+        0,
+        "Per-command rows stay collapsed until expanded"
+      );
+
+      // Expand both turns to verify honest verb-first ActivityTimeline labels inside
+      await act(async () => {
+        toggles.forEach((btn) => btn.click());
+      });
+
+      const html = container.innerHTML;
+      assert.ok(html.includes('aria-label="Tool: host_list_dir"'), "Host tool row rendered");
+      assert.ok(
+        html.includes('aria-label="Tool: workspace_read_file"'),
+        "Workspace tool row rendered"
+      );
+      assert.ok(html.includes("Read README.md"), "Workspace read target rendered");
+      assert.ok(html.includes('aria-label="Tool: search_web"'), "Web search tool row rendered");
+      assert.ok(
+        html.includes('aria-label="Tool: execute_sandboxed_python"'),
+        "Sandbox python tool row rendered"
+      );
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      const g = globalThis as unknown as Partial<Record<"window" | "document", unknown>>;
+      delete g.window;
+      delete g.document;
+    }
   });
 });
 

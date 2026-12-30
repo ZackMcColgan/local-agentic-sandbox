@@ -44,13 +44,17 @@ describe("UI-052 — DiffViewer and inline code chips prevent mobile horizontal 
     );
   });
 
-  it("ChatStream inline code chips wrap long tokens with break-all", () => {
+  it("ChatStream inline code chips wrap long tokens without horizontal overflow", () => {
     const idx = chatStream.indexOf(
-      "bg-slate-100 dark:bg-zinc-800 text-emerald-700 dark:text-emerald-400 font-mono text-xs"
+      "bg-slate-100 dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 font-mono text-xs"
     );
     assert.ok(idx >= 0, "inline code className found");
     const line = chatStream.slice(idx, idx + 200);
-    assert.ok(line.includes("break-all"), "inline code chip should include break-all");
+    assert.ok(
+      line.includes("break-all") ||
+        (line.includes("break-words") && line.includes("[overflow-wrap:anywhere]")),
+      "inline code chip should wrap long tokens to prevent horizontal overflow"
+    );
   });
 });
 

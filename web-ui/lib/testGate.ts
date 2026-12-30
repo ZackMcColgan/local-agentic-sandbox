@@ -501,6 +501,32 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("components/chat/messageRender.tsx"),
     tests: ["tests/e2e/unifiedStreamParity.spec.ts"],
   },
+  {
+    match: (p) =>
+      p.includes("chatScrollTraces.spec.ts") ||
+      p.includes("lib/autoFollow.ts") ||
+      p.includes("lib/stintDerivation.ts") ||
+      p.includes("components/ChatStream.tsx") ||
+      p.includes("components/chat/approvals.tsx") ||
+      p.includes("components/chat/messageRender.tsx"),
+    tests: ["tests/e2e/chatScrollTraces.spec.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/markdown.ts") ||
+      p.includes("markdownRichFormatting.test.ts") ||
+      p.includes("components/chat/messageRender.tsx") ||
+      p.includes("components/ArtifactRenderers.tsx"),
+    tests: ["tests/markdownRichFormatting.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("chatRichFormatting.spec.ts") ||
+      p.includes("lib/markdown.ts") ||
+      p.includes("components/chat/messageRender.tsx") ||
+      p.includes("components/ArtifactRenderers.tsx"),
+    tests: ["tests/e2e/chatRichFormatting.spec.ts"],
+  },
   // Unified task thread ActivityTimeline & server-driven stall state (2026-12-06)
   {
     match: (p) =>

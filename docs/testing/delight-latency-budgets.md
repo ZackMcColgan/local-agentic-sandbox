@@ -30,19 +30,19 @@ CI artifact: `delight-golden-path-artifacts` (`test-results/delight-latency.json
 
 ## 2026-12-30 Owner Screenshot Regression Lock
 
-| Regression Name                                                | Source PR                                 | Status on `develop`                                      | Coverage                                                   |
-| -------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
-| `REGRESSION_2026_12_30_0232_CT_BROWSER_PERMISSION_CALM`        | PR #340 (merged)                          | Active                                                   | `delightRegressions.test.ts` + `delightGoldenPath.spec.ts` |
-| `REGRESSION_2026_12_30_1020_CT_TAINT_READONLY_INSPECTION`      | PR #342 (merged)                          | Active                                                   | `delightRegressions.test.ts`                               |
-| `REGRESSION_2026_12_30_1025_CT_HARD_ROUND_CAP_40`              | PR #343 (merged)                          | Active                                                   | `delightRegressions.test.ts` + `delightGoldenPath.spec.ts` |
-| `REGRESSION_2026_12_30_1025_CT_SYNTHESIS_EMPTY_DEAD_END`       | PR #343 (merged)                          | Active                                                   | `delightRegressions.test.ts`                               |
-| `REGRESSION_2026_12_30_1108_CT_REPETITION_LOOP_ROUNDS_1`       | PR #343 (merged)                          | Active                                                   | `delightRegressions.test.ts`                               |
-| `REGRESSION_2026_12_30_1101_CT_SCROLL_YANK_AND_APPROVED_LINES` | PR #344 (open)                            | Active baseline + `test.fixme` for PR #344-only contract | `delightGoldenPath.spec.ts`                                |
-| `GOLDEN_PATH_TEMP_CHAT_NOT_PERSISTED`                          | `feat/temp-mode-thread-delete` (parallel) | `test.fixme` until branch merges                         | `delightGoldenPath.spec.ts`                                |
+| Regression Name                                                | Source PR                                 | Status on `develop`              | Coverage                                                   |
+| -------------------------------------------------------------- | ----------------------------------------- | -------------------------------- | ---------------------------------------------------------- |
+| `REGRESSION_2026_12_30_0232_CT_BROWSER_PERMISSION_CALM`        | PR #340 (merged)                          | Active                           | `delightRegressions.test.ts` + `delightGoldenPath.spec.ts` |
+| `REGRESSION_2026_12_30_1020_CT_TAINT_READONLY_INSPECTION`      | PR #342 (merged)                          | Active                           | `delightRegressions.test.ts`                               |
+| `REGRESSION_2026_12_30_1025_CT_HARD_ROUND_CAP_40`              | PR #343 (merged)                          | Active                           | `delightRegressions.test.ts` + `delightGoldenPath.spec.ts` |
+| `REGRESSION_2026_12_30_1025_CT_SYNTHESIS_EMPTY_DEAD_END`       | PR #343 (merged)                          | Active                           | `delightRegressions.test.ts`                               |
+| `REGRESSION_2026_12_30_1108_CT_REPETITION_LOOP_ROUNDS_1`       | PR #343 (merged)                          | Active                           | `delightRegressions.test.ts`                               |
+| `REGRESSION_2026_12_30_1101_CT_SCROLL_YANK_AND_APPROVED_LINES` | PR #344 (this branch)                     | Active                           | `delightGoldenPath.spec.ts`                                |
+| `GOLDEN_PATH_TEMP_CHAT_NOT_PERSISTED`                          | `feat/temp-mode-thread-delete` (parallel) | `test.fixme` until branch merges | `delightGoldenPath.spec.ts`                                |
 
-Once PR #344 and `feat/temp-mode-thread-delete` merge into `develop`, remove the
-corresponding `test.fixme` markers in `web-ui/tests/e2e/delightGoldenPath.spec.ts`
-so those assertions enforce unconditionally.
+Once `feat/temp-mode-thread-delete` merges into `develop`, remove the
+corresponding `test.fixme` marker in `web-ui/tests/e2e/delightGoldenPath.spec.ts`
+so that assertion enforces unconditionally.
 
 ## Screenshot Baselines
 

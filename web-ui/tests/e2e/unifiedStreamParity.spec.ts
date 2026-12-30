@@ -170,6 +170,11 @@ test.describe("Unified conversational stream — mobile parity, live updates, st
 
     // Measure chat thread stream components on 390px mobile
     await page.goto("/?thread=thread-e2e-parity-chat");
+    const chatSummaryToggle = page.getByTestId("turn-summary-toggle").last();
+    await expect(chatSummaryToggle).toBeVisible();
+    await expect(chatSummaryToggle).toHaveAttribute("aria-expanded", "false");
+    await chatSummaryToggle.click();
+
     const chatStream = page.getByTestId("activity-timeline");
     await expect(chatStream).toBeVisible();
     await expect(chatStream).toHaveAttribute("data-stream-surface", "unified");
@@ -188,6 +193,11 @@ test.describe("Unified conversational stream — mobile parity, live updates, st
 
     // Measure launchTask thread stream components on 390px mobile
     await page.goto("/?thread=thread-e2e-parity-task");
+    const taskSummaryToggle = page.getByTestId("turn-summary-toggle").last();
+    await expect(taskSummaryToggle).toBeVisible();
+    await expect(taskSummaryToggle).toHaveAttribute("aria-expanded", "false");
+    await taskSummaryToggle.click();
+
     const taskStream = page.getByTestId("activity-timeline");
     await expect(taskStream).toBeVisible();
     await expect(taskStream).toHaveAttribute("data-stream-surface", "unified");

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, ChevronRight, Clock, Loader2, X } from "lucide-react";
 import type { UiHostApproval } from "../ChatStream";
 import { formatApprovalPresentation } from "@/lib/browserLiveView";
@@ -14,6 +14,75 @@ export interface HostApprovalsPanelProps {
   ) => void;
   onDismiss?: (id: string) => void;
   compact?: boolean;
+}
+
+export interface ResolvedApprovalsSummary {
+  label: string;
+  approvedCount: number;
+  deniedCount: number;
+  expiredCount: number;
+  isAllApproved: boolean;
+}
+
+function summarizeApprovalTarget(approval: UiHostApproval): string {
+  return String(
+    approval.targetDomain ||
+      approval.elementName ||
+      approval.args?.path ||
+      approval.args?.command ||
+      approval.targetUrl ||
+      approval.args?.url ||
+      approval.tool
+  );
+}
+
+export function formatResolvedApprovalsSummary(
+  items: Array<{ approval: UiHostApproval; effectiveStatus: "executed" | "denied" | "expired" }>
+): ResolvedApprovalsSummary {
+  let approvedCount = 0;
+  let deniedCount = 0;
+  let expiredCount = 0;
+  for (const item of items) {
+    if (item.effectiveStatus === "executed") approvedCount += 1;
+    else if (item.effectiveStatus === "denied") deniedCount += 1;
+    else expiredCount += 1;
+  }
+
+  const total = items.length;
+  const isAllApproved = total > 0 && approvedCount === total;
+
+  if (isAllApproved) {
+    return {
+      label: total === 1 ? "1 action · approved" : `${total} actions · all approved`,
+      approvedCount,
+      deniedCount,
+      expiredCount,
+      isAllApproved: true,
+    };
+  }
+
+  if (total === 1 && expiredCount === 1) {
+    return {
+      label: `Expired · ${summarizeApprovalTarget(items[0].approval)}`,
+      approvedCount,
+      deniedCount,
+      expiredCount,
+      isAllApproved: false,
+    };
+  }
+
+  const parts: string[] = [];
+  if (approvedCount > 0) parts.push(`${approvedCount} approved`);
+  if (deniedCount > 0) parts.push(`${deniedCount} declined`);
+  if (expiredCount > 0) parts.push(`${expiredCount} expired`);
+
+  return {
+    label: `${total} ${total === 1 ? "action" : "actions"} · ${parts.join(" · ")}`,
+    approvedCount,
+    deniedCount,
+    expiredCount,
+    isAllApproved: false,
+  };
 }
 
 function formatCountdown(remainingMs: number): string {
@@ -31,6 +100,7 @@ export function HostApprovalsPanel({
   compact = false,
 }: HostApprovalsPanelProps) {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [isResolvedExpanded, setIsResolvedExpanded] = useState(false);
 
   const hasLiveCountdown = approvals.some(
     (a) => a.status === "pending" && typeof a.expiresAt === "number" && a.expiresAt > nowMs
@@ -42,19 +112,184 @@ export function HostApprovalsPanel({
     return () => clearInterval(timer);
   }, [hasLiveCountdown]);
 
-  if (approvals.length === 0) return null;
+  const pendingItems: UiHostApproval[] = [];
+  const failedItems: UiHostApproval[] = [];
+  const resolvedItems: Array<{
+    approval: UiHostApproval;
+    effectiveStatus: "executed" | "denied" | "expired";
+  }> = [];
 
-  const rendered = approvals
-    .map((approval) => {
-      const isExpiredPending =
-        approval.status === "pending" &&
-        typeof approval.expiresAt === "number" &&
-        approval.expiresAt <= nowMs;
-      const isPending = approval.status === "pending" && !isExpiredPending;
-      const effectiveStatus = isExpiredPending ? "expired" : approval.status;
-      const isBrowserTool = String(approval.tool || "").startsWith("browser_");
+  for (const approval of approvals) {
+    const isExpiredPending =
+      approval.status === "pending" &&
+      typeof approval.expiresAt === "number" &&
+      approval.expiresAt <= nowMs;
+    const isPending = approval.status === "pending" && !isExpiredPending;
+    const effectiveStatus = isExpiredPending ? "expired" : approval.status;
+    const isBrowserTool = String(approval.tool || "").startsWith("browser_");
 
-      if (isPending) {
+    if (isPending) {
+      pendingItems.push(approval);
+      continue;
+    }
+
+    // Resolved browser approvals disappear cleanly (zero permanent EXECUTED blocks in chat).
+    if (isBrowserTool && effectiveStatus === "executed") {
+      continue;
+    }
+
+    if (effectiveStatus === "error") {
+      failedItems.push(approval);
+      continue;
+    }
+
+    if (
+      effectiveStatus === "executed" ||
+      effectiveStatus === "denied" ||
+      effectiveStatus === "expired"
+    ) {
+      resolvedItems.push({ approval, effectiveStatus });
+    }
+  }
+
+  // Auto-collapse resolved receipts whenever new actions finish.
+  const prevResolvedCountRef = useRef(resolvedItems.length);
+  useEffect(() => {
+    if (resolvedItems.length > prevResolvedCountRef.current) {
+      setIsResolvedExpanded(false);
+    }
+    prevResolvedCountRef.current = resolvedItems.length;
+  }, [resolvedItems.length]);
+
+  if (pendingItems.length === 0 && failedItems.length === 0 && resolvedItems.length === 0) {
+    return null;
+  }
+
+  const resolvedSummary =
+    resolvedItems.length > 0 ? formatResolvedApprovalsSummary(resolvedItems) : null;
+
+  return (
+    <div className="w-full max-w-[840px] space-y-2.5">
+      {/* Collapsed single quiet summary line for resolved non-browser approvals */}
+      {resolvedSummary && (
+        <div className="w-full" data-testid="host-approval-summary">
+          <button
+            type="button"
+            data-testid="host-approval-summary-toggle"
+            aria-expanded={isResolvedExpanded}
+            onClick={() => setIsResolvedExpanded((v) => !v)}
+            className="w-fit max-w-full min-h-[44px] sm:min-h-[36px] inline-flex items-center gap-1.5 px-1 py-1 rounded-lg text-xs text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-500"
+          >
+            {resolvedSummary.isAllApproved ? (
+              <Check
+                className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+            ) : resolvedSummary.expiredCount > 0 && resolvedSummary.approvedCount === 0 ? (
+              <Clock
+                className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+                aria-hidden="true"
+              />
+            ) : (
+              <X
+                className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate font-mono text-[12px]">{resolvedSummary.label}</span>
+            <ChevronRight
+              className={`h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400 transition-transform duration-150 ${
+                isResolvedExpanded ? "rotate-90" : ""
+              }`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {isResolvedExpanded && (
+            <div
+              data-testid="host-approval-summary-details"
+              className="mt-1 ml-2 pl-3 border-l border-stone-200 dark:border-zinc-800 space-y-1"
+            >
+              {resolvedItems.map(({ approval, effectiveStatus }) => {
+                const summaryTarget = summarizeApprovalTarget(approval);
+                const statusLabel =
+                  effectiveStatus === "executed"
+                    ? "Approved"
+                    : effectiveStatus === "denied"
+                      ? "Declined"
+                      : "Expired";
+
+                return (
+                  <div
+                    key={approval.id}
+                    data-testid="host-approval-receipt"
+                    className="w-full flex items-center gap-2 py-0.5 text-xs text-stone-600 dark:text-zinc-400"
+                  >
+                    {effectiveStatus === "executed" ? (
+                      <Check
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                    ) : effectiveStatus === "expired" ? (
+                      <Clock
+                        className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <X
+                        className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="font-medium text-stone-700 dark:text-zinc-300 shrink-0">
+                      {statusLabel}
+                    </span>
+                    <span className="truncate font-mono text-[11px]">{summaryTarget}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Failed actions stay immediately visible with reason */}
+      {failedItems.map((approval) => {
+        const summaryTarget = summarizeApprovalTarget(approval);
+        return (
+          <div
+            key={approval.id}
+            data-testid="host-approval-receipt"
+            role="status"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle
+                className="h-3.5 w-3.5 shrink-0 text-rose-700 dark:text-rose-300"
+                aria-hidden="true"
+              />
+              <span className="font-semibold shrink-0">Failed</span>
+              <span className="truncate text-rose-700 dark:text-rose-300">
+                {approval.error || summaryTarget}
+              </span>
+            </div>
+            {onDismiss && (
+              <button
+                type="button"
+                onClick={() => onDismiss(approval.id)}
+                aria-label="Dismiss failure notice"
+                className="min-h-[44px] min-w-[44px] -my-2 -mr-1.5 inline-flex items-center justify-center rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        );
+      })}
+
+      {/* Plain approval card(s) only when paused for decision */}
+      {pendingItems.map((approval) => {
+        const isBrowserTool = String(approval.tool || "").startsWith("browser_");
         const copy = formatApprovalPresentation(approval);
         const remainingMs =
           typeof approval.expiresAt === "number" ? Math.max(0, approval.expiresAt - nowMs) : null;
@@ -72,7 +307,7 @@ export function HostApprovalsPanel({
             key={approval.id}
             data-testid="host-approval-card"
             aria-label={copy.title}
-            className={`w-full rounded-2xl border border-stone-200 dark:border-white/[0.11] bg-stone-50 dark:bg-zinc-900 shadow-sm ${
+            className={`w-full rounded-2xl border border-stone-200 dark:border-white/[0.11] bg-stone-50 dark:bg-[#0e0e12] shadow-sm ${
               compact ? "p-3.5 space-y-3" : "p-4 sm:p-5 space-y-3.5"
             }`}
           >
@@ -152,7 +387,7 @@ export function HostApprovalsPanel({
                 className={
                   isBrowserTool
                     ? "group text-xs"
-                    : "group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black/60 text-xs"
+                    : "group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black text-xs"
                 }
               >
                 <summary
@@ -273,96 +508,7 @@ export function HostApprovalsPanel({
             )}
           </section>
         );
-      }
-
-      // Resolved browser approvals disappear cleanly (zero permanent EXECUTED blocks in chat).
-      if (isBrowserTool && effectiveStatus === "executed") {
-        return null;
-      }
-
-      const summaryTarget = String(
-        approval.targetDomain ||
-          approval.elementName ||
-          approval.args?.path ||
-          approval.args?.command ||
-          approval.targetUrl ||
-          approval.args?.url ||
-          approval.tool
-      );
-
-      // Honest failure row
-      if (effectiveStatus === "error") {
-        return (
-          <div
-            key={approval.id}
-            data-testid="host-approval-receipt"
-            role="status"
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle
-                className="h-3.5 w-3.5 shrink-0 text-rose-700 dark:text-rose-300"
-                aria-hidden="true"
-              />
-              <span className="font-semibold shrink-0">Failed</span>
-              <span className="truncate text-rose-700 dark:text-rose-300">
-                {approval.error || summaryTarget}
-              </span>
-            </div>
-            {onDismiss && (
-              <button
-                type="button"
-                onClick={() => onDismiss(approval.id)}
-                aria-label="Dismiss failure notice"
-                className="min-h-[44px] min-w-[44px] -my-2 -mr-1.5 inline-flex items-center justify-center rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        );
-      }
-
-      // Collapsed single-line quiet status row (approved host action / declined / expired — NEVER "EXECUTED" block)
-      const statusLabel =
-        effectiveStatus === "executed"
-          ? "Approved"
-          : effectiveStatus === "denied"
-            ? "Declined"
-            : "Expired";
-
-      return (
-        <div
-          key={approval.id}
-          data-testid="host-approval-receipt"
-          className="w-full flex items-center gap-2 px-1 py-0.5 text-xs text-stone-600 dark:text-zinc-400"
-        >
-          {effectiveStatus === "executed" ? (
-            <Check
-              className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
-              aria-hidden="true"
-            />
-          ) : effectiveStatus === "expired" ? (
-            <Clock
-              className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
-              aria-hidden="true"
-            />
-          ) : (
-            <X
-              className="h-3.5 w-3.5 shrink-0 text-stone-600 dark:text-zinc-400"
-              aria-hidden="true"
-            />
-          )}
-          <span className="font-medium text-stone-700 dark:text-zinc-300 shrink-0">
-            {statusLabel}
-          </span>
-          <span className="truncate font-mono text-[11px]">{summaryTarget}</span>
-        </div>
-      );
-    })
-    .filter(Boolean);
-
-  if (rendered.length === 0) return null;
-
-  return <div className="w-full max-w-[840px] space-y-2.5">{rendered}</div>;
+      })}
+    </div>
+  );
 }

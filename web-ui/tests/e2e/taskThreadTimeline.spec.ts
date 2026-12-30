@@ -313,6 +313,12 @@ test.describe("Task thread unified ActivityTimeline & server stall-state accepta
 
     await page.goto("/?thread=thread-e2e-resumed-1");
 
+    const summaryToggle = page.getByTestId("turn-summary-toggle").last();
+    await expect(summaryToggle).toBeVisible();
+    await expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("stint-pr-chip")).toContainText("PR #305");
+
+    await summaryToggle.click();
     await expect(page.getByTestId("activity-timeline")).toBeVisible();
     await expect(page.getByTestId("timeline-milestone-checklist")).toBeVisible();
     await expect(page.getByTestId("stint-card")).toBeVisible();

@@ -646,13 +646,16 @@ test.describe("Delight Program Rung 1 — Golden-Path E2E (Phone Portrait Primar
     await page.goto("/");
     await page.waitForSelector("header");
 
-    const groupToggle = page.getByTestId("timeline-group-toggle").first();
-    await expect(groupToggle).toBeVisible();
-    await expect(groupToggle).toHaveAttribute("aria-expanded", "false");
+    const summaryToggle = page.getByTestId("turn-summary-toggle").first();
+    await expect(summaryToggle).toBeVisible();
+    await expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByTestId("activity-timeline")).toHaveCount(0);
     await captureBaseline(page, "delight-traces-collapsed-dark.png", testInfo.project.name);
 
-    await groupToggle.click();
-    await expect(groupToggle).toHaveAttribute("aria-expanded", "true");
+    await summaryToggle.click();
+    await expect(summaryToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("turn-summary-details")).toBeVisible();
+    await expect(page.getByTestId("activity-timeline")).toBeVisible();
     await captureBaseline(page, "delight-traces-expanded-dark.png", testInfo.project.name);
   });
 
@@ -908,13 +911,192 @@ test.describe("Delight Program Rung 1 — Golden-Path E2E (Phone Portrait Primar
     }
   });
 
-  // Pending parallel PRs — kept explicit with test.fixme so CI stays green on origin/develop
-  // and immediately flags what unlocks when PR #344 and feat/temp-mode-thread-delete merge.
-  test.fixme("REGRESSION_2026_12_30_1101_CT_SCROLL_YANK_AND_APPROVED_LINES: Latest pill while rapid-streaming + 11 approved lines collapse into one quiet line (pending PR #344 fix/chat-scroll-traces)", async () => {
-    // Unblock after PR #344 merges: assert live-follow-pill text is "Latest" while streaming,
-    // scrollTop remains pinned during tight ReadableStream bursts, and turn-summary-toggle
-    // collapses 11 resolved approvals into "11 actions · all approved".
+  test("REGRESSION_2026_12_30_1101_CT_SCROLL_YANK_AND_APPROVED_LINES: Latest pill while rapid-streaming + 11 approved lines collapse into one quiet line", async ({
+    page,
+  }) => {
+    await applyThemeInit(page, "dark");
+    const now = Date.now();
+    const threadId = "delight-reg-1101";
+
+    const longHistoryMessages = Array.from({ length: 14 }, (_, i) => ({
+      id: `reg-hist-${i}`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      content: `History section ${i + 1}: ${"Diagnostic baseline note for rapid-stream scroll check. ".repeat(4)}`,
+    }));
+
+    const thread = {
+      id: threadId,
+      title: "Scroll yank and 11 approved lines regression",
+      createdAt: new Date(now - 120_000).toISOString(),
+      updatedAt: new Date(now - 10_000).toISOString(),
+      messages: longHistoryMessages,
+    };
+
+    const elevenPending = Array.from({ length: 11 }, (_, idx) => ({
+      id: `reg-app-${idx + 1}`,
+      threadId,
+      tool: "host_run_powershell",
+      args: { command: `Get-Item approved-${idx + 1}.log` },
+      riskReason: "Read diagnostic file",
+      status: "pending",
+      createdAt: now - (20 - idx) * 1000,
+      expiresAt: now + 9 * 60_000,
+    }));
+
+    await setupStubbedEngineRoutes(page, { threads: [thread] });
+    await page.route("**/api/threads/*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ...thread, thread }),
+      });
+    });
+    await page.route("**/api/host/approvals**", async (route) => {
+      if (route.request().method() === "POST") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ success: true, status: "executed", result: { ok: true } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ approvals: elevenPending }),
+      });
+    });
+
+    await page.addInitScript(() => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/chat")) {
+          const bodyStr = typeof init?.body === "string" ? init.body : "";
+          if (bodyStr.includes("approvalContinuationId")) {
+            return new Response(
+              `data: ${JSON.stringify({ type: "done", content: "Action approved.", durationMs: 50 })}\n\n`,
+              {
+                status: 200,
+                headers: {
+                  "Content-Type": "text/event-stream",
+                  "Cache-Control": "no-cache",
+                },
+              }
+            );
+          }
+
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: "meta", model: "swift-15-27b-mtp", ts: Date.now() })}\n\n`
+                )
+              );
+              let i = 0;
+              const timer = window.setInterval(() => {
+                i += 1;
+                if (i <= 24) {
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: "token",
+                        content: `\n\nBurst ${i}: verifying scroll position stays pinned during rapid streaming.`,
+                        ts: Date.now(),
+                      })}\n\n`
+                    )
+                  );
+                } else {
+                  window.clearInterval(timer);
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        type: "done",
+                        content: "Rapid stream complete.",
+                        durationMs: 2400,
+                      })}\n\n`
+                    )
+                  );
+                  controller.close();
+                }
+              }, 100);
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/event-stream",
+              "Cache-Control": "no-cache",
+              Connection: "keep-alive",
+            },
+          });
+        }
+        return origFetch(input, init);
+      };
+    });
+
+    await page.goto("/");
+    await page.waitForSelector("header");
+
+    // Approve all 11 pending non-browser actions and verify they collapse into one quiet line
+    const pendingCards = page.getByTestId("host-approval-card");
+    await expect(pendingCards).toHaveCount(11);
+    for (let remaining = 11; remaining > 0; remaining -= 1) {
+      await page.getByTestId("host-approve-btn").first().click();
+      await expect(pendingCards).toHaveCount(remaining - 1);
+    }
+
+    const approvalToggle = page.getByTestId("host-approval-summary-toggle");
+    await expect(approvalToggle).toBeVisible();
+    await expect(approvalToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(approvalToggle).toContainText("11 actions · all approved");
+    await expect(page.getByTestId("host-approval-receipt")).toHaveCount(0);
+
+    await approvalToggle.click();
+    await expect(approvalToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("host-approval-receipt")).toHaveCount(11);
+    await approvalToggle.click();
+    await expect(approvalToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Rapid streaming: scrolling up stays pinned and displays "Latest" pill
+    const composer = page.getByPlaceholder(/Ask anything|Message/i).first();
+    await composer.fill("Stream rapid output");
+    await composer.press("Enter");
+
+    await expect(page.getByTestId("stop-button")).toBeVisible();
+    await page.waitForTimeout(600);
+
+    const scroller = page.locator('[data-scroll-container="true"]');
+    const beforeScroll = await scroller.evaluate((el) => {
+      el.scrollTop = 180;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      return {
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+    });
+    expect(beforeScroll.scrollHeight).toBeGreaterThan(beforeScroll.clientHeight + 200);
+
+    const latestPill = page.getByTestId("live-follow-pill");
+    await expect(latestPill).toBeVisible({ timeout: 5000 });
+    await expect(latestPill).toContainText("Latest");
+
+    await page.waitForTimeout(700);
+    const afterWait = await scroller.evaluate((el) => ({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+    }));
+    expect(afterWait.scrollHeight).toBeGreaterThan(beforeScroll.scrollHeight);
+    expect(Math.abs(afterWait.scrollTop - beforeScroll.scrollTop)).toBeLessThanOrEqual(5);
+
+    await latestPill.click();
+    await expect(latestPill).toHaveCount(0, { timeout: 5000 });
   });
+
+  // Pending parallel branch — kept explicit with test.fixme until feat/temp-mode-thread-delete merges.
 
   test.fixme("GOLDEN_PATH_TEMP_CHAT_NOT_PERSISTED: temporary chat mode never persists to thread store, traces, or logs on refresh (pending feat/temp-mode-thread-delete)", async () => {
     // Unblock after feat/temp-mode-thread-delete merges: enable temporary chat toggle,

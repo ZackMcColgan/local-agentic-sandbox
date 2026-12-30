@@ -92,7 +92,12 @@ import { NowLineBar } from "./NowLineBar";
 import { ActivityTimeline } from "./ActivityTimeline";
 import { CanvasDiffSheet } from "./CanvasDiffSheet";
 import type { TimelineWriteDiff } from "../lib/activityTimeline";
-import { computeFollowState, shouldAutoScrollOnUpdate } from "../lib/autoFollow";
+import {
+  computeFollowState,
+  hasUserScrolledUp,
+  isUpwardTouchDrag,
+  shouldAutoScrollOnUpdate,
+} from "../lib/autoFollow";
 import { computeLiveTokPerSec } from "../lib/turnSpeed";
 export { UserMessageContent };
 import { HostApprovalsPanel } from "./chat/approvals";
@@ -727,6 +732,8 @@ export function ChatStream({
   const abortControllerRef = useRef<AbortController | null>(null);
   const isProgrammaticScrollRef = useRef(false);
   const isFollowPinnedRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const lastTouchYRef = useRef<number | null>(null);
   const programmaticScrollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const activeAssistantMsgIdRef = useRef<string | null>(null);
   const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
@@ -914,56 +921,96 @@ export function ChatStream({
     }
   };
 
-  useEffect(() => {
-    return () => {
-      if (programmaticScrollTimerRef.current) {
-        clearTimeout(programmaticScrollTimerRef.current);
-      }
-    };
+  const clearProgrammaticScrollGuard = useCallback(() => {
+    if (programmaticScrollTimerRef.current) {
+      clearTimeout(programmaticScrollTimerRef.current);
+      programmaticScrollTimerRef.current = null;
+    }
+    isProgrammaticScrollRef.current = false;
   }, []);
 
+  const disengageFollow = useCallback(() => {
+    clearProgrammaticScrollGuard();
+    isFollowPinnedRef.current = false;
+    setIsUserScrolledUp(true);
+  }, [clearProgrammaticScrollGuard]);
+
+  useEffect(() => {
+    return () => {
+      clearProgrammaticScrollGuard();
+    };
+  }, [clearProgrammaticScrollGuard]);
+
   const handleContainerScroll = () => {
-    if (isProgrammaticScrollRef.current) return;
     const el = chatContainerRef.current;
     if (!el) return;
+    const nextScrollTop = el.scrollTop;
     const { isAtBottom, shouldShowLivePill } = computeFollowState({
-      scrollTop: el.scrollTop,
+      scrollTop: nextScrollTop,
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
     });
+
+    if (isProgrammaticScrollRef.current) {
+      // Allow deliberate upward scroll to break immediately through any active
+      // programmatic scroll guard (prevents rapid streaming tokens from locking
+      // out trackpad, scrollbar drag, keyboard, or touch scroll-up).
+      if (hasUserScrolledUp(lastScrollTopRef.current, nextScrollTop) && !isAtBottom) {
+        lastScrollTopRef.current = nextScrollTop;
+        disengageFollow();
+      }
+      return;
+    }
+
+    lastScrollTopRef.current = nextScrollTop;
     isFollowPinnedRef.current = isAtBottom;
     setIsUserScrolledUp(shouldShowLivePill);
   };
 
   const handleContainerWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
-      isFollowPinnedRef.current = false;
-      setIsUserScrolledUp(true);
+      disengageFollow();
     }
   };
 
-  const handleContainerTouchMove = () => {
+  const handleContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    lastTouchYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleContainerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const el = chatContainerRef.current;
+    const currentY = e.touches[0]?.clientY;
+    if (typeof currentY === "number") {
+      const movedUpHistory = isUpwardTouchDrag(lastTouchYRef.current, currentY);
+      lastTouchYRef.current = currentY;
+      if (movedUpHistory) {
+        disengageFollow();
+        return;
+      }
+    }
     if (!el || isProgrammaticScrollRef.current) return;
     const distanceFromBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
     if (distanceFromBottom > 90) {
-      isFollowPinnedRef.current = false;
-      setIsUserScrolledUp(true);
+      disengageFollow();
     }
   };
 
+  const handleContainerTouchEnd = () => {
+    lastTouchYRef.current = null;
+  };
+
   const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
+    clearProgrammaticScrollGuard();
     isFollowPinnedRef.current = true;
     isProgrammaticScrollRef.current = true;
     setIsUserScrolledUp(false);
-    if (programmaticScrollTimerRef.current) {
-      clearTimeout(programmaticScrollTimerRef.current);
-    }
     programmaticScrollTimerRef.current = setTimeout(() => {
       isProgrammaticScrollRef.current = false;
+      programmaticScrollTimerRef.current = null;
     }, 600);
     if (chatContainerRef.current) {
       chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+      lastScrollTopRef.current = chatContainerRef.current.scrollTop;
     }
     scrollRef.current?.scrollIntoView({ behavior });
   };
@@ -995,12 +1042,16 @@ export function ChatStream({
         if (el) {
           isProgrammaticScrollRef.current = true;
           el.scrollTop = el.scrollHeight;
+          lastScrollTopRef.current = el.scrollTop;
+          // Clear on the next macrotask (never a rolling 50ms timer that starves
+          // user scroll events, and never an extra rAF competing with SSE batching).
           if (programmaticScrollTimerRef.current) {
             clearTimeout(programmaticScrollTimerRef.current);
           }
           programmaticScrollTimerRef.current = setTimeout(() => {
             isProgrammaticScrollRef.current = false;
-          }, 50);
+            programmaticScrollTimerRef.current = null;
+          }, 0);
         } else {
           scrollRef.current?.scrollIntoView({ behavior: "auto" });
         }
@@ -3227,7 +3278,10 @@ export function ChatStream({
             ref={chatContainerRef}
             onScroll={handleContainerScroll}
             onWheel={handleContainerWheel}
+            onTouchStart={handleContainerTouchStart}
             onTouchMove={handleContainerTouchMove}
+            onTouchEnd={handleContainerTouchEnd}
+            onTouchCancel={handleContainerTouchEnd}
             data-scroll-container="true"
             className="flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
           >
@@ -3479,7 +3533,13 @@ export function ChatStream({
                 aria-label="Jump to bottom"
               >
                 <ArrowDown className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
-                <span>{isTurnLive ? "Live" : "Latest"}</span>
+                {isTurnLive && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                  />
+                )}
+                <span>Latest</span>
               </button>
             </div>
           )}

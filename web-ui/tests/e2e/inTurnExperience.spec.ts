@@ -156,6 +156,10 @@ for (const width of PHONE_WIDTHS) {
       await expect(nowLine).toBeVisible();
       await expect(page.getByTestId("live-activity-header")).toHaveCount(0);
 
+      const summaryToggle = page.getByTestId("turn-summary-toggle").last();
+      await expect(summaryToggle).toBeVisible();
+      await summaryToggle.click();
+
       const rows = page.getByTestId("timeline-row");
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toContainText("app.ts");
@@ -168,6 +172,7 @@ for (const width of PHONE_WIDTHS) {
 
       releaseDone();
       await expect(page.getByText("All done.")).toBeVisible();
+      await expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
       server.close();
     });
   });
@@ -234,6 +239,9 @@ for (const width of PHONE_WIDTHS) {
       const nowLine = page.getByTestId("header-now-line");
       await expect(nowLine).toBeVisible();
       await expect(page.getByTestId("now-line-action")).toBeVisible();
+      const summaryToggle = page.getByTestId("turn-summary-toggle").last();
+      await expect(summaryToggle).toBeVisible();
+      await summaryToggle.click();
       await expect(page.getByTestId("activity-timeline")).toBeVisible();
 
       releaseDone();
@@ -307,7 +315,10 @@ for (const width of PHONE_WIDTHS) {
       releaseDone();
       await expect(page.getByText("Finished P4.")).toBeVisible();
       await expect(page.getByTestId("now-line-action")).toContainText("Complete");
-      await expect(page.getByTestId("turn-done-chip")).toBeVisible();
+      const summaryToggle = page.getByTestId("turn-summary-toggle").last();
+      await expect(summaryToggle).toBeVisible();
+      await expect(summaryToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(summaryToggle).toContainText("1 action");
       server.close();
     });
   });
@@ -440,6 +451,9 @@ for (const width of PHONE_WIDTHS) {
       await expect(page.locator("body")).not.toContainText("formulating execution plan");
 
       releaseThought();
+      const summaryToggle = page.getByTestId("turn-summary-toggle").last();
+      await expect(summaryToggle).toBeVisible();
+      await summaryToggle.click();
       await expect(
         page.getByText("Checking the exact database schema before editing.")
       ).toBeVisible();
