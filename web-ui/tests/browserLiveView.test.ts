@@ -47,6 +47,7 @@ import {
   mapMouseButtonToCdp,
 } from "../lib/browserLiveView";
 import {
+  isAllowedLocalUiOrigin,
   issueLocalUiSessionToken,
   LOCAL_UI_SESSION_COOKIE_NAME,
   LOCAL_UI_SESSION_HEADER_NAME,
@@ -558,6 +559,217 @@ describe("Browser Live View — Unit & Auth / Privacy Guards", () => {
         })
       );
       assert.equal(checkRes.status, 200);
+    } finally {
+      if (prevSettingsDir === undefined) delete process.env.SETTINGS_DIR;
+      else process.env.SETTINGS_DIR = prevSettingsDir;
+      resetHostSettingsCache();
+      fs.rmSync(tmpSettings, { recursive: true, force: true });
+    }
+  });
+
+  it("allows LAN phone origin behind reverse proxy bridge while rejecting public, cross-site, and malformed origins", async () => {
+    const tmpSettings = fs.mkdtempSync(path.join(os.tmpdir(), "liveview-lan-origin-"));
+    const prevSettingsDir = process.env.SETTINGS_DIR;
+    process.env.SETTINGS_DIR = tmpSettings;
+    resetHostSettingsCache();
+    setHostSettings({ browserEnabled: true });
+
+    try {
+      const issued = issueLocalUiSessionToken();
+
+      // Exact LAN phone screenshot scenario: phone accesses http://192.168.50.254 via lan-bridge.js,
+      // which rewrites Host to 127.0.0.1:3001 while Origin stays http://192.168.50.254.
+      for (const secFetchSite of ["same-origin", "none", undefined] as const) {
+        const headers: Record<string, string> = {
+          host: "127.0.0.1:3001",
+          origin: "http://192.168.50.254",
+        };
+        if (secFetchSite !== undefined) {
+          headers["sec-fetch-site"] = secFetchSite;
+        }
+        const postRes = await postLiveSessionRoute(
+          new Request("http://127.0.0.1:3001/api/host/browser/live/session", {
+            method: "POST",
+            headers,
+          })
+        );
+        assert.equal(
+          postRes.status,
+          200,
+          `LAN origin with sec-fetch-site=${String(secFetchSite)} should be allowed`
+        );
+        const body = (await postRes.json()) as { authenticated: boolean; sessionToken: string };
+        assert.equal(body.authenticated, true);
+        assert.ok(body.sessionToken);
+
+        // Session token verification remains unchanged and required (401 without token)
+        const unauthReq = verifyLocalUiSessionRequest(
+          new Request("http://127.0.0.1:3001/api/host/browser/live/stream", { headers })
+        );
+        assert.equal(unauthReq.ok, false);
+        if (!unauthReq.ok) assert.equal(unauthReq.status, 401);
+
+        // Valid token/cookie passes for LAN origin + internal host
+        const authRes = await getLiveSessionRoute(
+          new Request("http://127.0.0.1:3001/api/host/browser/live/session", {
+            headers: {
+              ...headers,
+              cookie: `${LOCAL_UI_SESSION_COOKIE_NAME}=${encodeURIComponent(body.sessionToken)}`,
+            },
+          })
+        );
+        assert.equal(authRes.status, 200);
+      }
+
+      // Additional valid private/local origins behind internal Host
+      for (const origin of [
+        "https://192.168.50.254",
+        "http://192.168.50.254:3000",
+        "http://10.0.0.15:3000",
+        "http://172.16.0.10",
+        "http://100.64.0.5:3000",
+        "http://localhost:3000",
+        "http://[::1]:3000",
+      ]) {
+        const res = isAllowedLocalUiOrigin(
+          new Request("http://127.0.0.1:3001/api/host/browser/live/session", {
+            headers: {
+              host: "127.0.0.1:3001",
+              origin,
+              "sec-fetch-site": "same-origin",
+            },
+          })
+        );
+        assert.equal(res.ok, true, `Expected ${origin} -> 127.0.0.1:3001 to be allowed`);
+      }
+
+      // Reject public Origin, public Host, spoofed x-forwarded-host, cross-site/same-site, malformed, and non-HTTP origins
+      const rejectedCases: Array<{
+        label: string;
+        url: string;
+        headers: Record<string, string>;
+        expectedReason?: string;
+      }> = [
+        {
+          label: "public origin with internal host",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "https://evil.example",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Cross-origin live view requests are rejected.",
+        },
+        {
+          label: "public IP origin with internal host",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "http://8.8.8.8",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Cross-origin live view requests are rejected.",
+        },
+        {
+          label: "lookalike private prefix origin",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "http://192.168.50.254.evil.example",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Cross-origin live view requests are rejected.",
+        },
+        {
+          label: "public host with LAN origin",
+          url: "https://public.example.com/api/host/browser/live/session",
+          headers: {
+            host: "public.example.com",
+            origin: "http://192.168.50.254",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Browser live view is restricted to local UI sessions.",
+        },
+        {
+          label: "public host with spoofed x-forwarded-host",
+          url: "https://public.example.com/api/host/browser/live/session",
+          headers: {
+            host: "public.example.com",
+            "x-forwarded-host": "192.168.50.254",
+            origin: "http://192.168.50.254",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Browser live view is restricted to local UI sessions.",
+        },
+        {
+          label: "LAN origin with cross-site sec-fetch-site",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "http://192.168.50.254",
+            "sec-fetch-site": "cross-site",
+          },
+          expectedReason: "Cross-site live view requests are rejected.",
+        },
+        {
+          label: "LAN origin with same-site sec-fetch-site",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "http://192.168.50.254",
+            "sec-fetch-site": "same-site",
+          },
+          expectedReason: "Cross-site live view requests are rejected.",
+        },
+        {
+          label: "malformed Origin header",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "not-a-valid-origin",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Malformed Origin header.",
+        },
+        {
+          label: "opaque null Origin header",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "null",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Malformed Origin header.",
+        },
+        {
+          label: "non-HTTP(S) Origin scheme",
+          url: "http://127.0.0.1:3001/api/host/browser/live/session",
+          headers: {
+            host: "127.0.0.1:3001",
+            origin: "ftp://192.168.50.254",
+            "sec-fetch-site": "same-origin",
+          },
+          expectedReason: "Cross-origin live view requests are rejected.",
+        },
+      ];
+
+      for (const tc of rejectedCases) {
+        const res = verifyLocalUiSessionRequest(
+          new Request(tc.url, {
+            headers: {
+              ...tc.headers,
+              [LOCAL_UI_SESSION_HEADER_NAME]: issued.token,
+            },
+          })
+        );
+        assert.equal(res.ok, false, `Expected rejection for: ${tc.label}`);
+        if (!res.ok) {
+          assert.equal(res.status, 403, `Expected 403 for: ${tc.label}`);
+          if (tc.expectedReason) {
+            assert.equal(res.error, tc.expectedReason, `Unexpected reason for: ${tc.label}`);
+          }
+        }
+      }
     } finally {
       if (prevSettingsDir === undefined) delete process.env.SETTINGS_DIR;
       else process.env.SETTINGS_DIR = prevSettingsDir;
