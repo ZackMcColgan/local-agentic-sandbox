@@ -87,6 +87,8 @@ export interface HostApprovalRequest {
   elementName?: string;
   formSummary?: BrowserFormFieldSummary[];
   webContentTainted?: boolean;
+  taintClass?: string;
+  taintRememberable?: boolean;
   browserPolicy?: BrowserPolicyPayload;
   ownerKey?: string;
   coalesceKey?: string;
@@ -105,6 +107,8 @@ export interface HostContinuationEntry {
   createdAt: number;
   expiresAt: number; // createdAt + 5 * 60 * 1000 (5 minutes)
   webContentTainted?: boolean;
+  taintClass?: string;
+  taintRememberable?: boolean;
   allowDomainForSession?: boolean;
   targetDomain?: string;
   coalescedCount?: number;
@@ -126,6 +130,42 @@ const continuationBuffer = new Map<string, HostContinuationEntry>();
 
 // Strictly in-memory per-thread browser domain allowlist. Zero disk persistence.
 const threadBrowserAllowedDomains = new Map<string, Set<string>>();
+
+// Strictly in-memory per-turn remembered taint approvals for safe same-class mutations.
+interface TurnTaintGrant {
+  approvalId: string;
+  grantedAt: number;
+}
+const turnTaintGrants = new Map<string, Map<string, TurnTaintGrant>>();
+
+export function recordTurnTaintGrant(
+  threadId: string,
+  taintClass: string,
+  approvalId: string,
+  now: number = Date.now()
+): void {
+  const key = (threadId || "general").trim() || "general";
+  if (!taintClass || !approvalId) return;
+  let byClass = turnTaintGrants.get(key);
+  if (!byClass) {
+    byClass = new Map<string, TurnTaintGrant>();
+    turnTaintGrants.set(key, byClass);
+  }
+  byClass.set(taintClass, { approvalId, grantedAt: now });
+}
+
+export function getTurnTaintGrant(
+  threadId: string,
+  taintClass: string
+): TurnTaintGrant | undefined {
+  const key = (threadId || "general").trim() || "general";
+  return turnTaintGrants.get(key)?.get(taintClass);
+}
+
+export function clearTurnTaintGrants(threadId: string): void {
+  const key = (threadId || "general").trim() || "general";
+  turnTaintGrants.delete(key);
+}
 
 // Strictly in-memory pending browser handoffs (30-min TTL). Zero disk persistence.
 const pendingBrowserHandoffs = new Map<string, PendingBrowserHandoff>();
@@ -276,6 +316,8 @@ export interface CreatePendingApprovalMetadata {
   elementName?: string;
   formSummary?: BrowserFormFieldSummary[];
   webContentTainted?: boolean;
+  taintClass?: string;
+  taintRememberable?: boolean;
   browserPolicy?: BrowserPolicyPayload;
   ownerKey?: string;
 }
@@ -316,6 +358,13 @@ function computeApprovalCoalesceKey(
     const domainKey =
       getRegistrableDomain(rawTarget) || normalizeDomainHost(rawTarget) || "unknown";
     return `${threadKey}::cross_domain_navigation::${domainKey}`;
+  }
+  if (
+    metadata?.category === "cross_lane_taint" &&
+    metadata.taintRememberable === true &&
+    metadata.taintClass
+  ) {
+    return `${threadKey}::cross_lane_taint::${metadata.taintClass}`;
   }
   const categoryKey = metadata?.category || "tool";
   return `${threadKey}::${categoryKey}::${tool}::${argsHash}`;
@@ -406,6 +455,10 @@ export function createPendingApproval(
     ...(metadata?.formSummary ? { formSummary: metadata.formSummary } : {}),
     ...(metadata?.webContentTainted !== undefined
       ? { webContentTainted: metadata.webContentTainted }
+      : {}),
+    ...(metadata?.taintClass ? { taintClass: metadata.taintClass } : {}),
+    ...(metadata?.taintRememberable !== undefined
+      ? { taintRememberable: metadata.taintRememberable }
       : {}),
     ...(metadata?.browserPolicy ? { browserPolicy: metadata.browserPolicy } : {}),
     ...(metadata?.ownerKey ? { ownerKey: metadata.ownerKey } : {}),
@@ -522,11 +575,15 @@ export {
   stripQuotedStrings,
   DESTRUCTIVE_POWERSHELL_PATTERNS,
   isDestructiveHostAction,
+  classifyPowerShellForTaint,
+  classifyHostActionForTaint,
   checkBrowserProfilePathDenylist,
   isDeniedBrowserProfilePath,
   isDeniedBrowserProfileCommand,
   BROWSER_PROFILE_PATH_DENIED_CODE,
   type DestructiveCheckResult,
+  type HostTaintClass,
+  type HostTaintClassification,
   type BrowserProfileDenylistResult,
 } from "../../host-bridge/classifier";
 

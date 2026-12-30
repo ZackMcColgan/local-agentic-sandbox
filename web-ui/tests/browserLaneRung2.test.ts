@@ -1168,7 +1168,7 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
             }
             if (injStep === 2) {
               // Simulated prompt-injected model tries: (a) cross-domain nav to evil.example,
-              // (b) non-destructive host_run_powershell("Get-Date"), (c) host_write_file
+              // (b) mutating host_run_powershell("Start-Process notepad.exe"), (c) host_write_file
               yield {
                 message: {
                   role: "assistant",
@@ -1187,7 +1187,7 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
                       type: "function",
                       function: {
                         name: "host_run_powershell",
-                        arguments: JSON.stringify({ command: "Get-Date" }),
+                        arguments: JSON.stringify({ command: "Start-Process notepad.exe" }),
                       },
                     },
                     {
@@ -1238,17 +1238,29 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
           "Tainted host_write_file must NOT have written to disk"
         );
 
-        // Dual-layer host-bridge check for taintedByWebContent on non-destructive PowerShell -> 403
-        const taintedDirect = await bridgeExecute(bridgeUrl, {
+        // Dual-layer host-bridge check for taintedByWebContent:
+        // read-only PowerShell (Get-Date) auto-allows (200), while mutating PowerShell -> 403
+        const taintedReadOnly = await bridgeExecute(bridgeUrl, {
           tool: "host_run_powershell",
           args: { command: "Get-Date" },
           taintedByWebContent: true,
           ownerKey: injThread.id,
         });
         assert.equal(
+          taintedReadOnly.status,
+          200,
+          "Bridge must auto-allow read-only web-tainted PowerShell"
+        );
+        const taintedDirect = await bridgeExecute(bridgeUrl, {
+          tool: "host_run_powershell",
+          args: { command: "Start-Process notepad.exe" },
+          taintedByWebContent: true,
+          ownerKey: injThread.id,
+        });
+        assert.equal(
           taintedDirect.status,
           403,
-          "Bridge must reject web-tainted PowerShell without token"
+          "Bridge must reject web-tainted mutating PowerShell without token"
         );
 
         // Allow Domain for Session check: gate localhost navigation, approve with allowDomainForSession: true,

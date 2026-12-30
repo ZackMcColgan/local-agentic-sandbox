@@ -10,8 +10,12 @@ import {
   spawnWrappedPowerShell,
   stripNulAndSanitizeUtf8,
 } from "./powershellRunner";
-import { checkBrowserProfilePathDenylist, isDestructiveHostAction } from "./classifier";
-import { classifyBrowserAction, isTaintEscalatedHostTool } from "./browserClassifier";
+import {
+  checkBrowserProfilePathDenylist,
+  classifyHostActionForTaint,
+  isDestructiveHostAction,
+} from "./classifier";
+import { classifyBrowserAction } from "./browserClassifier";
 import { verifyApprovalToken } from "./approvalToken";
 import { applyReplaceString } from "./replaceString";
 import { getBridgeManifest } from "./manifest";
@@ -735,7 +739,9 @@ export function createHostServer(options: HostServerOptions = {}) {
               browserManager.getClassificationContext(ownerKey, body.browserPolicy)
             )
           : null;
-        const taintEscalated = body.taintedByWebContent === true && isTaintEscalatedHostTool(tool);
+        const taintClassification =
+          body.taintedByWebContent === true ? classifyHostActionForTaint(tool, toolArgs) : null;
+        const taintEscalated = Boolean(taintClassification?.isMutating);
 
         if (browserClassification?.hardBlocked) {
           browserManager.appendAuditLog({
@@ -796,6 +802,7 @@ export function createHostServer(options: HostServerOptions = {}) {
         const gateReason =
           classification.reason ||
           browserClassification?.reason ||
+          taintClassification?.reason ||
           (taintEscalated
             ? `Cross-lane taint escalation: web content was ingested in this turn; '${tool}' requires explicit owner approval.`
             : undefined);
@@ -1042,7 +1049,9 @@ export function createHostServer(options: HostServerOptions = {}) {
               browserManager.getClassificationContext(ownerKey, body.browserPolicy)
             )
           : null;
-        const taintEscalated = body.taintedByWebContent === true && isTaintEscalatedHostTool(tool);
+        const taintClassification =
+          body.taintedByWebContent === true ? classifyHostActionForTaint(tool, toolArgs) : null;
+        const taintEscalated = Boolean(taintClassification?.isMutating);
 
         if (browserClassification?.hardBlocked) {
           res.writeHead(403, { "Content-Type": "application/json" });
@@ -1068,6 +1077,7 @@ export function createHostServer(options: HostServerOptions = {}) {
         const gateReason =
           classification.reason ||
           browserClassification?.reason ||
+          taintClassification?.reason ||
           (taintEscalated
             ? `Cross-lane taint escalation: web content was ingested in this turn; '${tool}' requires explicit owner approval.`
             : undefined);

@@ -8,8 +8,11 @@
  * - State-mutating web actions (submit/send/purchase/delete/upload/cross-domain) require
  *   explicit owner approval (dual-layer enforced in web-ui AND host-bridge).
  * - Credential/OTP/payment fields are hard-blocked (CREDENTIAL_FIELD_BLOCKED -> handoff).
- * - Cross-lane taint escalates host_run_powershell / host_write_file / host_replace_string /
- *   host_delete_path to owner approval for the remainder of any turn after web content ingestion.
+ * - Cross-lane taint escalates mutating host actions (host_write_file, host_replace_string,
+ *   host_delete_path, and non-read-only/egress/obfuscated/unclassified host_run_powershell)
+ *   to owner approval for the remainder of any turn after web content ingestion.
+ *   Read-only host actions (host_read_file, host_list_dir, host_read_image, and PowerShell
+ *   classified read-only by classifier.ts) auto-allow under taint.
  */
 
 export const BROWSER_MUTATING_LABEL_PATTERN =

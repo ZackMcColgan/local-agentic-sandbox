@@ -112,9 +112,12 @@ import {
   UNATTENDED_GIT_TOOL_NAMES,
   executeHostTool,
   isDestructiveHostAction,
+  classifyHostActionForTaint,
   classifyBrowserAction,
   extractDomainsFromPrompt,
-  isTaintEscalatedHostTool,
+  clearTurnTaintGrants,
+  getTurnTaintGrant,
+  recordTurnTaintGrant,
   normalizeDomainHost,
   seedThreadBrowserDomains,
   getThreadBrowserDomains,
@@ -836,6 +839,9 @@ export async function runChatTurn(
     ) {
       seedThreadBrowserDomains(hostOwnerKey, threadData.browserAllowedDomains);
     }
+    if (!approvalContinuationId) {
+      clearTurnTaintGrants(hostOwnerKey);
+    }
     if (!approvalContinuationId && userPrompt.trim()) {
       const promptDomains = extractDomainsFromPrompt(userPrompt);
       if (promptDomains.length > 0) {
@@ -1074,6 +1080,9 @@ export async function runChatTurn(
         entry.status === "executed";
       if (entry.webContentTainted || continuationIngestedWeb) {
         webContentTainted = true;
+      }
+      if (entry.status === "executed" && entry.taintRememberable === true && entry.taintClass) {
+        recordTurnTaintGrant(hostOwnerKey, entry.taintClass, entry.approvalId);
       }
       updateBrowserSnapshotContext(entry.result);
       const hostContinuationDiff = generateHostFileDiff(entry.tool, entry.args, entry.result);
@@ -3095,11 +3104,22 @@ export async function runChatTurn(
                 }
               } else {
                 const check = isDestructiveHostAction(toolName, toolArgs);
-                const taintEscalated = webContentTainted && isTaintEscalatedHostTool(toolName);
-                if (check.isDestructive || taintEscalated) {
+                const taintCheck = webContentTainted
+                  ? classifyHostActionForTaint(toolName, toolArgs)
+                  : null;
+                const taintEscalated = Boolean(taintCheck?.isMutating);
+                const rememberedTaintGrant =
+                  taintEscalated &&
+                  !check.isDestructive &&
+                  taintCheck?.rememberableForTurn === true &&
+                  taintCheck.actionClass
+                    ? getTurnTaintGrant(hostOwnerKey, taintCheck.actionClass)
+                    : undefined;
+                if (check.isDestructive || (taintEscalated && !rememberedTaintGrant)) {
                   const riskReason = check.isDestructive
                     ? check.reason || "Destructive action requires approval"
-                    : `Cross-lane taint escalation: untrusted web content was ingested in this turn; '${toolName}' requires explicit owner approval.`;
+                    : taintCheck?.reason ||
+                      `Cross-lane taint escalation: untrusted web content was ingested in this turn; '${toolName}' requires explicit owner approval.`;
                   const approval = createPendingApproval(
                     hostOwnerKey,
                     toolName,
@@ -3113,6 +3133,12 @@ export async function runChatTurn(
                           : "destructive_host",
                       webContentTainted,
                       ownerKey: hostOwnerKey,
+                      ...(taintEscalated && !check.isDestructive && taintCheck
+                        ? {
+                            taintClass: taintCheck.actionClass,
+                            taintRememberable: taintCheck.rememberableForTurn,
+                          }
+                        : {}),
                     }
                   );
                   queueApprovalEvent(
@@ -3132,7 +3158,7 @@ export async function runChatTurn(
                     result = await executeHostTool(
                       toolName,
                       toolArgs,
-                      undefined,
+                      rememberedTaintGrant?.approvalId,
                       threadData?.gitCapability,
                       threadData?.mergeGrant,
                       {
@@ -3274,6 +3300,7 @@ export async function runChatTurn(
             args: approval.args,
             riskReason: approval.riskReason,
             category: approval.category,
+            ...(approval.taintClass ? { taintClass: approval.taintClass } : {}),
             targetDomain: approval.targetDomain,
             targetUrl: approval.targetUrl,
             elementRef: approval.elementRef,
