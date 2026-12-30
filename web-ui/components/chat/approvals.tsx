@@ -76,12 +76,12 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
 
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 {approval.targetDomain && (
-                  <span className="px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-500/20 font-mono">
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-500/10 text-zinc-700 dark:text-zinc-300 border border-zinc-500/20 font-mono">
                     domain: {approval.targetDomain}
                   </span>
                 )}
                 {approval.elementRef && (
-                  <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-mono">
+                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border border-slate-200 dark:border-zinc-700 font-mono">
                     element: {approval.elementRef}
                     {approval.elementName ? ` "${approval.elementName}"` : ""}
                   </span>
@@ -138,7 +138,7 @@ export function HostApprovalsPanel({ approvals, onDecision }: HostApprovalsPanel
                     onClick={() =>
                       onDecision(approval.id, "approved", { allowDomainForSession: true })
                     }
-                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-sky-600 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-emerald-600/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
                   >
                     Allow Domain for Session
                   </button>

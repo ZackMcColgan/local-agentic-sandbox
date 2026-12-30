@@ -3079,10 +3079,10 @@ export function ChatStream({
               {browserHandoff && (
                 <div
                   data-testid="browser-handoff-banner"
-                  className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-amber-50/90 dark:bg-amber-950/30 p-4 shadow-sm space-y-2.5"
+                  className="w-full max-w-[840px] rounded-2xl border border-zinc-500/40 bg-white dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                    <div className="text-xs font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
                       Browser Handoff Required
                       {browserHandoff.code ? ` (${browserHandoff.code})` : ""}
                     </div>
@@ -3090,16 +3090,16 @@ export function ChatStream({
                       type="button"
                       data-testid="browser-handoff-resume-btn"
                       onClick={() => setBrowserHandoff(null)}
-                      className="min-h-[34px] px-3 py-1 rounded-xl border border-amber-600 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors"
+                      className="min-h-[34px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
                     >
                       Resume
                     </button>
                   </div>
-                  <div className="text-xs text-amber-950 dark:text-amber-100">
+                  <div className="text-xs text-slate-700 dark:text-zinc-200">
                     {browserHandoff.reason}
                   </div>
                   {browserHandoff.url && (
-                    <div className="text-[11px] font-mono text-amber-800/80 dark:text-amber-300/80 truncate">
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 truncate">
                       {browserHandoff.url}
                     </div>
                   )}
@@ -3108,7 +3108,7 @@ export function ChatStream({
                     <img
                       src={`data:image/jpeg;base64,${browserHandoff.thumbnailBase64}`}
                       alt="Browser handoff viewport preview"
-                      className="max-h-48 rounded-lg border border-amber-500/30 object-contain"
+                      className="max-h-48 rounded-lg border border-zinc-500/30 object-contain"
                     />
                   )}
                 </div>
