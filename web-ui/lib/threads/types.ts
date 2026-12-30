@@ -180,6 +180,8 @@ export interface ThreadSummary {
   builderActivity?: BuilderActivityHeartbeat;
   scope?: TaskScope;
   hostAccess?: boolean;
+  /** Per-thread browser profile override ("ephemeral" | "dedicated"). Undefined inherits Host Settings default. */
+  browserProfileMode?: "ephemeral" | "dedicated";
   traceCount?: number;
   streamingChars?: number;
   messageCount: number;
@@ -212,6 +214,8 @@ export interface Thread {
   messages: ThreadMessage[];
   compaction?: ThreadCompactionBoundary;
   hostAccess?: boolean;
+  /** Per-thread browser profile override ("ephemeral" | "dedicated"). Undefined inherits Host Settings default. */
+  browserProfileMode?: "ephemeral" | "dedicated";
   evidenceRequired?: boolean;
   evidenceArtifacts?: EvidenceArtifacts;
   taskId?: string;

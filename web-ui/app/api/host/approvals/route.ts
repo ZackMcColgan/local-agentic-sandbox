@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import {
   getPendingApprovals,
   consumePendingApproval,
+  consumePendingBrowserHandoff,
   recordContinuationEntry,
   executeHostTool,
   grantThreadBrowserDomain,
   getThreadBrowserDomains,
   BROWSER_TOOL_NAMES,
 } from "@/lib/hostMode";
+import { getHostSettings } from "@/lib/hostSettings";
 
 export async function GET(req: Request) {
   try {
@@ -29,6 +31,71 @@ export async function POST(req: Request) {
     const approvalId = body.approvalId;
     const action = body.action || body.decision;
     const allowDomainForSession = body.allowDomainForSession === true;
+
+    // Rung 3: support handoff resume directly via /api/host/approvals (DESIGN.md architecture)
+    if (action === "resume" || action === "resume_handoff") {
+      const handoffId =
+        typeof body.handoffId === "string" && body.handoffId.trim()
+          ? body.handoffId.trim()
+          : typeof approvalId === "string" && approvalId.trim()
+            ? approvalId.trim()
+            : "";
+      if (!handoffId) {
+        return NextResponse.json({ error: "handoffId is required for resume" }, { status: 400 });
+      }
+      const consumed = consumePendingBrowserHandoff(handoffId);
+      if (consumed.status === "not_found") {
+        return NextResponse.json({ error: "Browser handoff not found" }, { status: 404 });
+      }
+      if (consumed.status === "conflict") {
+        return NextResponse.json({ error: "Browser handoff already resumed" }, { status: 409 });
+      }
+      if (consumed.status === "expired") {
+        return NextResponse.json(
+          { error: "Browser handoff expired", status: "expired" },
+          { status: 410 }
+        );
+      }
+      const handoff = consumed.handoff;
+      const settings = getHostSettings();
+      const result = await executeHostTool(
+        "browser_session",
+        { op: "resume" },
+        undefined,
+        undefined,
+        undefined,
+        {
+          ownerKey: handoff.ownerKey || handoff.threadId,
+          browserPolicy: {
+            allowedDomains: getThreadBrowserDomains(handoff.threadId),
+            enforceAllowlist: true,
+            threadId: handoff.threadId,
+            profileMode: handoff.profileMode || settings.browserProfileMode,
+            headed:
+              typeof handoff.headed === "boolean" ? handoff.headed : settings.browserHeadedDefault,
+          },
+        }
+      );
+      recordContinuationEntry({
+        approvalId: handoff.id,
+        threadId: handoff.threadId,
+        tool: "browser_session",
+        args: { op: "resume" },
+        status: result.success === false ? "error" : "executed",
+        result,
+        ...(result.success === false && typeof result.error === "string"
+          ? { error: result.error }
+          : {}),
+        webContentTainted: true,
+      });
+      return NextResponse.json({
+        success: result.success !== false,
+        status: "resumed",
+        continuationId: handoff.id,
+        approvalId: handoff.id,
+        result,
+      });
+    }
 
     if (!approvalId || (action !== "approved" && action !== "rejected")) {
       return NextResponse.json({ error: "Invalid approval action" }, { status: 400 });
@@ -88,12 +155,18 @@ export async function POST(req: Request) {
         mergedDomains.add(d);
       }
     }
+    const settings = getHostSettings();
     const browserPolicy = isBrowser
       ? {
           allowedDomains: Array.from(mergedDomains),
           enforceAllowlist: true,
           allowDomainForSession,
           threadId: approval.threadId,
+          profileMode: approval.browserPolicy?.profileMode || settings.browserProfileMode,
+          headed:
+            typeof approval.browserPolicy?.headed === "boolean"
+              ? approval.browserPolicy.headed
+              : settings.browserHeadedDefault,
         }
       : undefined;
 

@@ -119,6 +119,7 @@ import {
   seedThreadBrowserDomains,
   getThreadBrowserDomains,
   createPendingApproval,
+  createPendingBrowserHandoff,
   consumeContinuationEntry,
   determineHostRunnerState,
   shouldAdvertiseHostTools,
@@ -800,7 +801,19 @@ export async function runChatTurn(
     }
 
     const includeBrowserTools =
-      !isProhibitedContext && shouldAdvertiseBrowserTools(threadHostAccess, hostStatus.runnerState);
+      !isProhibitedContext &&
+      shouldAdvertiseBrowserTools(
+        threadHostAccess,
+        hostStatus.runnerState,
+        hostSettings.browserEnabled
+      );
+
+    const effectiveBrowserProfileMode =
+      threadData?.browserProfileMode === "ephemeral" ||
+      threadData?.browserProfileMode === "dedicated"
+        ? threadData.browserProfileMode
+        : hostSettings.browserProfileMode;
+    const effectiveBrowserHeaded = hostSettings.browserHeadedDefault;
 
     const hostBrowserTools = includeBrowserTools
       ? BROWSER_TOOLS_DEFINITIONS.map((bt) => ({
@@ -822,6 +835,8 @@ export async function runChatTurn(
       }
     }
     let webContentTainted = false;
+    let pausedForBrowserHandoff = false;
+    let browserHandoffPauseReason = "";
     const browserRefMeta = new Map<string, BrowserElementMetadata>();
     let currentBrowserUrl: string | undefined;
     let currentBrowserDomain: string | undefined;
@@ -2729,6 +2744,8 @@ export async function runChatTurn(
                   allowedDomains: getThreadBrowserDomains(hostOwnerKey),
                   enforceAllowlist: true,
                   threadId: hostOwnerKey,
+                  profileMode: effectiveBrowserProfileMode,
+                  headed: effectiveBrowserHeaded,
                 };
                 const browserCheck = classifyBrowserAction(toolName, toolArgs, {
                   allowedDomains: browserPolicy.allowedDomains,
@@ -2747,17 +2764,28 @@ export async function runChatTurn(
                     error: browserCheck.reason || "Browser action hard-blocked by security policy.",
                   };
                   if (browserCheck.code === "CREDENTIAL_FIELD_BLOCKED") {
+                    const credReason =
+                      browserCheck.reason || "Credential field blocked; owner takeover required.";
+                    const pendingHandoff = createPendingBrowserHandoff(hostOwnerKey, {
+                      ownerKey: hostOwnerKey,
+                      code: browserCheck.code,
+                      reason: credReason,
+                      url: currentBrowserUrl,
+                      headed: effectiveBrowserHeaded,
+                      profileMode: effectiveBrowserProfileMode,
+                    });
                     await sendEvent({
                       type: "browser_handoff",
                       handoff: {
-                        id: `handoff-${Date.now()}`,
-                        threadId: hostOwnerKey,
-                        code: browserCheck.code,
-                        reason:
-                          browserCheck.reason ||
-                          "Credential field blocked; owner takeover required.",
-                        url: currentBrowserUrl,
-                        createdAt: Date.now(),
+                        id: pendingHandoff.id,
+                        threadId: pendingHandoff.threadId,
+                        code: pendingHandoff.code,
+                        reason: pendingHandoff.reason,
+                        url: pendingHandoff.url,
+                        headed: pendingHandoff.headed,
+                        profileMode: pendingHandoff.profileMode,
+                        createdAt: pendingHandoff.createdAt,
+                        expiresAt: pendingHandoff.expiresAt,
                       },
                     });
                   }
@@ -2946,6 +2974,30 @@ export async function runChatTurn(
                             : typeof execRes.error === "string" && execRes.error
                               ? execRes.error
                               : "Owner takeover required in browser.";
+                        const handoffUrl =
+                          typeof execRes.url === "string" ? execRes.url : currentBrowserUrl;
+                        const handoffTitle = typeof execRes.title === "string" ? execRes.title : "";
+                        const handoffThumb =
+                          typeof execRes.thumbnailBase64 === "string"
+                            ? execRes.thumbnailBase64
+                            : undefined;
+                        const pendingHandoff = createPendingBrowserHandoff(hostOwnerKey, {
+                          ownerKey: hostOwnerKey,
+                          code: typeof execRes.code === "string" ? execRes.code : "HANDOFF",
+                          reason: handoffReason,
+                          url: handoffUrl,
+                          title: handoffTitle,
+                          thumbnailBase64: handoffThumb,
+                          headed:
+                            typeof execRes.headed === "boolean"
+                              ? execRes.headed
+                              : effectiveBrowserHeaded,
+                          profileMode:
+                            execRes.profileMode === "ephemeral" ||
+                            execRes.profileMode === "dedicated"
+                              ? execRes.profileMode
+                              : effectiveBrowserProfileMode,
+                        });
                         notify("host.approval_pending", {
                           title: "Browser handoff needed",
                           body: handoffReason,
@@ -2953,18 +3005,25 @@ export async function runChatTurn(
                         await sendEvent({
                           type: "browser_handoff",
                           handoff: {
-                            id: `handoff-${Date.now()}`,
-                            threadId: hostOwnerKey,
-                            code: typeof execRes.code === "string" ? execRes.code : "HANDOFF",
-                            reason: handoffReason,
-                            url: typeof execRes.url === "string" ? execRes.url : currentBrowserUrl,
-                            title: typeof execRes.title === "string" ? execRes.title : "",
-                            ...(typeof execRes.thumbnailBase64 === "string"
-                              ? { thumbnailBase64: execRes.thumbnailBase64 }
+                            id: pendingHandoff.id,
+                            threadId: pendingHandoff.threadId,
+                            code: pendingHandoff.code,
+                            reason: pendingHandoff.reason,
+                            url: pendingHandoff.url,
+                            title: pendingHandoff.title || "",
+                            ...(pendingHandoff.thumbnailBase64
+                              ? { thumbnailBase64: pendingHandoff.thumbnailBase64 }
                               : {}),
-                            createdAt: Date.now(),
+                            headed: pendingHandoff.headed,
+                            profileMode: pendingHandoff.profileMode,
+                            createdAt: pendingHandoff.createdAt,
+                            expiresAt: pendingHandoff.expiresAt,
                           },
                         });
+                        if (execRes?.status === "handoff") {
+                          pausedForBrowserHandoff = true;
+                          browserHandoffPauseReason = handoffReason;
+                        }
                       }
                       result = execRes;
                     }
@@ -3177,6 +3236,16 @@ export async function runChatTurn(
         break;
       }
 
+      if (pausedForBrowserHandoff) {
+        if (!currentAssistantMessage.content.trim()) {
+          const pauseText = `Paused for browser handoff: ${browserHandoffPauseReason} Complete the action in the browser window, then click Resume to continue.`;
+          currentAssistantMessage.content = pauseText;
+          turnState.accumulatedStreamedTokens = pauseText;
+          await sendEvent({ type: "token", token: pauseText });
+        }
+        break;
+      }
+
       if (
         !honestAbortInjected &&
         (isArtifactRequest || webResearchCalls >= MAX_WEB_RESEARCH_CALLS) &&
@@ -3274,6 +3343,7 @@ export async function runChatTurn(
       !turnAbortController.signal.aborted &&
       !honestEndMarker &&
       !loopGuardBlocked &&
+      !pausedForBrowserHandoff &&
       hasOutputHeadroomForSynthesis &&
       (pendingLateSteers.length > 0 ||
         shouldRunPostToolSynthesis({

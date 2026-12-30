@@ -4,6 +4,8 @@ import { atomicWriteFileSync, quarantineCorruptFile } from "./fsAtomic";
 import { resolveSettingsDir } from "./notifications";
 import { getHostRunnerBaseUrl } from "./hostMode";
 
+export type BrowserProfileMode = "ephemeral" | "dedicated";
+
 export interface HostSettings {
   hostAccessEnabled: boolean;
   allowUnattendedHostGit: boolean;
@@ -12,6 +14,16 @@ export interface HostSettings {
   fileRestrictionEnabled: boolean;
   /** Owner-entered allowed folders; sanitized (trimmed, deduped, blanks dropped). */
   allowedHostPaths: string[];
+  /** Rung 3: Master switch for the host-resident Chromium browser lane. Default ON. */
+  browserEnabled: boolean;
+  /** Rung 3: Default to headed Chromium window for interactive chat. Default ON. */
+  browserHeadedDefault: boolean;
+  /** Rung 3: Browser profile persistence mode ("dedicated" | "ephemeral"). Default "dedicated". */
+  browserProfileMode: BrowserProfileMode;
+}
+
+function sanitizeBrowserProfileMode(raw: unknown): BrowserProfileMode {
+  return raw === "ephemeral" ? "ephemeral" : "dedicated";
 }
 
 function sanitizeAllowedHostPaths(raw: unknown): string[] {
@@ -35,6 +47,9 @@ function defaultHostSettings(): HostSettings {
     jobChunkingEnabled: true,
     fileRestrictionEnabled: false,
     allowedHostPaths: [],
+    browserEnabled: true,
+    browserHeadedDefault: true,
+    browserProfileMode: "dedicated",
   };
 }
 
@@ -84,6 +99,10 @@ export function getHostSettings(): HostSettings {
         typeof data?.jobChunkingEnabled === "boolean" ? data.jobChunkingEnabled : true,
       fileRestrictionEnabled: Boolean(data?.fileRestrictionEnabled),
       allowedHostPaths: sanitizeAllowedHostPaths(data?.allowedHostPaths),
+      browserEnabled: typeof data?.browserEnabled === "boolean" ? data.browserEnabled : true,
+      browserHeadedDefault:
+        typeof data?.browserHeadedDefault === "boolean" ? data.browserHeadedDefault : true,
+      browserProfileMode: sanitizeBrowserProfileMode(data?.browserProfileMode),
     };
     hostSettingsCache = {
       filePath: resolvedPath,
@@ -114,6 +133,9 @@ export function setHostSettings(updates: Partial<HostSettings>): HostSettings {
   };
   if (updates.allowedHostPaths !== undefined) {
     next.allowedHostPaths = sanitizeAllowedHostPaths(updates.allowedHostPaths);
+  }
+  if (updates.browserProfileMode !== undefined) {
+    next.browserProfileMode = sanitizeBrowserProfileMode(updates.browserProfileMode);
   }
 
   try {
