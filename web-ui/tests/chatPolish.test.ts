@@ -135,8 +135,10 @@ Use \`run_command\` for shell actions.
       );
       assert.ok(html.includes("Copy"), "Must render copy button for code block");
       assert.ok(
-        html.includes("bg-[#f4eff4]") || html.includes("bg-surface-variant"),
-        "Code block must have distinct surface-variant background"
+        html.includes("bg-slate-50") &&
+          html.includes("dark:bg-zinc-900") &&
+          html.includes("dark:bg-black"),
+        "Code block must have distinct light/dark surface backgrounds"
       );
     });
   });
