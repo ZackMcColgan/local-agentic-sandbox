@@ -11,10 +11,20 @@
  *   browser_screenshot, browser_tabs, browser_session(status/wait/close).
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import {
+  isBlockedDownloadFilename,
+  isCredentialFieldMetadata,
+  isDomainAllowed,
+  isSensitiveUploadPath,
+  normalizeDomainHost,
+  type BrowserElementMetadata,
+  type BrowserFormFieldSummary,
+} from "./browserClassifier";
 import {
   MAX_IMAGE_DIMENSION,
   MAX_IMAGE_PIXELS,
@@ -22,6 +32,13 @@ import {
   parseImageDimensions,
 } from "./imageRead";
 import { BLOCKED_SSRF_CODE, parseAllowedLoopbackPorts, validateUrlForSsrf } from "./ssrfGuard";
+
+export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+export const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
+export const ACTION_SETTLE_MS = 250;
+export const MIN_SCROLL_AMOUNT = 100;
+export const MAX_SCROLL_AMOUNT = 3_000;
+export const DEFAULT_SCROLL_AMOUNT = 700;
 
 export const DEFAULT_SNAPSHOT_MAX_CHARS = 12_000;
 export const MIN_SNAPSHOT_MAX_CHARS = 1_000;
@@ -322,7 +339,25 @@ interface PlaywrightLocatorLike {
   }): Promise<Buffer>;
   first(): PlaywrightLocatorLike;
   nth(index: number): PlaywrightLocatorLike;
+  count(): Promise<number>;
   waitFor(options?: { state?: "visible" | "attached"; timeout?: number }): Promise<void>;
+  click(options?: { timeout?: number }): Promise<void>;
+  fill(value: string, options?: { timeout?: number }): Promise<void>;
+  type(text: string, options?: { timeout?: number }): Promise<void>;
+  selectOption(
+    values: string | { label?: string; value?: string },
+    options?: { timeout?: number }
+  ): Promise<string[]>;
+  press(key: string, options?: { timeout?: number }): Promise<void>;
+  hover(options?: { timeout?: number }): Promise<void>;
+  check(options?: { timeout?: number }): Promise<void>;
+  setInputFiles(files: string | string[], options?: { timeout?: number }): Promise<void>;
+  scrollIntoViewIfNeeded(options?: { timeout?: number }): Promise<void>;
+  evaluate<R, Arg = unknown>(
+    pageFunction: (el: unknown, arg: Arg) => R,
+    arg?: Arg,
+    options?: { timeout?: number }
+  ): Promise<R>;
 }
 
 interface PlaywrightRequestLike {
@@ -350,11 +385,22 @@ interface PlaywrightDialogLike {
   dismiss(): Promise<void>;
 }
 
+interface PlaywrightDownloadLike {
+  suggestedFilename(): string;
+  createReadStream(): Promise<NodeJS.ReadableStream | null>;
+  cancel(): Promise<void>;
+}
+
+interface PlaywrightFileChooserLike {
+  isMultiple(): boolean;
+  setFiles(files: string | string[]): Promise<void>;
+}
+
 interface PlaywrightPageLike {
   goto(
     url: string,
     options?: { waitUntil?: "domcontentloaded" | "load"; timeout?: number }
-  ): Promise<unknown>;
+  ): Promise<{ status?: () => number } | null>;
   url(): string;
   title(): Promise<string>;
   isClosed(): boolean;
@@ -363,6 +409,12 @@ interface PlaywrightPageLike {
   locator(selector: string): PlaywrightLocatorLike;
   getByRole(role: string, options?: { name?: string; exact?: boolean }): PlaywrightLocatorLike;
   getByText(text: string): PlaywrightLocatorLike;
+  keyboard: {
+    press(key: string): Promise<void>;
+  };
+  evaluate<R, Arg = unknown>(pageFunction: (arg: Arg) => R, arg?: Arg): Promise<R>;
+  mainFrame(): unknown;
+  frames(): Array<{ url(): string }>;
   screenshot(options?: {
     type?: "jpeg" | "png";
     quality?: number;
@@ -371,6 +423,9 @@ interface PlaywrightPageLike {
   }): Promise<Buffer>;
   on(event: "dialog", listener: (dialog: PlaywrightDialogLike) => void): void;
   on(event: "close", listener: () => void): void;
+  on(event: "download", listener: (download: PlaywrightDownloadLike) => void): void;
+  on(event: "filechooser", listener: (chooser: PlaywrightFileChooserLike) => void): void;
+  on(event: "framenavigated", listener: (frame: unknown) => void): void;
 }
 
 interface PlaywrightContextLike {
@@ -438,17 +493,68 @@ interface TabRecord {
   tabId: string;
   page: PlaywrightPageLike;
   refs: Map<string, SnapshotElementRef>;
+  refMeta: Map<string, BrowserElementMetadata>;
   lastSnapshotId?: string;
+  lastSnapshotUrl?: string;
+  navSeq: number;
+  lastSnapshotNavSeq: number;
+  activeElementInForm: boolean;
+  pendingFileChooser: PlaywrightFileChooserLike | null;
+}
+
+export interface QuarantinedDownloadRecord {
+  filename: string;
+  saved: boolean;
+  blocked: boolean;
+  code?: string;
+  reason?: string;
+  quarantinePath?: string;
+  bytes?: number;
+}
+
+export interface WorkerPolicyOverride {
+  sessionId?: string;
+  downloadDir?: string;
+  allowedDomains?: string[];
+  enforceAllowlist?: boolean;
+  oneTimeApprovedUrl?: string;
 }
 
 export interface BrowserWorkerConfig {
   allowLoopbackPorts?: number[];
   playwrightPath?: string;
+  downloadBaseDir?: string;
+  sessionId?: string;
 }
+
+export function sanitizeDownloadFilename(rawName: string): string {
+  const base = path.basename(rawName || "").replace(/[\x00-\x1f<>:"/\\|?*]/g, "_");
+  const stripped = base.replace(/^\.+/, "").trim().slice(0, 120);
+  return stripped || `download-${crypto.randomUUID().slice(0, 8)}.bin`;
+}
+
+function defaultDownloadBaseDir(): string {
+  if (process.env.HOST_BROWSER_DOWNLOAD_DIR?.trim()) {
+    return process.env.HOST_BROWSER_DOWNLOAD_DIR.trim();
+  }
+  return path.join(os.homedir(), ".local-agentic-sandbox", "browser-downloads");
+}
+
+const LOGIN_WALL_HOST_PATTERNS: readonly RegExp[] = [
+  /^accounts\.google\.com$/i,
+  /^login\.microsoftonline\.com$/i,
+  /^login\.live\.com$/i,
+  /^appleid\.apple\.com$/i,
+  /^auth0\.com$/i,
+];
+
+const LOGIN_WALL_PATH_PATTERN = /(?:^|\/)(?:login|signin|sign-in|log-in|oauth|authorize)(?:\/|$)/i;
 
 class BrowserWorkerRuntime {
   private readonly allowLoopbackPorts: number[];
   private readonly playwrightPath?: string;
+  private downloadBaseDir: string;
+  private sessionId: string;
   private browser: PlaywrightBrowserLike | null = null;
   private context: PlaywrightContextLike | null = null;
   private tabs = new Map<string, TabRecord>();
@@ -458,12 +564,58 @@ class BrowserWorkerRuntime {
   private nextTabNum = 1;
   private nextSnapshotNum = 1;
   private lastBlockedSsrf: { url: string; reason: string } | null = null;
+  private lastBlockedCrossDomain: { url: string; domain: string; reason: string } | null = null;
   private lastDialogDismissed: { type: string; message: string } | null = null;
+  private lastFileChooserOpened: { isMultiple: boolean } | null = null;
   private recentlyOpenedTabs: string[] = [];
+  private recentDownloads: QuarantinedDownloadRecord[] = [];
+  private pendingDownloadPromises: Set<Promise<void>> = new Set();
+  private allowedDomains = new Set<string>();
+  private enforceAllowlist = false;
+  private oneTimeApprovedUrl: string | null = null;
 
   constructor(config: BrowserWorkerConfig = {}) {
     this.allowLoopbackPorts = parseAllowedLoopbackPorts(config.allowLoopbackPorts);
     this.playwrightPath = config.playwrightPath;
+    this.downloadBaseDir = config.downloadBaseDir || defaultDownloadBaseDir();
+    this.sessionId = config.sessionId || `session-${crypto.randomUUID().slice(0, 8)}`;
+  }
+
+  private applyPolicy(policy?: WorkerPolicyOverride): void {
+    if (!policy) return;
+    if (typeof policy.sessionId === "string" && policy.sessionId.trim()) {
+      this.sessionId = policy.sessionId.trim();
+    }
+    if (typeof policy.downloadDir === "string" && policy.downloadDir.trim()) {
+      this.downloadBaseDir = policy.downloadDir.trim();
+    }
+    if (typeof policy.enforceAllowlist === "boolean") {
+      this.enforceAllowlist = policy.enforceAllowlist;
+    }
+    if (Array.isArray(policy.allowedDomains)) {
+      this.allowedDomains = new Set(
+        policy.allowedDomains
+          .map((d) => normalizeDomainHost(String(d)))
+          .filter((d): d is string => Boolean(d))
+      );
+    }
+    this.oneTimeApprovedUrl =
+      typeof policy.oneTimeApprovedUrl === "string" && policy.oneTimeApprovedUrl.trim()
+        ? policy.oneTimeApprovedUrl.trim()
+        : null;
+  }
+
+  private isNavigationDomainAllowed(targetUrl: string): boolean {
+    if (!this.enforceAllowlist && this.allowedDomains.size === 0) {
+      return true;
+    }
+    if (this.oneTimeApprovedUrl) {
+      if (targetUrl === this.oneTimeApprovedUrl) return true;
+      const approvedHost = normalizeDomainHost(this.oneTimeApprovedUrl);
+      const targetHost = normalizeDomainHost(targetUrl);
+      if (approvedHost && targetHost && approvedHost === targetHost) return true;
+    }
+    return isDomainAllowed(targetUrl, this.allowedDomains);
   }
 
   private async ensureContext(): Promise<PlaywrightContextLike> {
@@ -485,7 +637,7 @@ class BrowserWorkerRuntime {
     });
     this.context = await this.browser.newContext({
       viewport: { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height },
-      acceptDownloads: false,
+      acceptDownloads: true,
     });
 
     await this.context.route("**/*", async (route) => {
@@ -514,12 +666,25 @@ class BrowserWorkerRuntime {
         return;
       }
 
+      // Per-session domain allowlist enforcement on all navigation requests (clicks, redirects, JS nav)
+      if (isNav && !this.isNavigationDomainAllowed(reqUrl)) {
+        const domain = normalizeDomainHost(reqUrl) || "unknown";
+        this.lastBlockedCrossDomain = {
+          url: reqUrl,
+          domain,
+          reason: `Cross-domain navigation to '${domain}' is outside session allowlist.`,
+        };
+        await route.abort("blockedbyclient");
+        return;
+      }
+
       // Inspect navigation responses without auto-following redirects so 301/302/303/307/308
-      // redirect hops targeting localhost/private/file URLs cannot bypass Playwright route guards.
+      // redirect hops targeting localhost/private/file or unapproved domains cannot bypass route guards.
       if (isNav) {
         try {
           const response = await route.fetch({ maxRedirects: 0 });
           const status = response.status();
+          const headers = response.headers();
           if (
             status === 301 ||
             status === 302 ||
@@ -527,7 +692,6 @@ class BrowserWorkerRuntime {
             status === 307 ||
             status === 308
           ) {
-            const headers = response.headers();
             const location = headers["location"] || headers["Location"];
             if (location) {
               let redirectTarget = "";
@@ -552,8 +716,30 @@ class BrowserWorkerRuntime {
                 await route.abort("blockedbyclient");
                 return;
               }
+              if (!this.isNavigationDomainAllowed(redirectTarget)) {
+                const domain = normalizeDomainHost(redirectTarget) || "unknown";
+                this.lastBlockedCrossDomain = {
+                  url: redirectTarget,
+                  domain,
+                  reason: `Redirect to '${domain}' is outside session allowlist.`,
+                };
+                await route.abort("blockedbyclient");
+                return;
+              }
             }
           }
+
+          // Let attachment downloads flow natively through Chromium so page.on("download") fires cleanly.
+          const disposition = (
+            headers["content-disposition"] ||
+            headers["Content-Disposition"] ||
+            ""
+          ).toLowerCase();
+          if (disposition.includes("attachment")) {
+            await route.continue();
+            return;
+          }
+
           await route.fulfill({ response });
           return;
         } catch {
@@ -580,6 +766,108 @@ class BrowserWorkerRuntime {
     return this.context;
   }
 
+  private handleDownloadEvent(download: PlaywrightDownloadLike): void {
+    const p = (async () => {
+      const safeName = sanitizeDownloadFilename(download.suggestedFilename());
+      if (isBlockedDownloadFilename(safeName)) {
+        await download.cancel().catch(() => {});
+        this.recentDownloads.push({
+          filename: safeName,
+          saved: false,
+          blocked: true,
+          code: "DOWNLOAD_EXECUTABLE_BLOCKED",
+          reason: `Executable download '${safeName}' blocked by security policy.`,
+        });
+        return;
+      }
+
+      const sessionDir = path.join(this.downloadBaseDir, this.sessionId);
+      fs.mkdirSync(sessionDir, { recursive: true });
+
+      let destPath = path.join(sessionDir, safeName);
+      if (fs.existsSync(destPath)) {
+        const ext = path.extname(safeName);
+        const stem = ext ? safeName.slice(0, -ext.length) : safeName;
+        destPath = path.join(sessionDir, `${stem}-${crypto.randomUUID().slice(0, 6)}${ext}`);
+      }
+
+      const stream = await download.createReadStream();
+      if (!stream) {
+        this.recentDownloads.push({
+          filename: safeName,
+          saved: false,
+          blocked: true,
+          code: "DOWNLOAD_STREAM_UNAVAILABLE",
+          reason: `Could not open download stream for '${safeName}'.`,
+        });
+        return;
+      }
+
+      const out = fs.createWriteStream(destPath);
+      let totalBytes = 0;
+      let exceeded = false;
+
+      await new Promise<void>((resolve, reject) => {
+        stream.on("data", (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_DOWNLOAD_BYTES && !exceeded) {
+            exceeded = true;
+            out.destroy();
+            void download.cancel().catch(() => {});
+            resolve();
+            return;
+          }
+          if (!exceeded) {
+            out.write(chunk);
+          }
+        });
+        stream.on("end", () => {
+          if (exceeded) return;
+          out.end(() => resolve());
+        });
+        stream.on("error", (err) => {
+          out.destroy();
+          reject(err);
+        });
+      }).catch(() => {});
+
+      if (exceeded) {
+        try {
+          if (fs.existsSync(destPath)) fs.rmSync(destPath, { force: true });
+        } catch {}
+        this.recentDownloads.push({
+          filename: safeName,
+          saved: false,
+          blocked: true,
+          code: "DOWNLOAD_SIZE_EXCEEDED",
+          reason: `Download '${safeName}' exceeded 50 MB quarantine limit.`,
+        });
+        return;
+      }
+
+      this.recentDownloads.push({
+        filename: safeName,
+        saved: true,
+        blocked: false,
+        quarantinePath: destPath,
+        bytes: totalBytes,
+      });
+    })();
+
+    this.pendingDownloadPromises.add(p);
+    void p.finally(() => {
+      this.pendingDownloadPromises.delete(p);
+    });
+  }
+
+  private async settleDownloads(): Promise<void> {
+    if (this.pendingDownloadPromises.size === 0) return;
+    await Promise.race([
+      Promise.allSettled(Array.from(this.pendingDownloadPromises)),
+      new Promise<void>((r) => setTimeout(r, 5_000)),
+    ]);
+  }
+
   private registerPage(page: PlaywrightPageLike): string {
     const existing = this.pageToTabId.get(page);
     if (existing && this.tabs.has(existing)) {
@@ -590,6 +878,11 @@ class BrowserWorkerRuntime {
       tabId,
       page,
       refs: new Map<string, SnapshotElementRef>(),
+      refMeta: new Map<string, BrowserElementMetadata>(),
+      navSeq: 0,
+      lastSnapshotNavSeq: 0,
+      activeElementInForm: false,
+      pendingFileChooser: null,
     };
     this.tabs.set(tabId, record);
     this.pageToTabId.set(page, tabId);
@@ -600,6 +893,22 @@ class BrowserWorkerRuntime {
         message: dialog.message(),
       };
       dialog.dismiss().catch(() => {});
+    });
+
+    page.on("download", (download) => {
+      this.handleDownloadEvent(download);
+    });
+
+    page.on("filechooser", (chooser) => {
+      record.pendingFileChooser = chooser;
+      this.lastFileChooserOpened = { isMultiple: chooser.isMultiple() };
+    });
+
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) {
+        record.navSeq += 1;
+        record.pendingFileChooser = null;
+      }
     });
 
     page.on("close", () => {
@@ -661,6 +970,313 @@ class BrowserWorkerRuntime {
     return summaries;
   }
 
+  private resolveLocatorForRef(tab: TabRecord, entry: SnapshotElementRef): PlaywrightLocatorLike {
+    const snapId = tab.lastSnapshotId;
+    if (snapId) {
+      const escapedRef = entry.ref.replace(/"/g, '\\"');
+      const escapedSnap = snapId.replace(/"/g, '\\"');
+      return tab.page.locator(
+        `[data-sandbox-ref="${escapedRef}"][data-sandbox-snap="${escapedSnap}"]`
+      );
+    }
+    return entry.name
+      ? tab.page.getByRole(entry.role, { name: entry.name, exact: true }).nth(entry.nth)
+      : tab.page.getByRole(entry.role).nth(entry.nth);
+  }
+
+  private async resolveLiveLocator(
+    tab: TabRecord,
+    entry: SnapshotElementRef
+  ): Promise<PlaywrightLocatorLike | null> {
+    if (tab.lastSnapshotId) {
+      const stamped = this.resolveLocatorForRef(tab, entry);
+      try {
+        if ((await stamped.count()) === 1) {
+          return stamped.first();
+        }
+      } catch {}
+    }
+    const roleLoc = entry.name
+      ? tab.page.getByRole(entry.role, { name: entry.name, exact: true }).nth(entry.nth)
+      : tab.page.getByRole(entry.role).nth(entry.nth);
+    try {
+      if ((await roleLoc.count()) > 0) {
+        return roleLoc;
+      }
+    } catch {}
+    return null;
+  }
+
+  private async inspectElementDomMetadata(
+    locator: PlaywrightLocatorLike,
+    entry: SnapshotElementRef,
+    snapshotId?: string
+  ): Promise<BrowserElementMetadata> {
+    try {
+      const dom = await locator.evaluate(
+        (rawEl, stamp: { ref: string; snapId: string }) => {
+          const el = rawEl as {
+            tagName?: string;
+            getAttribute?: (k: string) => string | null;
+            setAttribute?: (k: string, v: string) => void;
+            closest?: (sel: string) => unknown;
+            type?: string;
+            name?: string;
+            id?: string;
+            placeholder?: string;
+            href?: string;
+          };
+          if (stamp.snapId && typeof el.setAttribute === "function") {
+            try {
+              el.setAttribute("data-sandbox-ref", stamp.ref);
+              el.setAttribute("data-sandbox-snap", stamp.snapId);
+            } catch {}
+          }
+          const tagName = (el.tagName || "").toLowerCase();
+          const inputType = (
+            el.getAttribute?.("type") ||
+            (typeof el.type === "string" ? el.type : "") ||
+            ""
+          ).toLowerCase();
+          const autocomplete = (el.getAttribute?.("autocomplete") || "").toLowerCase();
+          const nameAttr = el.getAttribute?.("name") || el.name || "";
+          const idAttr = el.getAttribute?.("id") || el.id || "";
+          const ariaLabel = el.getAttribute?.("aria-label") || "";
+          const placeholder = el.getAttribute?.("placeholder") || el.placeholder || "";
+          const href = tagName === "a" ? el.getAttribute?.("href") || el.href || "" : "";
+
+          const form = el.closest?.("form") as {
+            getAttribute?: (k: string) => string | null;
+            method?: string;
+            querySelectorAll?: (sel: string) => Iterable<unknown>;
+          } | null;
+          const insideForm = Boolean(form);
+          const formMethod = (form?.getAttribute?.("method") || form?.method || "").toLowerCase();
+          const insidePostForm = Boolean(form && formMethod === "post");
+          const isSubmit =
+            (tagName === "input" && (inputType === "submit" || inputType === "image")) ||
+            (tagName === "button" &&
+              (inputType === "submit" ||
+                (insideForm && inputType !== "button" && inputType !== "reset")));
+          const isFileInput = tagName === "input" && inputType === "file";
+
+          const formSummary: Array<{ label: string; filled: boolean }> = [];
+          if (form && isSubmit && typeof form.querySelectorAll === "function") {
+            const fields = Array.from(form.querySelectorAll("input, textarea, select"));
+            for (const fRaw of fields) {
+              const f = fRaw as {
+                tagName?: string;
+                getAttribute?: (k: string) => string | null;
+                value?: string;
+                checked?: boolean;
+              };
+              const ft = (f.getAttribute?.("type") || "").toLowerCase();
+              if (ft === "hidden" || ft === "submit" || ft === "button" || ft === "reset") continue;
+              const label =
+                f.getAttribute?.("aria-label") ||
+                f.getAttribute?.("name") ||
+                f.getAttribute?.("placeholder") ||
+                f.getAttribute?.("id") ||
+                (f.tagName || "field").toLowerCase();
+              const filled =
+                ft === "checkbox" || ft === "radio"
+                  ? Boolean(f.checked)
+                  : typeof f.value === "string" && f.value.trim().length > 0;
+              formSummary.push({ label: String(label).slice(0, 60), filled });
+              if (formSummary.length >= 12) break;
+            }
+          }
+
+          return {
+            tagName,
+            inputType,
+            autocomplete,
+            nameAttr,
+            idAttr,
+            ariaLabel,
+            placeholder,
+            href,
+            insideForm,
+            insidePostForm,
+            isSubmit,
+            isFileInput,
+            formSummary,
+          };
+        },
+        { ref: entry.ref, snapId: snapshotId || "" },
+        { timeout: 1_500 }
+      );
+
+      const isCredential = isCredentialFieldMetadata({
+        tagName: dom.tagName,
+        inputType: dom.inputType,
+        autocomplete: dom.autocomplete,
+        name: dom.nameAttr,
+        id: dom.idAttr,
+        ariaLabel: dom.ariaLabel || entry.name,
+        placeholder: dom.placeholder,
+      });
+
+      return {
+        ref: entry.ref,
+        role: entry.role,
+        name: entry.name,
+        tagName: dom.tagName,
+        inputType: dom.inputType || undefined,
+        autocomplete: dom.autocomplete || undefined,
+        isSubmit: dom.isSubmit,
+        insideForm: dom.insideForm,
+        insidePostForm: dom.insidePostForm,
+        isCredential,
+        isFileInput: dom.isFileInput,
+        ...(dom.href ? { href: dom.href } : {}),
+        ...(dom.formSummary.length > 0
+          ? { formSummary: dom.formSummary as BrowserFormFieldSummary[] }
+          : {}),
+      };
+    } catch {
+      return {
+        ref: entry.ref,
+        role: entry.role,
+        name: entry.name,
+        isCredential: isCredentialFieldMetadata({ ariaLabel: entry.name }),
+      };
+    }
+  }
+
+  private async detectChallengeOrLoginWall(
+    page: PlaywrightPageLike,
+    httpStatus?: number
+  ): Promise<
+    | { kind: "none" }
+    | { kind: "captcha"; provider: string; reason: string }
+    | { kind: "login"; reason: string }
+  > {
+    if (page.isClosed()) return { kind: "none" };
+    const currentUrl = page.url();
+    const frameUrls: string[] = [];
+    try {
+      for (const f of page.frames()) {
+        const fu = f.url();
+        if (fu) frameUrls.push(fu);
+      }
+    } catch {}
+
+    try {
+      const probe = await page.evaluate((urls: string[]) => {
+        const g = globalThis as unknown as {
+          document?: {
+            title?: string;
+            body?: { innerText?: string };
+            querySelector?: (sel: string) => unknown;
+            querySelectorAll?: (sel: string) => Iterable<unknown>;
+          };
+        };
+        const doc = g.document;
+        if (!doc) {
+          return {
+            captchaProvider: "",
+            hasPasswordInput: false,
+            title: "",
+            bodySnippet: "",
+          };
+        }
+        const title = (doc.title || "").slice(0, 200);
+        const bodySnippet = (doc.body?.innerText || "").slice(0, 1500);
+        const allUrls = [...urls];
+        const scripts = doc.querySelectorAll?.("script[src], iframe[src]") || [];
+        for (const el of scripts) {
+          const src = (el as { getAttribute?: (k: string) => string | null }).getAttribute?.("src");
+          if (src) allUrls.push(src);
+        }
+        const joinedUrls = allUrls.join("\n").toLowerCase();
+
+        let captchaProvider = "";
+        if (
+          joinedUrls.includes("challenges.cloudflare.com") ||
+          Boolean(
+            doc.querySelector?.(
+              '.cf-turnstile, input[name="cf-turnstile-response"], #challenge-running, #challenge-stage'
+            )
+          )
+        ) {
+          captchaProvider = "Cloudflare Turnstile";
+        } else if (
+          joinedUrls.includes("google.com/recaptcha") ||
+          joinedUrls.includes("recaptcha.net") ||
+          Boolean(doc.querySelector?.('.g-recaptcha, textarea[name="g-recaptcha-response"]'))
+        ) {
+          captchaProvider = "Google reCAPTCHA";
+        } else if (
+          joinedUrls.includes("hcaptcha.com") ||
+          Boolean(doc.querySelector?.('.h-captcha, textarea[name="h-captcha-response"]'))
+        ) {
+          captchaProvider = "hCaptcha";
+        } else if (joinedUrls.includes("arkoselabs.com") || joinedUrls.includes("funcaptcha.com")) {
+          captchaProvider = "Arkose/FunCaptcha";
+        } else if (
+          /just a moment|verify you are human|attention required!\s*\|\s*cloudflare|are you a robot/i.test(
+            `${title}\n${bodySnippet}`
+          )
+        ) {
+          captchaProvider = "Bot Challenge Interstitial";
+        }
+
+        const hasPasswordInput = Boolean(doc.querySelector?.('input[type="password"]'));
+        return { captchaProvider, hasPasswordInput, title, bodySnippet };
+      }, frameUrls);
+
+      if (probe.captchaProvider) {
+        return {
+          kind: "captcha",
+          provider: probe.captchaProvider,
+          reason: `${probe.captchaProvider} challenge detected on ${currentUrl}`,
+        };
+      }
+
+      if (httpStatus === 401 || httpStatus === 403) {
+        if (
+          /just a moment|captcha|verify you are human|cloudflare|robot/i.test(
+            `${probe.title}\n${probe.bodySnippet}`
+          )
+        ) {
+          return {
+            kind: "captcha",
+            provider: `HTTP ${httpStatus} Challenge`,
+            reason: `HTTP ${httpStatus} bot challenge detected on ${currentUrl}`,
+          };
+        }
+        return {
+          kind: "login",
+          reason: `HTTP ${httpStatus} authentication wall detected on ${currentUrl}`,
+        };
+      }
+
+      let host = "";
+      let pathname = "";
+      try {
+        const parsed = new URL(currentUrl);
+        host = parsed.hostname.toLowerCase();
+        pathname = parsed.pathname;
+      } catch {}
+
+      if (LOGIN_WALL_HOST_PATTERNS.some((re) => re.test(host))) {
+        return {
+          kind: "login",
+          reason: `OAuth/login redirect detected (${host})`,
+        };
+      }
+      if (probe.hasPasswordInput && LOGIN_WALL_PATH_PATTERN.test(pathname)) {
+        return {
+          kind: "login",
+          reason: `Login page with password field detected (${currentUrl})`,
+        };
+      }
+    } catch {}
+
+    return { kind: "none" };
+  }
+
   private async captureSnapshotForTab(
     tab: TabRecord,
     mode: "interactive" | "full" = "interactive",
@@ -672,6 +1288,8 @@ class BrowserWorkerRuntime {
     snapshotId: string;
     snapshot: string;
     truncated: boolean;
+    _refMeta: BrowserElementMetadata[];
+    _activeElementInForm: boolean;
   }> {
     const url = tab.page.url();
     let title = "";
@@ -697,10 +1315,104 @@ class BrowserWorkerRuntime {
     });
 
     tab.refs.clear();
+    tab.refMeta.clear();
     for (const entry of formatted.refs) {
       tab.refs.set(entry.ref, entry);
     }
     tab.lastSnapshotId = snapshotId;
+    tab.lastSnapshotUrl = url;
+    tab.lastSnapshotNavSeq = tab.navSeq;
+
+    // Inspect interactive DOM elements (bounded to first 80 refs) to populate server-side
+    // approval classification & credential metadata and stamp ephemeral data-sandbox-ref attrs.
+    const toInspect = formatted.refs.slice(0, 80);
+    for (const entry of toInspect) {
+      const roleLoc = entry.name
+        ? tab.page.getByRole(entry.role, { name: entry.name, exact: true }).nth(entry.nth)
+        : tab.page.getByRole(entry.role).nth(entry.nth);
+      const meta = await this.inspectElementDomMetadata(roleLoc, entry, snapshotId);
+      tab.refMeta.set(entry.ref, meta);
+    }
+
+    // Install/reset DOM mutation observer AFTER stamping refs so stamping itself never triggers stale.
+    let activeElementInForm = false;
+    try {
+      activeElementInForm = await tab.page.evaluate((snapId: string) => {
+        const g = globalThis as unknown as {
+          __sandboxSnapshotId?: string;
+          __sandboxDomMutated?: boolean;
+          __sandboxObserver?: { disconnect?: () => void };
+          document?: {
+            documentElement?: unknown;
+            activeElement?: { closest?: (sel: string) => unknown } | null;
+          };
+          MutationObserver?: new (
+            cb: (
+              records: Array<{
+                type: string;
+                attributeName?: string | null;
+                addedNodes?: ArrayLike<{ nodeType?: number }>;
+                removedNodes?: ArrayLike<{ nodeType?: number }>;
+              }>
+            ) => void
+          ) => {
+            observe: (target: unknown, opts: Record<string, unknown>) => void;
+            disconnect: () => void;
+          };
+        };
+        g.__sandboxSnapshotId = snapId;
+        g.__sandboxDomMutated = false;
+        if (g.__sandboxObserver?.disconnect) {
+          try {
+            g.__sandboxObserver.disconnect();
+          } catch {}
+        }
+        if (g.MutationObserver && g.document?.documentElement) {
+          const obs = new g.MutationObserver((records) => {
+            for (const rec of records) {
+              if (rec.type === "attributes") {
+                if (
+                  rec.attributeName === "data-sandbox-ref" ||
+                  rec.attributeName === "data-sandbox-snap"
+                ) {
+                  continue;
+                }
+                g.__sandboxDomMutated = true;
+                return;
+              }
+              if (rec.type === "childList") {
+                const added = rec.addedNodes ? Array.from(rec.addedNodes) : [];
+                const removed = rec.removedNodes ? Array.from(rec.removedNodes) : [];
+                if (
+                  added.some((n) => n?.nodeType === 1) ||
+                  removed.some((n) => n?.nodeType === 1)
+                ) {
+                  g.__sandboxDomMutated = true;
+                  return;
+                }
+              }
+            }
+          });
+          obs.observe(g.document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: [
+              "disabled",
+              "hidden",
+              "type",
+              "name",
+              "href",
+              "action",
+              "aria-hidden",
+            ],
+          });
+          g.__sandboxObserver = obs;
+        }
+        return Boolean(g.document?.activeElement?.closest?.("form"));
+      }, snapshotId);
+    } catch {}
+    tab.activeElementInForm = activeElementInForm;
 
     return {
       tabId: tab.tabId,
@@ -709,6 +1421,8 @@ class BrowserWorkerRuntime {
       snapshotId,
       snapshot: formatted.snapshot,
       truncated: formatted.truncated,
+      _refMeta: Array.from(tab.refMeta.values()),
+      _activeElementInForm: activeElementInForm,
     };
   }
 
@@ -722,32 +1436,56 @@ class BrowserWorkerRuntime {
       extras.openedTabs = [...this.recentlyOpenedTabs];
       this.recentlyOpenedTabs = [];
     }
+    if (this.recentDownloads.length > 0) {
+      extras.downloads = [...this.recentDownloads];
+      this.recentDownloads = [];
+    }
     return extras;
   }
 
   public async handleTool(
     tool: string,
-    args: Record<string, unknown>
+    rawArgs: Record<string, unknown>
   ): Promise<Record<string, unknown>> {
-    if (tool === "browser_navigate") {
-      return await this.handleNavigate(args);
+    const policy =
+      rawArgs._policy && typeof rawArgs._policy === "object"
+        ? (rawArgs._policy as WorkerPolicyOverride)
+        : undefined;
+    this.applyPolicy(policy);
+
+    const args: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawArgs || {})) {
+      if (k === "_policy") continue;
+      args[k] = v;
     }
-    if (tool === "browser_snapshot") {
-      return await this.handleSnapshot(args);
+
+    try {
+      if (tool === "browser_navigate") {
+        return await this.handleNavigate(args);
+      }
+      if (tool === "browser_snapshot") {
+        return await this.handleSnapshot(args);
+      }
+      if (tool === "browser_act") {
+        return await this.handleAct(args);
+      }
+      if (tool === "browser_screenshot") {
+        return await this.handleScreenshot(args);
+      }
+      if (tool === "browser_tabs") {
+        return await this.handleTabs(args);
+      }
+      if (tool === "browser_session") {
+        return await this.handleSession(args);
+      }
+      return {
+        success: false,
+        error: `Unsupported browser tool: ${tool}`,
+      };
+    } finally {
+      // Clear single-use one-time approved URL after the call completes
+      this.oneTimeApprovedUrl = null;
     }
-    if (tool === "browser_screenshot") {
-      return await this.handleScreenshot(args);
-    }
-    if (tool === "browser_tabs") {
-      return await this.handleTabs(args);
-    }
-    if (tool === "browser_session") {
-      return await this.handleSession(args);
-    }
-    return {
-      success: false,
-      error: `Unsupported browser tool in Rung 1 (read-only): ${tool}`,
-    };
   }
 
   private async handleNavigate(args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -764,6 +1502,19 @@ class BrowserWorkerRuntime {
         success: false,
         code: BLOCKED_SSRF_CODE,
         error: `${BLOCKED_SSRF_CODE}: ${ssrf.reason || "Blocked by SSRF policy"}`,
+      };
+    }
+
+    if (!this.isNavigationDomainAllowed(rawUrl)) {
+      const domain = normalizeDomainHost(rawUrl) || "unknown";
+      return {
+        success: false,
+        ok: false,
+        code: "CROSS_DOMAIN_APPROVAL_REQUIRED",
+        approvalRequired: true,
+        targetUrl: rawUrl,
+        targetDomain: domain,
+        error: `CROSS_DOMAIN_APPROVAL_REQUIRED: Navigation to '${domain}' is outside session allowlist and requires owner approval.`,
       };
     }
 
@@ -785,19 +1536,52 @@ class BrowserWorkerRuntime {
     }
 
     this.lastBlockedSsrf = null;
+    this.lastBlockedCrossDomain = null;
+    let responseStatus: number | undefined;
     try {
-      await tab.page.goto(rawUrl, {
+      const navResp = await tab.page.goto(rawUrl, {
         waitUntil,
         timeout: DEFAULT_NAVIGATION_TIMEOUT_MS,
       });
+      if (navResp && typeof navResp.status === "function") {
+        responseStatus = navResp.status();
+      }
     } catch (err: unknown) {
-      const blocked = this.lastBlockedSsrf as { url: string; reason: string } | null;
-      if (blocked) {
+      const blockedSsrf = this.lastBlockedSsrf as { url: string; reason: string } | null;
+      if (blockedSsrf) {
         this.lastBlockedSsrf = null;
         return {
           success: false,
           code: BLOCKED_SSRF_CODE,
-          error: `${BLOCKED_SSRF_CODE}: ${blocked.reason} (${blocked.url})`,
+          error: `${BLOCKED_SSRF_CODE}: ${blockedSsrf.reason} (${blockedSsrf.url})`,
+        };
+      }
+      const blockedDomain = this.lastBlockedCrossDomain as {
+        url: string;
+        domain: string;
+        reason: string;
+      } | null;
+      if (blockedDomain) {
+        this.lastBlockedCrossDomain = null;
+        return {
+          success: false,
+          ok: false,
+          code: "CROSS_DOMAIN_APPROVAL_REQUIRED",
+          approvalRequired: true,
+          targetUrl: blockedDomain.url,
+          targetDomain: blockedDomain.domain,
+          error: `CROSS_DOMAIN_APPROVAL_REQUIRED: ${blockedDomain.reason}`,
+        };
+      }
+      await this.settleDownloads();
+      if (this.recentDownloads.length > 0) {
+        const tabs = await this.listTabSummaries();
+        return {
+          success: true,
+          tabId: tab.tabId,
+          url: tab.page.url(),
+          tabs,
+          ...this.drainEventExtras(),
         };
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -814,8 +1598,27 @@ class BrowserWorkerRuntime {
       };
     }
 
+    if (this.lastBlockedCrossDomain) {
+      const blocked = this.lastBlockedCrossDomain as {
+        url: string;
+        domain: string;
+        reason: string;
+      };
+      this.lastBlockedCrossDomain = null;
+      return {
+        success: false,
+        ok: false,
+        code: "CROSS_DOMAIN_APPROVAL_REQUIRED",
+        approvalRequired: true,
+        targetUrl: blocked.url,
+        targetDomain: blocked.domain,
+        error: `CROSS_DOMAIN_APPROVAL_REQUIRED: ${blocked.reason}`,
+      };
+    }
+
     if (!tab.page.isClosed()) {
       await tab.page.waitForTimeout(NAVIGATION_SETTLE_MS).catch(() => {});
+      await this.settleDownloads();
       const finalUrl = tab.page.url();
       const finalVerdict = await validateUrlForSsrf(finalUrl, {
         allowLoopbackPorts: this.allowLoopbackPorts,
@@ -831,10 +1634,419 @@ class BrowserWorkerRuntime {
 
     const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
     const tabs = await this.listTabSummaries();
+    const challenge = await this.detectChallengeOrLoginWall(tab.page, responseStatus);
+
+    if (challenge.kind === "captcha") {
+      return {
+        success: false,
+        ok: false,
+        code: "CAPTCHA_DETECTED",
+        handoffRequired: true,
+        provider: challenge.provider,
+        error: `CAPTCHA_DETECTED: ${challenge.reason}. Do NOT attempt to solve or bypass it. Call browser_session(op="handoff") so the owner can take over.`,
+        ...snap,
+        tabs,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    if (challenge.kind === "login") {
+      return {
+        success: false,
+        ok: false,
+        code: "LOGIN_REQUIRED",
+        handoffRequired: true,
+        error: `LOGIN_REQUIRED: ${challenge.reason}. Call browser_session(op="handoff") so the owner can sign in directly.`,
+        ...snap,
+        tabs,
+        ...this.drainEventExtras(),
+      };
+    }
+
     return {
       success: true,
       ...snap,
       tabs,
+      ...this.drainEventExtras(),
+    };
+  }
+
+  private async handleAct(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.activeTabId || !this.tabs.has(this.activeTabId)) {
+      return {
+        success: false,
+        ok: false,
+        error: "No active browser page. Call browser_navigate first.",
+      };
+    }
+    const tab = this.tabs.get(this.activeTabId)!;
+    if (tab.page.isClosed()) {
+      return {
+        success: false,
+        ok: false,
+        error: "Active browser tab was closed. Call browser_navigate or browser_tabs(op='switch').",
+      };
+    }
+
+    const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "";
+    const allowedActions = new Set([
+      "click",
+      "type",
+      "select",
+      "press",
+      "scroll",
+      "hover",
+      "check",
+      "upload",
+    ]);
+    if (!allowedActions.has(action)) {
+      return {
+        success: false,
+        ok: false,
+        error: `Invalid browser_act action '${action}'. Allowed: click, type, select, press, scroll, hover, check, upload.`,
+      };
+    }
+
+    const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
+    const requestedSnapshotId =
+      typeof args.snapshotId === "string" && args.snapshotId.trim()
+        ? args.snapshotId.trim()
+        : undefined;
+
+    const makeStaleResponse = async (reason: string): Promise<Record<string, unknown>> => {
+      const freshSnap = await this.captureSnapshotForTab(
+        tab,
+        "interactive",
+        DEFAULT_SNAPSHOT_MAX_CHARS
+      );
+      return {
+        success: false,
+        ok: false,
+        code: "STALE_SNAPSHOT",
+        error: `STALE_SNAPSHOT: ${reason}. Retry using the refreshed snapshotId and @eN refs below.`,
+        ...freshSnap,
+        ...this.drainEventExtras(),
+      };
+    };
+
+    // 1. Validate snapshotId & navigation epoch before acting
+    if (requestedSnapshotId && requestedSnapshotId !== tab.lastSnapshotId) {
+      return await makeStaleResponse(
+        `snapshotId '${requestedSnapshotId}' is stale (current is '${tab.lastSnapshotId || "none"}')`
+      );
+    }
+
+    const currentUrl = tab.page.url();
+    if (
+      tab.lastSnapshotId &&
+      (tab.navSeq !== tab.lastSnapshotNavSeq ||
+        (tab.lastSnapshotUrl && currentUrl !== tab.lastSnapshotUrl))
+    ) {
+      return await makeStaleResponse("Page navigated since the last snapshot");
+    }
+
+    // 2. Check DOM mutation observer epoch for ref-targeted actions or snapshot-pinned actions
+    if (tab.lastSnapshotId && (ref || requestedSnapshotId)) {
+      try {
+        const domState = await tab.page.evaluate(() => {
+          const g = globalThis as unknown as {
+            __sandboxSnapshotId?: string;
+            __sandboxDomMutated?: boolean;
+          };
+          return {
+            snapId: g.__sandboxSnapshotId || "",
+            mutated: Boolean(g.__sandboxDomMutated),
+          };
+        });
+        if (domState.mutated || (domState.snapId && domState.snapId !== tab.lastSnapshotId)) {
+          return await makeStaleResponse("DOM mutated since the last snapshot");
+        }
+      } catch {
+        return await makeStaleResponse("Page context changed since the last snapshot");
+      }
+    }
+
+    // 3. Resolve element ref when required or supplied
+    const requiresRef =
+      action === "click" ||
+      action === "type" ||
+      action === "select" ||
+      action === "hover" ||
+      action === "check";
+    if (requiresRef && !ref) {
+      return {
+        success: false,
+        ok: false,
+        error: `Element ref (e.g. '@e1') is required for browser_act action '${action}'.`,
+      };
+    }
+
+    let locator: PlaywrightLocatorLike | null = null;
+    let entry: SnapshotElementRef | undefined;
+    if (ref) {
+      entry = tab.refs.get(ref);
+      if (!entry) {
+        return await makeStaleResponse(`Element ref '${ref}' does not exist in current snapshot`);
+      }
+      locator = await this.resolveLiveLocator(tab, entry);
+      if (!locator) {
+        return await makeStaleResponse(`Element ref '${ref}' is detached or no longer present`);
+      }
+    }
+
+    // 4. Hard-block typing into password / OTP / payment credential fields (NEVER log value)
+    if (action === "type" && locator && entry) {
+      const cachedMeta = tab.refMeta.get(entry.ref);
+      const liveMeta = await this.inspectElementDomMetadata(locator, entry, tab.lastSnapshotId);
+      if (cachedMeta?.isCredential || liveMeta.isCredential) {
+        return {
+          success: false,
+          ok: false,
+          code: "CREDENTIAL_FIELD_BLOCKED",
+          handoffRequired: true,
+          elementRef: entry.ref,
+          elementName: entry.name,
+          error:
+            "CREDENTIAL_FIELD_BLOCKED: Refusing to type into password, OTP, or payment field. Call browser_session(op='handoff') so the owner can enter credentials directly.",
+        };
+      }
+    }
+
+    // 5. Handle file upload explicitly (requires prior approval at server/roundLoop layer)
+    if (action === "upload") {
+      const rawPath =
+        typeof args.filePath === "string"
+          ? args.filePath.trim()
+          : typeof args.uploadFilePath === "string"
+            ? args.uploadFilePath.trim()
+            : "";
+      if (!rawPath) {
+        return {
+          success: false,
+          ok: false,
+          error: "filePath is required for browser_act action 'upload'.",
+        };
+      }
+      if (isSensitiveUploadPath(rawPath)) {
+        return {
+          success: false,
+          ok: false,
+          code: "SENSITIVE_PATH_BLOCKED",
+          error: `SENSITIVE_PATH_BLOCKED: Refusing to upload sensitive host path '${rawPath}'.`,
+        };
+      }
+      if (!fs.existsSync(rawPath) || !fs.statSync(rawPath).isFile()) {
+        return {
+          success: false,
+          ok: false,
+          error: `Upload file not found: ${rawPath}`,
+        };
+      }
+      try {
+        if (tab.pendingFileChooser) {
+          const chooser = tab.pendingFileChooser;
+          tab.pendingFileChooser = null;
+          await chooser.setFiles(rawPath);
+        } else if (locator) {
+          await locator.setInputFiles(rawPath, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        } else {
+          return {
+            success: false,
+            ok: false,
+            error: "No pending file chooser and no file input ref specified for upload.",
+          };
+        }
+      } catch (err: unknown) {
+        return {
+          success: false,
+          ok: false,
+          error: `File upload failed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+      await tab.page.waitForTimeout(ACTION_SETTLE_MS).catch(() => {});
+      const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
+      return {
+        success: true,
+        action: "upload",
+        ...(ref ? { ref } : {}),
+        uploadedFile: path.basename(rawPath),
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    // 6. Execute interactive action
+    this.lastBlockedSsrf = null;
+    this.lastBlockedCrossDomain = null;
+    this.lastFileChooserOpened = null;
+
+    try {
+      if (action === "click" && locator) {
+        await locator.click({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+      } else if (action === "type" && locator) {
+        const text = typeof args.text === "string" ? args.text : "";
+        const clearFirst = args.clearFirst !== false;
+        if (clearFirst) {
+          await locator.fill(text, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        } else {
+          await locator.click({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+          await locator.type(text, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        }
+      } else if (action === "select" && locator) {
+        const valueOrLabel = typeof args.text === "string" ? args.text : "";
+        if (!valueOrLabel) {
+          return {
+            success: false,
+            ok: false,
+            error: "text (option label or value) is required for browser_act action 'select'.",
+          };
+        }
+        try {
+          await locator.selectOption(
+            { label: valueOrLabel },
+            { timeout: DEFAULT_ACTION_TIMEOUT_MS }
+          );
+        } catch {
+          await locator.selectOption(valueOrLabel, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        }
+      } else if (action === "press") {
+        const key = typeof args.key === "string" ? args.key.trim() : "";
+        if (!key) {
+          return {
+            success: false,
+            ok: false,
+            error:
+              "key is required for browser_act action 'press' (e.g. 'Enter', 'Escape', 'Tab').",
+          };
+        }
+        if (locator) {
+          await locator.press(key, { timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        } else {
+          await tab.page.keyboard.press(key);
+        }
+      } else if (action === "scroll") {
+        if (locator) {
+          await locator.scrollIntoViewIfNeeded({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+        } else {
+          const direction = args.direction === "up" ? "up" : "down";
+          const rawAmount =
+            typeof args.amount === "number" && Number.isFinite(args.amount)
+              ? Math.floor(args.amount)
+              : DEFAULT_SCROLL_AMOUNT;
+          const amount = Math.max(MIN_SCROLL_AMOUNT, Math.min(MAX_SCROLL_AMOUNT, rawAmount));
+          await tab.page.evaluate(
+            ({ dir, amt }: { dir: string; amt: number }) => {
+              const g = globalThis as unknown as { scrollBy?: (x: number, y: number) => void };
+              g.scrollBy?.(0, dir === "up" ? -amt : amt);
+            },
+            { dir: direction, amt: amount }
+          );
+        }
+      } else if (action === "hover" && locator) {
+        await locator.hover({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+      } else if (action === "check" && locator) {
+        await locator.check({ timeout: DEFAULT_ACTION_TIMEOUT_MS });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/detached|not attached|no element|strict mode/i.test(msg)) {
+        return await makeStaleResponse(`Target element became unavailable (${msg})`);
+      }
+      return {
+        success: false,
+        ok: false,
+        error: `browser_act(${action}) failed: ${msg}`,
+      };
+    }
+
+    if (!tab.page.isClosed()) {
+      await tab.page.waitForTimeout(ACTION_SETTLE_MS).catch(() => {});
+      await this.settleDownloads();
+    }
+
+    if (this.lastBlockedSsrf) {
+      const blocked = this.lastBlockedSsrf as { url: string; reason: string };
+      this.lastBlockedSsrf = null;
+      const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
+      return {
+        success: false,
+        ok: false,
+        code: BLOCKED_SSRF_CODE,
+        error: `${BLOCKED_SSRF_CODE}: ${blocked.reason} (${blocked.url})`,
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    if (this.lastBlockedCrossDomain) {
+      const blocked = this.lastBlockedCrossDomain as {
+        url: string;
+        domain: string;
+        reason: string;
+      };
+      this.lastBlockedCrossDomain = null;
+      const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
+      return {
+        success: false,
+        ok: false,
+        code: "CROSS_DOMAIN_APPROVAL_REQUIRED",
+        approvalRequired: true,
+        targetUrl: blocked.url,
+        targetDomain: blocked.domain,
+        error: `CROSS_DOMAIN_APPROVAL_REQUIRED: ${blocked.reason}`,
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    if (this.lastFileChooserOpened) {
+      const fc = this.lastFileChooserOpened as { isMultiple: boolean };
+      this.lastFileChooserOpened = null;
+      const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
+      return {
+        success: false,
+        ok: false,
+        code: "FILE_CHOOSER_OPEN",
+        approvalRequired: true,
+        isMultiple: fc.isMultiple,
+        error:
+          "FILE_CHOOSER_OPEN: Page opened a file chooser dialog. Explicit owner approval naming the exact host file path is required before calling browser_act(action='upload', filePath=...).",
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    const snap = await this.captureSnapshotForTab(tab, "interactive", DEFAULT_SNAPSHOT_MAX_CHARS);
+    const challenge = await this.detectChallengeOrLoginWall(tab.page);
+    if (challenge.kind === "captcha") {
+      return {
+        success: false,
+        ok: false,
+        code: "CAPTCHA_DETECTED",
+        handoffRequired: true,
+        provider: challenge.provider,
+        error: `CAPTCHA_DETECTED: ${challenge.reason}. Do NOT attempt to solve or bypass it. Call browser_session(op="handoff") so the owner can take over.`,
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+    if (challenge.kind === "login") {
+      return {
+        success: false,
+        ok: false,
+        code: "LOGIN_REQUIRED",
+        handoffRequired: true,
+        error: `LOGIN_REQUIRED: ${challenge.reason}. Call browser_session(op="handoff") so the owner can sign in directly.`,
+        ...snap,
+        ...this.drainEventExtras(),
+      };
+    }
+
+    return {
+      success: true,
+      action,
+      ...(ref ? { ref } : {}),
+      ...snap,
       ...this.drainEventExtras(),
     };
   }
@@ -1119,6 +2331,52 @@ class BrowserWorkerRuntime {
       };
     }
 
+    if (op === "handoff") {
+      const reason =
+        typeof args.reason === "string" && args.reason.trim()
+          ? args.reason.trim()
+          : "Owner assistance required (login, 2FA, CAPTCHA, or credential entry).";
+      const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+      if (!active || active.page.isClosed()) {
+        return {
+          success: true,
+          status: "handoff",
+          handoffRequired: true,
+          reason,
+          tabId: null,
+          url: null,
+          title: "",
+          ...this.drainEventExtras(),
+        };
+      }
+      const snap = await this.captureSnapshotForTab(
+        active,
+        "interactive",
+        DEFAULT_SNAPSHOT_MAX_CHARS
+      );
+      let thumbnailBase64: string | undefined;
+      try {
+        const buf = await active.page.screenshot({
+          type: "jpeg",
+          quality: 70,
+          fullPage: false,
+          timeout: 8_000,
+        });
+        if (buf.length <= MAX_IMAGE_READ_BYTES) {
+          thumbnailBase64 = buf.toString("base64");
+        }
+      } catch {}
+      return {
+        success: true,
+        status: "handoff",
+        handoffRequired: true,
+        reason,
+        ...snap,
+        ...(thumbnailBase64 ? { thumbnailBase64, thumbnailMimeType: "image/jpeg" } : {}),
+        ...this.drainEventExtras(),
+      };
+    }
+
     if (op === "close") {
       await this.close();
       return {
@@ -1130,7 +2388,7 @@ class BrowserWorkerRuntime {
 
     return {
       success: false,
-      error: `Invalid browser_session op '${op}' in Rung 1. Allowed: status, wait, close.`,
+      error: `Invalid browser_session op '${op}'. Allowed: status, wait, handoff, close.`,
     };
   }
 
