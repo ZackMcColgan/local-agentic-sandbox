@@ -8,6 +8,7 @@ import {
   grantThreadBrowserDomain,
   getThreadBrowserDomains,
   BROWSER_TOOL_NAMES,
+  notifyBrowserLiveState,
 } from "@/lib/hostMode";
 import { getHostSettings } from "@/lib/hostSettings";
 
@@ -131,6 +132,12 @@ export async function POST(req: Request) {
     const approval = consumption.approval;
 
     if (action === "rejected") {
+      if (BROWSER_TOOL_NAMES.has(approval.tool)) {
+        void notifyBrowserLiveState(approval.ownerKey || approval.threadId, {
+          action: "approval_state",
+          waitingApproval: false,
+        });
+      }
       recordContinuationEntry({
         approvalId: approval.id,
         threadId: approval.threadId,
@@ -149,6 +156,12 @@ export async function POST(req: Request) {
     }
 
     const isBrowser = BROWSER_TOOL_NAMES.has(approval.tool);
+    if (isBrowser) {
+      void notifyBrowserLiveState(approval.ownerKey || approval.threadId, {
+        action: "approval_state",
+        waitingApproval: false,
+      });
+    }
     const mergedDomains = new Set<string>(getThreadBrowserDomains(approval.threadId));
     if (Array.isArray(approval.browserPolicy?.allowedDomains)) {
       for (const d of approval.browserPolicy.allowedDomains) {

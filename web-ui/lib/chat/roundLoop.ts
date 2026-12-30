@@ -128,6 +128,7 @@ import {
   getHostStateDirective,
   generateHostFileDiff,
   cancelHostBridgeOwnerJobs,
+  notifyBrowserLiveState,
   type BrowserElementMetadata,
 } from "@/lib/hostMode";
 import {
@@ -2766,6 +2767,11 @@ export async function runChatTurn(
                   if (browserCheck.code === "CREDENTIAL_FIELD_BLOCKED") {
                     const credReason =
                       browserCheck.reason || "Credential field blocked; owner takeover required.";
+                    void notifyBrowserLiveState(hostOwnerKey, {
+                      action: "privacy",
+                      paused: true,
+                      reason: credReason,
+                    });
                     const pendingHandoff = createPendingBrowserHandoff(hostOwnerKey, {
                       ownerKey: hostOwnerKey,
                       code: browserCheck.code,
@@ -2812,6 +2818,10 @@ export async function runChatTurn(
                     title: "Browser approval needed",
                     body: approval.riskReason,
                   }).catch(() => {});
+                  void notifyBrowserLiveState(hostOwnerKey, {
+                    action: "approval_state",
+                    waitingApproval: true,
+                  });
                   await sendEvent({
                     type: "approval_required",
                     approval: {

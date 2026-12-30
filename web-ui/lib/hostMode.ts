@@ -1434,3 +1434,29 @@ export async function cancelHostBridgeOwnerJobs(ownerKey: string): Promise<numbe
     return 0;
   }
 }
+
+/**
+ * Best-effort notification to host-runner Browser Live View state (approval gate badge
+ * or credential privacy pause). Never throws so chat & approval flows stay resilient.
+ */
+export async function notifyBrowserLiveState(
+  ownerKey: string,
+  payload:
+    | { action: "approval_state"; waitingApproval: boolean }
+    | { action: "privacy"; paused: boolean; reason?: string }
+): Promise<void> {
+  const trimmed = ownerKey.trim();
+  if (!trimmed) return;
+  const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
+  try {
+    await fetch(`${getHostRunnerBaseUrl()}/browser/live/takeover`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Host-Runner-Secret": secret,
+      },
+      body: JSON.stringify({ ownerKey: trimmed, ...payload }),
+      signal: AbortSignal.timeout(2_000),
+    });
+  } catch {}
+}
