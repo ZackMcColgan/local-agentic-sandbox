@@ -1,14 +1,34 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, Hand, Monitor, Play, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  CornerDownLeft,
+  Delete,
+  Eye,
+  EyeOff,
+  Globe,
+  Hand,
+  Lock,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import type { UiBrowserHandoff, UiHostApproval } from "./ChatStream";
 import { HostApprovalsPanel } from "./chat/approvals";
 import {
   buildCdpKeyPayload,
   computeCdpModifiers,
+  deriveBrowserStatusLine,
+  deriveBrowserSurfaceHeader,
   describeLiveSessionState,
-  formatLiveActionSummary,
+  formatCompactUrl,
+  formatQuietActionLine,
   mapClientPointToViewport,
   mapMouseButtonToCdp,
   type CdpLiveInputPayload,
@@ -29,11 +49,15 @@ export interface BrowserLivePanelProps {
     decision: "approved" | "rejected",
     options?: { allowDomainForSession?: boolean }
   ) => void;
+  onDismissApproval?: (id: string) => void;
+  onToggleProfileMode?: () => void;
   onTakeoverStarted?: (handoff: UiBrowserHandoff) => void;
   onResumeCompleted?: (continuationId?: string) => Promise<void> | void;
+  onSendMessage?: (text: string) => void;
 }
 
 const MAX_FEED_ITEMS = 30;
+const VISIBLE_QUIET_STEPS = 3;
 const POINTER_MOVE_THROTTLE_MS = 45;
 
 export function BrowserLivePanel({
@@ -44,8 +68,11 @@ export function BrowserLivePanel({
   profileMode,
   onClose,
   onApprovalDecision,
+  onDismissApproval,
+  onToggleProfileMode,
   onTakeoverStarted,
   onResumeCompleted,
+  onSendMessage,
 }: BrowserLivePanelProps) {
   const [sessionState, setSessionState] = useState<LiveSessionState>("idle");
   const [sessionActive, setSessionActive] = useState(false);
@@ -69,22 +96,95 @@ export function BrowserLivePanel({
   const [isConnecting, setIsConnecting] = useState(false);
   const [isBusyAction, setIsBusyAction] = useState(false);
   const [viewportFocused, setViewportFocused] = useState(false);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+
+  // Mobile takeover controls
+  const [touchMode, setTouchMode] = useState<"tap" | "scroll">("tap");
+  const [keyboardText, setKeyboardText] = useState("");
+  const [quickMessage, setQuickMessage] = useState("");
+
+  // Elapsed timer for acting state
+  const [actingStartedAt, setActingStartedAt] = useState<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const lastMoveSentRef = useRef<number>(0);
+  const lastTouchYRef = useRef<number | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
+  const overflowRef = useRef<HTMLDivElement>(null);
 
   const browserApprovals = useMemo(
     () => approvals.filter((a) => String(a.tool || "").startsWith("browser_")),
     [approvals]
   );
-  const hasPendingBrowserApproval = useMemo(
+
+  const pendingBrowserApprovals = useMemo(
     () =>
-      browserApprovals.some(
+      browserApprovals.filter(
         (a) => a.status === "pending" && (!a.expiresAt || a.expiresAt > Date.now())
       ),
     [browserApprovals]
   );
+  const hasPendingBrowserApproval = pendingBrowserApprovals.length > 0;
+  const primaryPendingApproval = pendingBrowserApprovals[0] ?? null;
+
+  // Reset ephemeral display state synchronously on thread switch (prevents cross-thread leaks)
+  useEffect(() => {
+    setSessionState("idle");
+    setSessionActive(false);
+    setTakeoverActive(false);
+    setPrivacyBlurred(false);
+    setPrivacyReason(null);
+    setPageUrl("");
+    setPageTitle("");
+    setFrameSrc(null);
+    setFrameMeta(null);
+    setRecentActions([]);
+    setStreamError(null);
+    setActingStartedAt(null);
+    setElapsedSec(0);
+    setShowOverflowMenu(false);
+  }, [threadId]);
+
+  // Close overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!showOverflowMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (overflowRef.current && !overflowRef.current.contains(e.target as Node)) {
+        setShowOverflowMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowOverflowMenu(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showOverflowMenu]);
+
+  // Track elapsed time while actively browsing
+  useEffect(() => {
+    if (sessionState === "agent_acting" && !hasPendingBrowserApproval && !handoff) {
+      setActingStartedAt((prev) => prev ?? Date.now());
+    } else if (sessionState === "idle") {
+      setActingStartedAt(null);
+      setElapsedSec(0);
+    }
+  }, [sessionState, hasPendingBrowserApproval, handoff]);
+
+  useEffect(() => {
+    if (actingStartedAt === null || sessionState !== "agent_acting") return;
+    const update = () => {
+      setElapsedSec(Math.max(1, Math.floor((Date.now() - actingStartedAt) / 1000)));
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [actingStartedAt, sessionState]);
 
   // Sync handoff prop from chat SSE (e.g. CREDENTIAL_FIELD_BLOCKED or LOGIN_REQUIRED)
   useEffect(() => {
@@ -98,7 +198,13 @@ export function BrowserLivePanel({
       setTakeoverActive(true);
       setSessionState("owner_takeover");
     }
-  }, [handoff]);
+    if (handoff.url && !pageUrl) {
+      setPageUrl(handoff.url);
+    }
+    if (handoff.title && !pageTitle) {
+      setPageTitle(handoff.title);
+    }
+  }, [handoff, pageTitle, pageUrl]);
 
   // Open SSE stream ONLY while panel is open; close cleanly on panel close / unmount / thread switch
   useEffect(() => {
@@ -118,7 +224,6 @@ export function BrowserLivePanel({
 
     const connect = async () => {
       try {
-        // Establish authenticated local UI session cookie (HttpOnly; SameSite=Strict)
         const authRes = await fetch("/api/host/browser/live/session", {
           method: "POST",
           credentials: "same-origin",
@@ -127,7 +232,7 @@ export function BrowserLivePanel({
         if (cancelled) return;
         if (!authRes.ok) {
           const err = await authRes.json().catch(() => ({}));
-          setStreamError(err.error || "Unable to authenticate local live view session.");
+          setStreamError(err.error || "Unable to connect to local browser view.");
           setIsConnecting(false);
           return;
         }
@@ -156,8 +261,14 @@ export function BrowserLivePanel({
               viewportWidth?: number;
               viewportHeight?: number;
               recentActions?: LiveAuditActionItem[];
+              error?: string;
             };
             setIsConnecting(false);
+            if (typeof payload.error === "string" && payload.error.trim()) {
+              setStreamError(payload.error.trim());
+            } else {
+              setStreamError(null);
+            }
             if (typeof payload.sessionActive === "boolean") {
               setSessionActive(payload.sessionActive);
               if (!payload.sessionActive) {
@@ -205,6 +316,7 @@ export function BrowserLivePanel({
             };
             setIsConnecting(false);
             setSessionActive(true);
+            setStreamError(null);
             if (frame.sessionState) setSessionState(frame.sessionState);
             if (frame.privacyBlurred) {
               setPrivacyBlurred(true);
@@ -238,7 +350,7 @@ export function BrowserLivePanel({
         es.onerror = () => {
           if (cancelled) return;
           setIsConnecting(false);
-          setStreamError("Live stream interrupted — waiting to reconnect.");
+          setStreamError("Live stream interrupted — tap retry or take over.");
         };
       } catch (err: unknown) {
         if (cancelled) return;
@@ -256,7 +368,7 @@ export function BrowserLivePanel({
         eventSourceRef.current = null;
       }
     };
-  }, [open, threadId]);
+  }, [open, threadId, reconnectNonce]);
 
   const sendLiveInput = useCallback(
     (payload: CdpLiveInputPayload) => {
@@ -284,6 +396,10 @@ export function BrowserLivePanel({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canSendInput || !viewportRef.current) return;
+    if (e.pointerType === "touch" && touchMode === "scroll") {
+      lastTouchYRef.current = e.clientY;
+      return;
+    }
     e.preventDefault();
     viewportRef.current.focus();
     const pt = mapClientPointToViewport(
@@ -307,6 +423,10 @@ export function BrowserLivePanel({
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canSendInput || !viewportRef.current) return;
+    if (e.pointerType === "touch" && touchMode === "scroll") {
+      lastTouchYRef.current = null;
+      return;
+    }
     e.preventDefault();
     const pt = mapClientPointToViewport(
       e.clientX,
@@ -332,6 +452,32 @@ export function BrowserLivePanel({
     const now = Date.now();
     if (now - lastMoveSentRef.current < POINTER_MOVE_THROTTLE_MS) return;
     lastMoveSentRef.current = now;
+
+    if (e.pointerType === "touch" && touchMode === "scroll") {
+      if (lastTouchYRef.current !== null) {
+        const deltaY = Math.round((lastTouchYRef.current - e.clientY) * 2.2);
+        lastTouchYRef.current = e.clientY;
+        if (Math.abs(deltaY) > 2) {
+          const pt = mapClientPointToViewport(
+            e.clientX,
+            e.clientY,
+            viewportRef.current.getBoundingClientRect(),
+            viewportSize.width,
+            viewportSize.height
+          );
+          sendLiveInput({
+            kind: "wheel",
+            x: pt.x,
+            y: pt.y,
+            deltaX: 0,
+            deltaY,
+            modifiers: 0,
+          });
+        }
+      }
+      return;
+    }
+
     const pt = mapClientPointToViewport(
       e.clientX,
       e.clientY,
@@ -386,6 +532,19 @@ export function BrowserLivePanel({
     e.preventDefault();
     e.stopPropagation();
     sendLiveInput(buildCdpKeyPayload("keyUp", e));
+  };
+
+  const sendSpecialKey = (key: string, code: string) => {
+    if (!canSendInput) return;
+    sendLiveInput(buildCdpKeyPayload("keyDown", { key, code }));
+    sendLiveInput(buildCdpKeyPayload("keyUp", { key, code }));
+  };
+
+  const handleMobileKeyboardSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSendInput || !keyboardText) return;
+    sendLiveInput({ kind: "text", text: keyboardText });
+    setKeyboardText("");
   };
 
   const handleStartTakeover = async () => {
@@ -468,6 +627,7 @@ export function BrowserLivePanel({
     if (isBusyAction) return;
     const nextPaused = !privacyBlurred;
     setIsBusyAction(true);
+    setShowOverflowMenu(false);
     try {
       const res = await fetch("/api/host/browser/live/control", {
         method: "POST",
@@ -496,344 +656,678 @@ export function BrowserLivePanel({
     }
   };
 
+  const handleQuickMessageSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quickMessage.trim();
+    if (!trimmed || !onSendMessage) return;
+    setQuickMessage("");
+    onSendMessage(trimmed);
+  };
+
   if (!open) return null;
 
-  const badge = describeLiveSessionState({
+  const effectiveUrl =
+    pageUrl ||
+    primaryPendingApproval?.targetUrl ||
+    primaryPendingApproval?.args?.url ||
+    handoff?.url ||
+    "";
+  const compactUrl = formatCompactUrl(effectiveUrl);
+
+  const legacyBadge = describeLiveSessionState({
     sessionState,
     hasPendingApproval: hasPendingBrowserApproval,
     hasHandoff: Boolean(handoff),
     privacyBlurred,
   });
 
+  const headerModel = deriveBrowserSurfaceHeader({
+    sessionState,
+    hasPendingApproval: hasPendingBrowserApproval,
+    hasHandoff: Boolean(handoff),
+    privacyBlurred,
+    hasError: Boolean(streamError),
+    errorSummary: streamError,
+    profileMode,
+    url: effectiveUrl,
+  });
+
+  const statusLine = deriveBrowserStatusLine({
+    visualState: headerModel.visualState,
+    recentActions,
+    pageTitle,
+    url: effectiveUrl,
+    elapsedSeconds: elapsedSec,
+  });
+
   const isTakeoverOrHandoff = Boolean(takeoverActive || handoff);
+  const isIdleSurface = headerModel.visualState === "idle" && !sessionActive && !isConnecting;
+
+  const visibleSteps = recentActions.slice(-VISIBLE_QUIET_STEPS);
+  const earlierSteps =
+    recentActions.length > VISIBLE_QUIET_STEPS
+      ? [...recentActions.slice(0, recentActions.length - VISIBLE_QUIET_STEPS)].reverse()
+      : [];
+
+  const dotColorClass =
+    headerModel.dotTone === "emerald"
+      ? headerModel.dotPulse
+        ? "bg-emerald-500 animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.75)]"
+        : "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.55)]"
+      : headerModel.dotTone === "amber"
+        ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.65)]"
+        : headerModel.dotTone === "rose"
+          ? "bg-rose-500"
+          : "bg-stone-400 dark:bg-zinc-600";
 
   return (
-    <aside
-      data-testid="browser-live-panel"
-      aria-label="Browser live view"
-      className="fixed inset-0 z-40 lg:static lg:inset-auto lg:z-auto w-full lg:w-[460px] xl:w-[540px] shrink-0 flex flex-col bg-white dark:bg-black border-l border-stone-200 dark:border-zinc-800 h-full overflow-hidden"
-    >
-      {/* Header bar */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Monitor
-            className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0"
-            aria-hidden="true"
-          />
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-zinc-100 truncate">
-            Browser Live View
-          </h2>
-          <span
-            data-testid="browser-live-state-badge"
-            role="status"
-            aria-live="polite"
-            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border shrink-0 ${
-              badge.state === "agent_acting" || badge.state === "owner_takeover"
-                ? "bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700"
-                : badge.state === "waiting_approval"
-                  ? "bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 border-zinc-400 dark:border-zinc-600"
-                  : badge.state === "handoff"
-                    ? "bg-zinc-100 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-200 border-zinc-300 dark:border-zinc-700"
-                    : "bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700"
-            }`}
-          >
-            {badge.pulse ? (
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"
-                aria-hidden="true"
-              />
-            ) : null}
-            <span>{badge.label}</span>
-          </span>
-        </div>
+    <>
+      {/* Dimmed backdrop on phone/tablet — tap outside to collapse back to chat */}
+      <div
+        data-testid="browser-live-backdrop"
+        aria-hidden="true"
+        onClick={onClose}
+        className="fixed inset-0 z-30 bg-black/65 backdrop-blur-[2px] lg:hidden"
+      />
 
-        <div className="flex items-center gap-1.5 shrink-0">
+      <aside
+        data-testid="browser-live-panel"
+        data-browser-state={headerModel.visualState}
+        aria-label="Browser live view"
+        className="browser-surface-container fixed inset-x-0 bottom-0 z-40 h-[92dvh] max-h-[100dvh] rounded-t-[28px] md:inset-y-0 md:left-auto md:right-0 md:h-full md:w-[430px] md:max-w-[92vw] md:rounded-none lg:static lg:inset-auto lg:z-auto lg:w-[430px] xl:w-[470px] shrink-0 flex flex-col bg-white dark:bg-black border-t md:border-t-0 md:border-l border-stone-200 dark:border-white/[0.10] shadow-2xl lg:shadow-none overflow-hidden"
+      >
+        {/* Mobile grab handle */}
+        <div className="md:hidden flex justify-center pt-2 pb-0.5 shrink-0">
           <button
             type="button"
-            data-testid="browser-live-privacy-btn"
-            disabled={isBusyAction}
-            aria-pressed={privacyBlurred}
-            onClick={handleTogglePrivacy}
-            title={
-              privacyBlurred
-                ? "Unblur and resume frame stream"
-                : "Pause and blur frame for credential privacy"
-            }
-            aria-label={
-              privacyBlurred
-                ? "Unblur and resume frame stream"
-                : "Pause and blur frame for credential privacy"
-            }
-            className="min-h-[36px] min-w-[36px] px-2 rounded-xl border border-stone-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-emerald-500"
-          >
-            {privacyBlurred ? (
-              <EyeOff
-                className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
-                aria-hidden="true"
-              />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
-
-          {isTakeoverOrHandoff ? (
-            <button
-              type="button"
-              data-testid="browser-live-resume-btn"
-              disabled={isBusyAction}
-              onClick={handleEndTakeover}
-              className="min-h-[36px] px-3 py-1 rounded-xl border border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-emerald-500"
-            >
-              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Resume</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="browser-live-takeover-btn"
-              disabled={isBusyAction || !sessionActive}
-              onClick={handleStartTakeover}
-              className="min-h-[36px] px-3 py-1 rounded-xl border border-emerald-600/50 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:text-slate-500 disabled:dark:text-zinc-300 disabled:bg-slate-100 disabled:dark:bg-zinc-800 disabled:border-slate-200 disabled:dark:border-zinc-700 focus-visible:outline-2 focus-visible:outline-emerald-500"
-            >
-              <Hand className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Take Over</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="browser-live-close-btn"
             onClick={onClose}
-            aria-label="Close browser live view"
-            title="Close browser live view"
-            className="min-h-[36px] min-w-[36px] rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-stone-200/70 dark:hover:bg-zinc-800 flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-emerald-500"
+            aria-label="Collapse browser view"
+            className="w-16 h-4 flex items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-emerald-500"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <span className="w-9 h-1 rounded-full bg-stone-300 dark:bg-zinc-700" />
           </button>
         </div>
-      </div>
 
-      {/* URL & Title bar */}
-      <div className="px-3.5 py-2 border-b border-stone-200/80 dark:border-zinc-800 bg-white dark:bg-black shrink-0 space-y-0.5">
-        <div className="flex items-center justify-between gap-2">
-          <div
-            data-testid="browser-live-title"
-            className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate"
-            title={pageTitle || "No active page"}
-          >
-            {pageTitle || (sessionActive ? "Active browser tab" : "No active browser session")}
-          </div>
-          <span className="text-[11px] font-mono text-slate-600 dark:text-zinc-400 shrink-0">
-            {profileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
-          </span>
-        </div>
-        <div
-          data-testid="browser-live-url"
-          className="text-[11px] font-mono text-slate-600 dark:text-zinc-400 truncate"
-          title={pageUrl || ""}
-        >
-          {pageUrl || badge.description}
-        </div>
-      </div>
-
-      {/* Scrollable body: Viewport + Approvals + Action Feed */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3.5">
-        {streamError && (
-          <div
-            role="alert"
-            className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs"
-          >
-            <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{streamError}</span>
-          </div>
-        )}
-
-        {/* Interactive Live Frame Viewport */}
-        <div
-          ref={viewportRef}
-          data-testid="browser-live-viewport"
-          tabIndex={canSendInput ? 0 : -1}
-          role={canSendInput ? "application" : undefined}
-          aria-label={
-            canSendInput
-              ? "Interactive browser live viewport — click and type to control the browser"
-              : undefined
-          }
-          onFocus={() => setViewportFocused(true)}
-          onBlur={() => setViewportFocused(false)}
-          onPointerDown={handlePointerDown}
-          onPointerUp={handlePointerUp}
-          onPointerMove={handlePointerMove}
-          onWheel={handleWheel}
-          onKeyDown={handleKeyDown}
-          onKeyUp={handleKeyUp}
-          className={`relative w-full aspect-[16/10] rounded-2xl overflow-hidden border bg-zinc-950 select-none transition-colors ${
-            canSendInput
-              ? viewportFocused
-                ? "border-emerald-500 ring-2 ring-emerald-500/30 cursor-crosshair"
-                : "border-emerald-500/60 cursor-pointer"
-              : "border-stone-200 dark:border-zinc-800"
-          }`}
-        >
-          {privacyBlurred ? (
-            <div
-              data-testid="browser-live-privacy-overlay"
-              className="absolute inset-0 flex flex-col items-center justify-center text-center p-5 bg-zinc-900/95 backdrop-blur-xl text-zinc-100 space-y-2.5"
-            >
-              <ShieldCheck className="h-8 w-8 text-emerald-300" aria-hidden="true" />
-              <div className="text-sm font-bold text-white">Live Frame Paused &amp; Blurred</div>
-              <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
-                {privacyReason ||
-                  "Credential entry detected. Enter passwords or 2FA codes directly in the headed Chromium window, then click Resume."}
+        {/* Single-surface header: status dot + title/subtitle + Take over pill */}
+        <header className="flex items-center justify-between gap-2 px-4 py-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span
+              data-testid="browser-live-status-dot"
+              aria-hidden="true"
+              className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotColorClass}`}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2
+                  data-testid="browser-live-title"
+                  className="text-[15px] font-semibold leading-tight text-stone-900 dark:text-zinc-50 truncate"
+                >
+                  {headerModel.title}
+                </h2>
+                <span
+                  data-testid="browser-live-state-badge"
+                  role="status"
+                  aria-live="polite"
+                  className="sr-only"
+                >
+                  {legacyBadge.label}
+                </span>
+              </div>
+              <p
+                data-testid="browser-live-subtitle"
+                className="text-xs leading-snug text-stone-600 dark:text-zinc-400 truncate"
+              >
+                {headerModel.subtitle}
               </p>
-              <div className="flex items-center gap-2 pt-1">
-                {isTakeoverOrHandoff && (
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {isTakeoverOrHandoff ? (
+              <button
+                type="button"
+                data-testid="browser-live-resume-btn"
+                disabled={isBusyAction}
+                onClick={handleEndTakeover}
+                className="min-h-[44px] px-4 py-2 rounded-full border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+              >
+                <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Resume</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="browser-live-takeover-btn"
+                disabled={isBusyAction || !sessionActive}
+                onClick={handleStartTakeover}
+                className="min-h-[44px] px-3.5 py-2 rounded-full border border-stone-300 dark:border-white/[0.16] bg-stone-50 dark:bg-zinc-900 hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-900 dark:text-zinc-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:text-stone-600 disabled:bg-stone-100 disabled:border-stone-200 disabled:dark:text-zinc-400 disabled:dark:bg-zinc-900 disabled:dark:border-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
+              >
+                <span>Take over</span>
+              </button>
+            )}
+
+            {/* Secondary actions overflow menu (privacy toggle, profile mode, telemetry) */}
+            <div ref={overflowRef} className="relative">
+              <button
+                type="button"
+                data-testid="browser-live-more-btn"
+                aria-haspopup="menu"
+                aria-expanded={showOverflowMenu}
+                aria-label="Browser options"
+                onClick={() => setShowOverflowMenu((prev) => !prev)}
+                className="min-h-[44px] min-w-[44px] rounded-full text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900 flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-emerald-500"
+              >
+                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              {showOverflowMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-56 rounded-2xl border border-stone-200 dark:border-white/[0.12] bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-50 space-y-0.5"
+                >
                   <button
                     type="button"
-                    onClick={handleEndTakeover}
+                    role="menuitemcheckbox"
+                    data-testid="browser-live-privacy-btn"
                     disabled={isBusyAction}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                    aria-checked={privacyBlurred}
+                    onClick={handleTogglePrivacy}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left text-xs font-medium text-stone-800 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center gap-2.5 transition-colors"
                   >
-                    Done — Resume Agent
+                    {privacyBlurred ? (
+                      <EyeOff
+                        className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Eye
+                        className="h-4 w-4 text-stone-600 dark:text-zinc-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{privacyBlurred ? "Unblur live screen" : "Hide screen for privacy"}</span>
                   </button>
-                )}
-              </div>
+
+                  {onToggleProfileMode && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="browser-live-profile-toggle"
+                      onClick={() => {
+                        setShowOverflowMenu(false);
+                        onToggleProfileMode();
+                      }}
+                      className="w-full min-h-[44px] px-3 py-2 rounded-xl text-left text-xs font-medium text-stone-800 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-zinc-800 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <span>Profile mode</span>
+                      <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                        {profileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="px-3 py-2 border-t border-stone-100 dark:border-zinc-800 text-[11px] font-mono text-stone-600 dark:text-zinc-400">
+                    {frameMeta
+                      ? `Frame #${frameMeta.seq} · ${(frameMeta.bytes / 1024).toFixed(1)} KB`
+                      : "In-memory stream · no disk recording"}
+                  </div>
+                </div>
+              )}
             </div>
-          ) : frameSrc ? (
-            <>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                data-testid="browser-live-frame-img"
-                src={frameSrc}
-                alt={
-                  pageTitle ? `Live browser view of ${pageTitle}` : "Live browser viewport frame"
-                }
-                draggable={false}
-                className="w-full h-full object-contain bg-zinc-950 pointer-events-none"
-              />
-              {canSendInput && (
-                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-zinc-950/85 border border-emerald-500/40 text-[11px] text-emerald-300 pointer-events-none">
-                  <span>Takeover active — click &amp; type directly here</span>
-                  <span className="font-mono text-zinc-300">
-                    {viewportSize.width}×{viewportSize.height}
+
+            <button
+              type="button"
+              data-testid="browser-live-close-btn"
+              onClick={onClose}
+              aria-label="Close browser live view"
+              className="min-h-[44px] min-w-[44px] rounded-full text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900 flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-emerald-500"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable single-surface body */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 space-y-4">
+          {/* Live Frame Card (compact when idle; full 16:10 frame with URL bar + LIVE/PAUSED badge when active) */}
+          {isIdleSurface ? (
+            <div
+              data-testid="browser-live-idle-card"
+              className="w-full rounded-2xl border border-stone-200 dark:border-white/[0.10] bg-stone-50 dark:bg-zinc-900/70 px-5 py-7 flex flex-col items-center justify-center text-center space-y-2"
+            >
+              <div className="h-10 w-10 rounded-2xl bg-white dark:bg-zinc-800 border border-stone-200 dark:border-white/[0.08] flex items-center justify-center text-stone-700 dark:text-zinc-300">
+                <Globe className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100">
+                No active page
+              </div>
+              <p className="text-xs text-stone-600 dark:text-zinc-400 max-w-[260px] leading-relaxed">
+                Ask to open a site or check the web to watch browsing here in real time.
+              </p>
+            </div>
+          ) : (
+            <div
+              ref={viewportRef}
+              data-testid="browser-live-viewport"
+              tabIndex={canSendInput ? 0 : -1}
+              role={canSendInput ? "application" : undefined}
+              aria-label={
+                canSendInput
+                  ? "Interactive browser live viewport — click and type to control the browser"
+                  : undefined
+              }
+              onFocus={() => setViewportFocused(true)}
+              onBlur={() => setViewportFocused(false)}
+              onPointerDown={handlePointerDown}
+              onPointerUp={handlePointerUp}
+              onPointerMove={handlePointerMove}
+              onWheel={handleWheel}
+              onKeyDown={handleKeyDown}
+              onKeyUp={handleKeyUp}
+              className={`relative w-full aspect-[16/10] rounded-2xl overflow-hidden border bg-stone-900 dark:bg-zinc-900 select-none transition-colors ${
+                canSendInput
+                  ? viewportFocused
+                    ? "border-emerald-500 ring-2 ring-emerald-500/40 cursor-crosshair"
+                    : "border-emerald-500/80 ring-1 ring-emerald-500/30 cursor-pointer"
+                  : headerModel.visualState === "waiting_approval" ||
+                      headerModel.visualState === "handoff"
+                    ? "border-amber-500/40"
+                    : headerModel.visualState === "error"
+                      ? "border-rose-500/40"
+                      : "border-stone-200 dark:border-white/[0.10]"
+              }`}
+            >
+              {/* URL Bar Overlay (top inside frame, matching approved mock) */}
+              {compactUrl.display && !privacyBlurred && (
+                <div
+                  data-testid="browser-live-url-overlay"
+                  className="absolute top-2.5 inset-x-2.5 z-10 pointer-events-none"
+                >
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/70 backdrop-blur-md border border-white/[0.12] text-xs text-zinc-100 shadow-sm">
+                    {compactUrl.isHttps ? (
+                      <Lock className="h-3.5 w-3.5 text-amber-300 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Globe className="h-3.5 w-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
+                    )}
+                    <span data-testid="browser-live-url" className="truncate font-medium">
+                      {compactUrl.display}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Frame body */}
+              {privacyBlurred ? (
+                <div
+                  data-testid="browser-live-privacy-overlay"
+                  className="absolute inset-0 flex flex-col items-center justify-center text-center p-5 bg-stone-900/95 dark:bg-black/95 backdrop-blur-xl text-zinc-100 space-y-2.5"
+                >
+                  <ShieldCheck className="h-8 w-8 text-emerald-300" aria-hidden="true" />
+                  <div className="text-sm font-semibold text-white">Screen hidden for privacy</div>
+                  <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
+                    {privacyReason ||
+                      "Sign in or enter sensitive details directly, then tap Resume."}
+                  </p>
+                  {isTakeoverOrHandoff && (
+                    <button
+                      type="button"
+                      onClick={handleEndTakeover}
+                      disabled={isBusyAction}
+                      className="min-h-[44px] px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-semibold transition-colors"
+                    >
+                      Done — Resume
+                    </button>
+                  )}
+                </div>
+              ) : frameSrc ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  data-testid="browser-live-frame-img"
+                  src={frameSrc}
+                  alt={
+                    pageTitle ? `Live browser view of ${pageTitle}` : "Live browser viewport frame"
+                  }
+                  draggable={false}
+                  className="w-full h-full object-cover bg-black pointer-events-none"
+                />
+              ) : headerModel.visualState === "waiting_approval" ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pt-12 text-zinc-200 space-y-1.5 bg-zinc-900">
+                  <div className="text-sm font-semibold text-white">
+                    {pageTitle || compactUrl.host || "Waiting for your call"}
+                  </div>
+                  <p className="text-xs text-zinc-300 max-w-xs">
+                    Paused before taking the next step. Nothing has been sent yet.
+                  </p>
+                </div>
+              ) : headerModel.visualState === "error" ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-zinc-200 space-y-3 bg-zinc-900">
+                  <AlertCircle className="h-7 w-7 text-rose-300" aria-hidden="true" />
+                  <div className="text-sm font-semibold text-white">Live view interrupted</div>
+                  <button
+                    type="button"
+                    data-testid="browser-live-retry-btn"
+                    onClick={() => setReconnectNonce((n) => n + 1)}
+                    className="min-h-[44px] px-4 py-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-white/[0.14] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Retry stream</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-zinc-300 space-y-1.5 bg-zinc-900">
+                  <Globe className="h-6 w-6 text-zinc-300" aria-hidden="true" />
+                  <div className="text-xs font-medium text-zinc-200">
+                    {isConnecting ? "Connecting to browser…" : "Waiting for frame…"}
+                  </div>
+                </div>
+              )}
+
+              {/* LIVE / PAUSED / ERROR badge (bottom-right inside frame, matching approved mock) */}
+              {headerModel.frameBadge && !privacyBlurred && (
+                <div
+                  data-testid="browser-live-frame-badge"
+                  className="absolute bottom-2.5 right-2.5 z-10 pointer-events-none"
+                >
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold tracking-wide shadow-md ${
+                      headerModel.frameBadge.tone === "emerald"
+                        ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black"
+                        : headerModel.frameBadge.tone === "amber"
+                          ? "bg-amber-500 text-black"
+                          : "bg-rose-600 text-white"
+                    }`}
+                  >
+                    {headerModel.frameBadge.tone === "emerald" && (
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full bg-current ${
+                          headerModel.frameBadge.pulse ? "animate-pulse" : ""
+                        }`}
+                      />
+                    )}
+                    <span>{headerModel.frameBadge.label}</span>
                   </span>
                 </div>
               )}
-            </>
-          ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-5 text-zinc-300 space-y-1.5">
-              <Monitor className="h-7 w-7 text-zinc-300" aria-hidden="true" />
-              <div className="text-xs font-semibold text-zinc-200">
-                {isConnecting
-                  ? "Connecting to browser live stream..."
-                  : sessionActive
-                    ? "Waiting for next browser frame..."
-                    : "Browser session is idle"}
+            </div>
+          )}
+
+          {/* Mobile Takeover Controls: Tap/Scroll toggle + real <input> keyboard bridge */}
+          {canSendInput && (
+            <div
+              data-testid="browser-live-takeover-controls"
+              className="rounded-2xl border border-emerald-500/30 bg-emerald-50/50 dark:bg-zinc-900 p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Touch interaction mode"
+                  className="inline-flex rounded-xl bg-stone-200/80 dark:bg-black p-0.5 border border-stone-300/70 dark:border-white/[0.10]"
+                >
+                  <button
+                    type="button"
+                    data-testid="browser-takeover-mode-tap"
+                    aria-pressed={touchMode === "tap"}
+                    onClick={() => setTouchMode("tap")}
+                    className={`min-h-[44px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                      touchMode === "tap"
+                        ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black"
+                        : "text-stone-700 dark:text-zinc-300"
+                    }`}
+                  >
+                    <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Tap</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="browser-takeover-mode-scroll"
+                    aria-pressed={touchMode === "scroll"}
+                    onClick={() => setTouchMode("scroll")}
+                    className={`min-h-[44px] px-3.5 rounded-lg text-xs font-semibold transition-colors ${
+                      touchMode === "scroll"
+                        ? "bg-emerald-600 dark:bg-emerald-500 text-white dark:text-black"
+                        : "text-stone-700 dark:text-zinc-300"
+                    }`}
+                  >
+                    Scroll
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Send Escape key"
+                    onClick={() => sendSpecialKey("Escape", "Escape")}
+                    className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-stone-800 dark:text-zinc-200 text-xs font-mono font-semibold"
+                  >
+                    Esc
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Send Backspace key"
+                    onClick={() => sendSpecialKey("Backspace", "Backspace")}
+                    className="min-h-[44px] min-w-[44px] rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-stone-800 dark:text-zinc-200 flex items-center justify-center"
+                  >
+                    <Delete className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Send Enter key"
+                    onClick={() => sendSpecialKey("Enter", "Enter")}
+                    className="min-h-[44px] min-w-[44px] rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-stone-800 dark:text-zinc-200 flex items-center justify-center"
+                  >
+                    <CornerDownLeft className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
-              <p className="text-[11px] text-zinc-300 max-w-xs">
-                {sessionActive
-                  ? "Frames stream only while this panel is open."
-                  : "Ask the agent to open a page to watch live actions in real time."}
+
+              <form onSubmit={handleMobileKeyboardSubmit} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="browser-takeover-text-input"
+                  value={keyboardText}
+                  onChange={(e) => setKeyboardText(e.target.value)}
+                  placeholder="Type into page…"
+                  aria-label="Type text into active browser field"
+                  className="flex-1 min-w-0 min-h-[44px] px-3.5 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-black text-sm text-stone-900 dark:text-zinc-100 placeholder:text-stone-600 dark:placeholder:text-zinc-400 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="submit"
+                  disabled={!keyboardText}
+                  className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-xs font-semibold disabled:opacity-40 transition-colors"
+                >
+                  Send
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* Error alert (honest, non-blocking) */}
+          {streamError && headerModel.visualState !== "error" && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200 text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{streamError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReconnectNonce((n) => n + 1)}
+                className="min-h-[44px] px-2.5 -my-2 rounded-xl font-semibold text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/50 shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Single Approval Card ONLY when consequence (matches approved mock right panel) */}
+          {browserApprovals.length > 0 && (
+            <div data-testid="browser-live-approvals">
+              <HostApprovalsPanel
+                approvals={browserApprovals}
+                onDecision={onApprovalDecision}
+                onDismiss={onDismissApproval}
+                compact
+              />
+            </div>
+          )}
+
+          {/* One status line when acting (matches approved mock left panel: "Reading the forecast  step 3 · 12s") */}
+          {statusLine && !hasPendingBrowserApproval && (
+            <div
+              data-testid="browser-live-status-line"
+              className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5 px-0.5"
+            >
+              <span className="text-[15px] font-semibold text-stone-900 dark:text-zinc-50">
+                {statusLine.primary}
+              </span>
+              <span className="text-xs font-mono tabular-nums text-stone-600 dark:text-zinc-400">
+                {statusLine.meta}
+              </span>
+            </div>
+          )}
+
+          {/* Handoff reassurance note (non-privacy CAPTCHA / manual step) */}
+          {handoff && !privacyBlurred && !takeoverActive && (
+            <div
+              data-testid="browser-live-handoff-note"
+              className="rounded-2xl border border-amber-500/35 bg-stone-50 dark:bg-zinc-900 p-3.5 space-y-1.5"
+            >
+              <div className="text-sm font-semibold text-stone-900 dark:text-zinc-50">
+                {handoff.code === "CAPTCHA_DETECTED"
+                  ? "Verification challenge paused"
+                  : "Paused for your input"}
+              </div>
+              <p className="text-xs text-stone-700 dark:text-zinc-300 leading-relaxed">
+                {handoff.reason}
               </p>
             </div>
           )}
-        </div>
 
-        {/* Stream telemetry footer (in-memory only, zero disk persistence) */}
-        <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-zinc-400 px-0.5">
-          <span>
-            {frameMeta
-              ? `Frame #${frameMeta.seq} · ${(frameMeta.bytes / 1024).toFixed(1)} KB${
-                  frameMeta.droppedFrames > 0 ? ` · ${frameMeta.droppedFrames} dropped` : ""
-                }`
-              : "In-memory stream · no disk recording"}
-          </span>
-          <span>5–10 fps max</span>
-        </div>
-
-        {/* Inline Browser Approval Cards */}
-        {browserApprovals.length > 0 && (
-          <div data-testid="browser-live-approvals" className="space-y-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-zinc-300">
-              Pending Approvals
-            </h3>
-            <HostApprovalsPanel approvals={browserApprovals} onDecision={onApprovalDecision} />
-          </div>
-        )}
-
-        {/* Recent Browser Action Feed (from browser-ops audit; never shows keystrokes) */}
-        <div data-testid="browser-live-action-feed" className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-zinc-300">
-              Recent Browser Actions
-            </h3>
-            <span className="text-[11px] font-mono text-slate-600 dark:text-zinc-400">
-              {recentActions.length}
-            </span>
-          </div>
-
-          {recentActions.length === 0 ? (
-            <div className="rounded-xl border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/60 p-3 text-xs text-slate-600 dark:text-zinc-400">
-              Actions (navigate, click, type, takeover) appear here in real time.
-            </div>
-          ) : (
-            <ol className="space-y-1.5" aria-label="Recent browser actions">
-              {[...recentActions].reverse().map((item, idx) => {
-                const summary = formatLiveActionSummary(item);
-                const tsLabel = (() => {
-                  try {
-                    return new Date(item.ts).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      second: "2-digit",
-                    });
-                  } catch {
-                    return "";
-                  }
-                })();
-                return (
-                  <li
-                    key={`${item.ts}-${item.tool}-${idx}`}
-                    data-testid="browser-live-action-item"
-                    className="flex items-start justify-between gap-2 rounded-xl border border-stone-200/80 dark:border-zinc-800 bg-stone-50/70 dark:bg-zinc-900/60 px-2.5 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {summary.verb}
-                        </span>
-                        {summary.refLabel && (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-zinc-800 text-[10px] font-mono text-slate-800 dark:text-zinc-200">
-                            {summary.refLabel}
-                          </span>
-                        )}
-                        {item.outcome && item.outcome !== "ok" && (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 text-[10px] font-semibold uppercase">
-                            {item.outcome}
-                          </span>
-                        )}
-                      </div>
-                      {summary.target && (
-                        <div className="text-[11px] font-mono text-slate-600 dark:text-zinc-400 truncate">
-                          {summary.target}
-                        </div>
+          {/* Quiet checkmark action feed + collapsed earlier history (matches approved mock) */}
+          <div data-testid="browser-live-action-feed" className="space-y-2 px-0.5">
+            {visibleSteps.length > 0 && (
+              <ul className="space-y-1.5" aria-label="Recent browser actions">
+                {visibleSteps.map((item, idx) => {
+                  const line = formatQuietActionLine(item);
+                  const isCurrentLive =
+                    headerModel.visualState === "acting" &&
+                    idx === visibleSteps.length - 1 &&
+                    !line.isError;
+                  return (
+                    <li
+                      key={`${item.ts}-${item.tool}-${idx}`}
+                      data-testid="browser-live-action-item"
+                      className="flex items-center gap-2 text-[13px] leading-snug"
+                    >
+                      {line.isError ? (
+                        <AlertCircle
+                          className="h-3.5 w-3.5 text-rose-700 dark:text-rose-300 shrink-0"
+                          aria-hidden="true"
+                        />
+                      ) : isCurrentLive ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 mx-1 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0"
+                        />
+                      ) : (
+                        <Check
+                          className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0"
+                          aria-hidden="true"
+                        />
                       )}
-                    </div>
-                    {tsLabel && (
-                      <time
-                        dateTime={item.ts}
-                        className="text-[10px] font-mono text-slate-600 dark:text-zinc-400 shrink-0 pt-0.5"
+                      <span
+                        className={`truncate ${
+                          line.isError
+                            ? "text-rose-700 dark:text-rose-300 font-medium"
+                            : "text-stone-600 dark:text-zinc-400"
+                        }`}
                       >
-                        {tsLabel}
-                      </time>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          )}
+                        {line.text}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {earlierSteps.length > 0 && (
+              <details
+                data-testid="browser-live-history-disclosure"
+                className="browser-history-disclosure group"
+              >
+                <summary className="list-none cursor-pointer select-none min-h-[44px] py-2 flex items-center gap-1.5 text-xs font-medium text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-emerald-500 rounded-lg">
+                  <ChevronRight
+                    className="h-3.5 w-3.5 shrink-0 transition-transform duration-150 group-open:rotate-90"
+                    aria-hidden="true"
+                  />
+                  <span>Earlier activity ({earlierSteps.length})</span>
+                </summary>
+                <ul className="space-y-1.5 pl-1 pt-1 pb-2 max-h-48 overflow-y-auto overscroll-contain">
+                  {earlierSteps.map((item, idx) => {
+                    const line = formatQuietActionLine(item);
+                    return (
+                      <li
+                        key={`earlier-${item.ts}-${item.tool}-${idx}`}
+                        className="flex items-center gap-2 text-xs text-stone-600 dark:text-zinc-400"
+                      >
+                        {line.isError ? (
+                          <AlertCircle
+                            className="h-3 w-3 text-rose-700 dark:text-rose-300 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Check
+                            className="h-3 w-3 text-emerald-700 dark:text-emerald-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={`truncate ${
+                            line.isError ? "text-rose-700 dark:text-rose-300" : ""
+                          }`}
+                        >
+                          {line.text}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+          </div>
         </div>
-      </div>
-    </aside>
+
+        {/* Bottom quick message pill composer (matches approved mock bottom bar) */}
+        {onSendMessage && (
+          <form
+            onSubmit={handleQuickMessageSubmit}
+            data-testid="browser-live-composer"
+            className="px-4 pt-2 pb-[max(14px,env(safe-area-inset-bottom))] shrink-0 bg-white dark:bg-black"
+          >
+            <div className="flex items-center gap-2 rounded-full border border-stone-300 dark:border-white/[0.12] bg-stone-50 dark:bg-zinc-900 pl-4 pr-1.5 py-1 focus-within:border-emerald-500 transition-colors">
+              <input
+                type="text"
+                value={quickMessage}
+                onChange={(e) => setQuickMessage(e.target.value)}
+                placeholder="Message..."
+                aria-label="Send a message while browsing"
+                className="flex-1 min-w-0 min-h-[44px] bg-transparent text-sm text-stone-900 dark:text-zinc-100 placeholder:text-stone-600 dark:placeholder:text-zinc-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!quickMessage.trim()}
+                aria-label="Send message"
+                className="min-h-[44px] min-w-[44px] h-11 w-11 rounded-full bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-emerald-500"
+              >
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </form>
+        )}
+      </aside>
+    </>
   );
 }

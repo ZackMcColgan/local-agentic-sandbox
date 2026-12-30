@@ -607,7 +607,7 @@ pre,
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .app-shell,
   .app-shell.collapsed-sidebar,
   .app-shell.collapsed-inspector,
