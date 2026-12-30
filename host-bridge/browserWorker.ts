@@ -548,6 +548,7 @@ interface PlaywrightRequestLike {
   url(): string;
   resourceType(): string;
   isNavigationRequest(): boolean;
+  frame?: () => { parentFrame(): unknown | null } | null;
 }
 
 interface PlaywrightApiResponseLike {
@@ -1416,6 +1417,19 @@ class BrowserWorkerRuntime {
       const req = route.request();
       const reqUrl = req.url();
       const isNav = req.isNavigationRequest();
+      let isMainFrameNav = false;
+      if (isNav) {
+        if (typeof req.frame === "function") {
+          try {
+            const frame = req.frame();
+            isMainFrameNav = !frame || frame.parentFrame() === null;
+          } catch {
+            isMainFrameNav = false;
+          }
+        } else {
+          isMainFrameNav = true;
+        }
+      }
 
       // Allow inline data:/blob: subresources (e.g. inline SVG/PNG icons), but
       // never allow non-http(s) top-level or frame navigations.
@@ -1428,7 +1442,7 @@ class BrowserWorkerRuntime {
         allowLoopbackPorts: this.allowLoopbackPorts,
       });
       if (!verdict.allowed) {
-        if (isNav) {
+        if (isMainFrameNav) {
           this.lastBlockedSsrf = {
             url: reqUrl,
             reason: verdict.reason || "Blocked by SSRF policy",
@@ -1438,8 +1452,9 @@ class BrowserWorkerRuntime {
         return;
       }
 
-      // Per-session domain allowlist enforcement on all navigation requests (clicks, redirects, JS nav)
-      if (isNav && !this.isNavigationDomainAllowed(reqUrl)) {
+      // Per-session domain allowlist enforcement applies strictly to top-level (main-frame)
+      // navigations so third-party ad/widget iframes never abort or gate an approved page.
+      if (isMainFrameNav && !this.isNavigationDomainAllowed(reqUrl)) {
         const domain = normalizeDomainHost(reqUrl) || "unknown";
         this.lastBlockedCrossDomain = {
           url: reqUrl,
@@ -1470,10 +1485,12 @@ class BrowserWorkerRuntime {
               try {
                 redirectTarget = new URL(location, reqUrl).toString();
               } catch {
-                this.lastBlockedSsrf = {
-                  url: location,
-                  reason: "Malformed redirect Location header",
-                };
+                if (isMainFrameNav) {
+                  this.lastBlockedSsrf = {
+                    url: location,
+                    reason: "Malformed redirect Location header",
+                  };
+                }
                 await route.abort("blockedbyclient");
                 return;
               }
@@ -1481,14 +1498,16 @@ class BrowserWorkerRuntime {
                 allowLoopbackPorts: this.allowLoopbackPorts,
               });
               if (!redirectVerdict.allowed) {
-                this.lastBlockedSsrf = {
-                  url: redirectTarget,
-                  reason: redirectVerdict.reason || "Redirect target blocked by SSRF policy",
-                };
+                if (isMainFrameNav) {
+                  this.lastBlockedSsrf = {
+                    url: redirectTarget,
+                    reason: redirectVerdict.reason || "Redirect target blocked by SSRF policy",
+                  };
+                }
                 await route.abort("blockedbyclient");
                 return;
               }
-              if (!this.isNavigationDomainAllowed(redirectTarget)) {
+              if (isMainFrameNav && !this.isNavigationDomainAllowed(redirectTarget)) {
                 const domain = normalizeDomainHost(redirectTarget) || "unknown";
                 this.lastBlockedCrossDomain = {
                   url: redirectTarget,
