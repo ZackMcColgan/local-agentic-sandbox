@@ -13,6 +13,7 @@ import {
   FileText,
   Settings,
   List,
+  EyeOff,
 } from "lucide-react";
 import { Thread } from "@/lib/threads/threadStore";
 import { deriveThreadDisplayTitle } from "../lib/chatUtils";
@@ -24,6 +25,7 @@ interface ThreadsSidebarProps {
   activeNavView?: NavView;
   onSelectThread: (threadId: string) => void;
   onNewThread: () => void;
+  onNewTempThread?: () => void;
   onDeleteThread?: (threadId: string) => void;
   onNavigate?: (view: NavView) => void;
   onOpenDrawer?: () => void;
@@ -38,6 +40,7 @@ export function ThreadsSidebar({
   activeNavView = "sessions",
   onSelectThread,
   onNewThread,
+  onNewTempThread,
   onDeleteThread,
   onNavigate,
   onOpenDrawer,
@@ -82,10 +85,13 @@ export function ThreadsSidebar({
   const [showOverflow, setShowOverflow] = useState(false);
   const [actionSheetThread, setActionSheetThread] = useState<Thread | null>(null);
   const [confirmDeleteThread, setConfirmDeleteThread] = useState<Thread | null>(null);
+  const [swipedThreadId, setSwipedThreadId] = useState<string | null>(null);
 
   const lastActiveElementRef = useRef<HTMLElement | null>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const touchStartThreadIdRef = useRef<string | null>(null);
+  const didSwipeRef = useRef<boolean>(false);
   const didLongPressRef = useRef<boolean>(false);
   const confirmDialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -150,6 +156,8 @@ export function ThreadsSidebar({
 
   const handleTouchStart = (thread: Thread, e: React.TouchEvent) => {
     didLongPressRef.current = false;
+    didSwipeRef.current = false;
+    touchStartThreadIdRef.current = thread.id;
     touchStartPosRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = setTimeout(() => {
@@ -161,13 +169,25 @@ export function ThreadsSidebar({
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (!touchStartPosRef.current) return;
-    const deltaX = Math.abs(e.touches[0].clientX - touchStartPosRef.current.x);
+    const rawDx = e.touches[0].clientX - touchStartPosRef.current.x;
+    const deltaX = Math.abs(rawDx);
     const deltaY = Math.abs(e.touches[0].clientY - touchStartPosRef.current.y);
     if (deltaX > 10 || deltaY > 10) {
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
       }
+    }
+    if (rawDx < -56 && deltaX > deltaY * 1.4 && touchStartThreadIdRef.current) {
+      didSwipeRef.current = true;
+      setSwipedThreadId(touchStartThreadIdRef.current);
+    } else if (
+      rawDx > 40 &&
+      deltaX > deltaY * 1.4 &&
+      swipedThreadId === touchStartThreadIdRef.current
+    ) {
+      didSwipeRef.current = true;
+      setSwipedThreadId(null);
     }
   };
 
@@ -178,6 +198,8 @@ export function ThreadsSidebar({
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
+    touchStartPosRef.current = null;
+    touchStartThreadIdRef.current = null;
   };
 
   const filteredThreads =
@@ -236,6 +258,20 @@ export function ThreadsSidebar({
           >
             <Search className="h-5 w-5" />
           </button>
+
+          {/* Temporary Chat Button */}
+          {onNewTempThread && (
+            <button
+              type="button"
+              data-testid="new-temp-thread-btn"
+              onClick={onNewTempThread}
+              className="h-[30px] w-[30px] flex items-center justify-center rounded-[9px] border border-dashed border-stone-400 dark:border-zinc-600 text-stone-700 dark:text-zinc-300 hover:bg-stone-200/70 dark:hover:bg-zinc-800 transition-colors shrink-0"
+              title="New temporary chat"
+              aria-label="New temporary chat"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+            </button>
+          )}
 
           {/* New Session Button */}
           <button
@@ -430,6 +466,14 @@ export function ThreadsSidebar({
                     didLongPressRef.current = false;
                     return;
                   }
+                  if (didSwipeRef.current) {
+                    didSwipeRef.current = false;
+                    return;
+                  }
+                  if (swipedThreadId === thread.id) {
+                    setSwipedThreadId(null);
+                    return;
+                  }
                   onSelectThread(thread.id);
                 }}
                 className={`group relative overflow-hidden rounded-2xl px-[14px] py-[13px] transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 surface-card ${
@@ -440,7 +484,28 @@ export function ThreadsSidebar({
                       : "bg-white dark:bg-[#15151b] hover:shadow-md shadow-xs border border-stone-200/90 dark:border-white/[0.09]"
                 }`}
               >
-                <div className="min-w-0">
+                {onDeleteThread && swipedThreadId === thread.id && (
+                  <button
+                    type="button"
+                    data-testid={`swipe-delete-btn-${thread.id}`}
+                    aria-label={`Delete session ${thread.title || "session"}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      lastActiveElementRef.current = e.currentTarget;
+                      setSwipedThreadId(null);
+                      setConfirmDeleteThread(thread);
+                    }}
+                    className="absolute inset-y-0 right-0 z-10 min-w-[76px] px-3 flex flex-col items-center justify-center gap-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>Delete</span>
+                  </button>
+                )}
+                <div
+                  className={`min-w-0 transition-transform duration-150 ${
+                    onDeleteThread && swipedThreadId === thread.id ? "-translate-x-[76px]" : ""
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-2">
                     <h2
                       className={`text-[14.5px] leading-snug line-clamp-2 break-words ${
@@ -735,10 +800,10 @@ export function ThreadsSidebar({
                   {confirmDeleteThread.taskId &&
                   (confirmDeleteThread.id === `thread-${confirmDeleteThread.taskId}` ||
                     confirmDeleteThread.id.startsWith("thread-task-"))
-                    ? "All messages and the task checkpoint for this session will be removed."
+                    ? "All messages and the task checkpoint for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."
                     : confirmDeleteThread.taskId
-                      ? "All messages for this session will be removed. The task checkpoint is retained and the task will be marked cancelled."
-                      : "All messages for this session will be removed."}
+                      ? "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries. The task checkpoint is retained and the task will be marked cancelled."
+                      : "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."}
                 </p>
               </div>
             </div>

@@ -6,6 +6,7 @@ import {
   activeExecutionSet,
   Thread,
   resolveThreadsDir,
+  isTemporaryThreadId,
 } from "@/lib/threads/threadStore";
 import { OvernightSupervisor } from "@/lib/subagents/supervisor";
 import { TaskManifest, ToolchainType, TaskScope } from "@/lib/subagents/types";
@@ -49,6 +50,12 @@ export async function POST(req: Request) {
       const goal: string = body.goal || body.prompt;
       if (!goal || !goal.trim()) {
         return NextResponse.json({ error: "Goal is required" }, { status: 400 });
+      }
+      if (typeof body.threadId === "string" && isTemporaryThreadId(body.threadId)) {
+        return NextResponse.json(
+          { error: "Temporary chats cannot launch persistent builder tasks." },
+          { status: 400 }
+        );
       }
 
       const toolchain: ToolchainType = body.toolchain || "node:22";

@@ -306,7 +306,7 @@ describe("TURN-LIVENESS — per-round progress persistence", () => {
     );
     assert.match(
       src,
-      /touchActiveTurn\s*\(\s*activeThreadId\b/,
+      /touchActiveTurn\s*\(\s*persistThreadId\b/,
       "turn loop must refresh the turn heartbeat via touchActiveTurn"
     );
     assert.equal(typeof TURN_STALL_WINDOW_MS, "number");

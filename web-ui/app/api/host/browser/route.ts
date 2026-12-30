@@ -10,13 +10,16 @@ import {
   resetDedicatedBrowserProfile,
 } from "@/lib/hostMode";
 import { getHostSettings, type BrowserProfileMode } from "@/lib/hostSettings";
-import { ThreadStore, resolveThreadsDir } from "@/lib/threads/threadStore";
+import { ThreadStore, resolveThreadsDir, isTemporaryThreadId } from "@/lib/threads/threadStore";
 import { parseJsonBody } from "@/lib/apiJson";
 
 async function resolveEffectiveProfileMode(
   threadId?: string,
   explicitMode?: unknown
 ): Promise<BrowserProfileMode> {
+  if (threadId && isTemporaryThreadId(threadId)) {
+    return "ephemeral";
+  }
   if (explicitMode === "ephemeral" || explicitMode === "dedicated") {
     return explicitMode;
   }
@@ -98,6 +101,9 @@ export async function POST(req: Request) {
           ownerKey: threadId,
           browserPolicy: {
             allowedDomains: getThreadBrowserDomains(threadId),
+            ...(isTemporaryThreadId(threadId)
+              ? { profileMode: "ephemeral" as const, skipAuditLog: true, temporary: true }
+              : {}),
             enforceAllowlist: true,
             threadId,
             profileMode,
@@ -132,6 +138,9 @@ export async function POST(req: Request) {
           ownerKey: threadId,
           browserPolicy: {
             allowedDomains: getThreadBrowserDomains(threadId),
+            ...(isTemporaryThreadId(threadId)
+              ? { profileMode: "ephemeral" as const, skipAuditLog: true, temporary: true }
+              : {}),
             enforceAllowlist: true,
             threadId,
             profileMode,

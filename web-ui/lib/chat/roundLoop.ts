@@ -13,6 +13,7 @@ import {
   clearRoundAbortController,
   markTurnExecuting,
   touchActiveTurn,
+  isTemporaryThreadId,
 } from "@/lib/threads/threadStore";
 import { ThrottledStreamSnapshot } from "@/lib/streamSnapshot";
 import { appendNarrationChunk } from "@/lib/liveActivity";
@@ -547,6 +548,8 @@ export interface RunChatTurnDeps {
 
   // Thread, storage & host settings
   activeThreadId: string | null;
+  /** When true (temporary mode), suppress all threadStore persistence, memory writes, traces, and browser-ops logging while keeping in-memory approvals and forcing ephemeral browser profile. */
+  isTemporary?: boolean;
   threadsDir: string;
   threadStore: ThreadStore;
   initialThreadData: ChatThreadData | null;
@@ -639,6 +642,9 @@ export async function runChatTurn(
     accumulatedThoughts,
   } = turnState;
 
+  const isTemporary = deps.isTemporary === true || isTemporaryThreadId(activeThreadId);
+  const persistThreadId = isTemporary ? null : activeThreadId;
+
   const turnStartMs = deps.turnStartMs ?? Date.now();
   const effectiveRoundBackstop = deps.roundBackstop ?? TOOL_ROUND_BACKSTOP;
   turnState.cumulativeOutputTokens = turnState.cumulativeOutputTokens ?? 0;
@@ -647,7 +653,7 @@ export async function runChatTurn(
   }
 
   let effectiveReasoningEffort = deps.initialEffectiveReasoningEffort;
-  let threadData: ChatThreadData | null = deps.initialThreadData;
+  let threadData: ChatThreadData | null = isTemporary ? null : deps.initialThreadData;
   let threadHostAccess = deps.initialThreadHostAccess;
   let thinkingEndMs: number | null = null;
   let firstLlmRequestMs: number | null = null;
@@ -663,15 +669,15 @@ export async function runChatTurn(
     (Number.isFinite(envHeartbeatMs) && envHeartbeatMs > 0
       ? envHeartbeatMs
       : IN_TURN_HEARTBEAT_INTERVAL_MS);
-  if (activeThreadId) {
+  if (persistThreadId) {
     // Stall clock starts at turn execution (not queue enqueue).
-    markTurnExecuting(activeThreadId, threadsDir);
-    touchActiveTurn(activeThreadId, threadsDir);
+    markTurnExecuting(persistThreadId, threadsDir);
+    touchActiveTurn(persistThreadId, threadsDir);
   }
   let inTurnHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  if (activeThreadId && turnHeartbeatMs > 0) {
+  if (persistThreadId && turnHeartbeatMs > 0) {
     inTurnHeartbeatTimer = setInterval(() => {
-      touchActiveTurn(activeThreadId, threadsDir);
+      touchActiveTurn(persistThreadId, threadsDir);
     }, turnHeartbeatMs);
     if (typeof inTurnHeartbeatTimer.unref === "function") {
       inTurnHeartbeatTimer.unref();
@@ -725,8 +731,8 @@ export async function runChatTurn(
       }
     }
 
-    // Tier 1 User Profile Memory
-    if (!approvalContinuationId && userPrompt.trim()) {
+    // Tier 1 User Profile Memory (never write memory in temporary mode)
+    if (!isTemporary && !approvalContinuationId && userPrompt.trim()) {
       try {
         const durableFacts = extractDurablePreferences(userPrompt, clientSessionId);
         for (const fact of durableFacts) {
@@ -766,9 +772,9 @@ export async function runChatTurn(
 
     // 4. Host Mode Tools (if host access enabled AND runner is healthy)
 
-    if (activeThreadId && !threadData) {
+    if (persistThreadId && !threadData) {
       try {
-        threadData = await threadStore.getThread(activeThreadId);
+        threadData = await threadStore.getThread(persistThreadId);
         if (typeof threadData?.hostAccess === "boolean") {
           threadHostAccess = threadData.hostAccess;
         }
@@ -814,9 +820,10 @@ export async function runChatTurn(
         hostSettings.browserEnabled
       );
 
-    const effectiveBrowserProfileMode =
-      threadData?.browserProfileMode === "ephemeral" ||
-      threadData?.browserProfileMode === "dedicated"
+    const effectiveBrowserProfileMode = isTemporary
+      ? "ephemeral"
+      : threadData?.browserProfileMode === "ephemeral" ||
+          threadData?.browserProfileMode === "dedicated"
         ? threadData.browserProfileMode
         : hostSettings.browserProfileMode;
     const effectiveBrowserHeaded = hostSettings.browserHeadedDefault;
@@ -847,10 +854,10 @@ export async function runChatTurn(
       const promptDomains = extractDomainsFromPrompt(userPrompt);
       if (promptDomains.length > 0) {
         seedThreadBrowserDomains(hostOwnerKey, promptDomains);
-        if (activeThreadId) {
+        if (persistThreadId) {
           try {
             threadStore.saveBrowserAllowedDomains(
-              activeThreadId,
+              persistThreadId,
               getThreadBrowserDomains(hostOwnerKey)
             );
           } catch {}
@@ -1035,10 +1042,10 @@ export async function runChatTurn(
       );
       if (!consumed.ok) {
         const errMsgText = `Approval continuation failed: ${consumed.reason}`;
-        if (activeThreadId && !turnState.assistantPersisted) {
+        if (persistThreadId && !turnState.assistantPersisted) {
           turnState.assistantPersisted = true;
           try {
-            threadStore.addMessage(activeThreadId, {
+            threadStore.addMessage(persistThreadId, {
               id: assistantMessageId,
               role: "assistant",
               content: `⚠️ [Turn error: ${errMsgText}]`,
@@ -1577,8 +1584,8 @@ export async function runChatTurn(
       // CHAT-STEER: consume pending steers at round boundary only AFTER verifying round can continue,
       // guaranteeing an LLM request will actually be dispatched with the steer!
       if (activeThreadId) {
-        const steers = threadStore.consumeSteers(activeThreadId);
-        if (steers.length > 0) {
+        const steers = persistThreadId ? threadStore.consumeSteers(persistThreadId) : [];
+        if (persistThreadId && steers.length > 0) {
           for (const s of steers) {
             const steerContent = `[Steer from user, mid-turn] ${s}`;
             conversationMessages.push({
@@ -1586,7 +1593,7 @@ export async function runChatTurn(
               content: steerContent,
             });
             try {
-              threadStore.addMessage(activeThreadId, {
+              threadStore.addMessage(persistThreadId, {
                 id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 role: "user",
                 content: steerContent,
@@ -2388,8 +2395,8 @@ export async function runChatTurn(
         try {
           for (const batch of batches) {
             if (turnAbortController.signal.aborted || searchBlocked) break;
-            if (activeThreadId) {
-              touchActiveTurn(activeThreadId, threadsDir);
+            if (persistThreadId) {
+              touchActiveTurn(persistThreadId, threadsDir);
             }
 
             if (batch.kind === "parallel") {
@@ -2500,8 +2507,8 @@ export async function runChatTurn(
                         signal: turnAbortController.signal,
                         heartbeatIntervalMs: turnHeartbeatMs,
                         onHeartbeat: (elapsedMs) => {
-                          if (activeThreadId) {
-                            touchActiveTurn(activeThreadId, threadsDir);
+                          if (persistThreadId) {
+                            touchActiveTurn(persistThreadId, threadsDir);
                           }
                           void sendEvent({
                             type: "status",
@@ -2865,6 +2872,7 @@ export async function runChatTurn(
                   threadId: hostOwnerKey,
                   profileMode: effectiveBrowserProfileMode,
                   headed: effectiveBrowserHeaded,
+                  ...(isTemporary ? { skipAuditLog: true, temporary: true } : {}),
                 };
                 const browserCheck = classifyBrowserAction(toolName, toolArgs, {
                   allowedDomains: browserPolicy.allowedDomains,
@@ -2957,8 +2965,8 @@ export async function runChatTurn(
                         heartbeatIntervalMs: turnHeartbeatMs,
                         browserPolicy,
                         onHeartbeat: (elapsedMs) => {
-                          if (activeThreadId) {
-                            touchActiveTurn(activeThreadId, threadsDir);
+                          if (persistThreadId) {
+                            touchActiveTurn(persistThreadId, threadsDir);
                           }
                           void sendEvent({
                             type: "status",
@@ -2992,10 +3000,10 @@ export async function runChatTurn(
                             : "";
                       if (landedUrl) {
                         seedThreadBrowserDomains(hostOwnerKey, [landedUrl]);
-                        if (activeThreadId) {
+                        if (persistThreadId) {
                           try {
                             threadStore.saveBrowserAllowedDomains(
-                              activeThreadId,
+                              persistThreadId,
                               getThreadBrowserDomains(hostOwnerKey)
                             );
                           } catch {}
@@ -3217,8 +3225,8 @@ export async function runChatTurn(
                         heartbeatIntervalMs: turnHeartbeatMs,
                         taintedByWebContent: webContentTainted,
                         onHeartbeat: (elapsedMs) => {
-                          if (activeThreadId) {
-                            touchActiveTurn(activeThreadId, threadsDir);
+                          if (persistThreadId) {
+                            touchActiveTurn(persistThreadId, threadsDir);
                           }
                           void sendEvent({
                             type: "status",
@@ -3287,8 +3295,8 @@ export async function runChatTurn(
               isExecutionError,
             });
             emittedToolIndices.add(batch.index);
-            if (activeThreadId) {
-              touchActiveTurn(activeThreadId, threadsDir);
+            if (persistThreadId) {
+              touchActiveTurn(persistThreadId, threadsDir);
             }
           }
         } finally {
@@ -3486,7 +3494,7 @@ export async function runChatTurn(
     let synthesisReturnedEmpty = false;
     // Post-tool synthesis safety pass if lingering tool calls, missing artifact, empty text, or late steers:
     const lingeringToolCalls = getEffectiveToolCalls(currentAssistantMessage);
-    const pendingLateSteers = activeThreadId ? threadStore.getPendingSteers(activeThreadId) : [];
+    const pendingLateSteers = persistThreadId ? threadStore.getPendingSteers(persistThreadId) : [];
 
     // Fix D2 (F8b): never start a synthesis round when measured input already
     // leaves no room for ROUND_MAX_TOKENS of output inside the context window.
@@ -3533,8 +3541,8 @@ export async function runChatTurn(
 
     if (shouldSynthesize) {
       // CHAT-STEER: only consume and persist steers now that a model request is GUARANTEED to be dispatched!
-      if (activeThreadId) {
-        const steers = threadStore.consumeSteers(activeThreadId);
+      if (persistThreadId) {
+        const steers = threadStore.consumeSteers(persistThreadId);
         if (steers.length > 0) {
           for (const s of steers) {
             const steerContent = `[Steer from user, mid-turn] ${s}`;
@@ -3543,7 +3551,7 @@ export async function runChatTurn(
               content: steerContent,
             });
             try {
-              threadStore.addMessage(activeThreadId, {
+              threadStore.addMessage(persistThreadId, {
                 id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 role: "user",
                 content: steerContent,
@@ -3822,7 +3830,7 @@ export async function runChatTurn(
     }
 
     // Gather turn attachments using exact write tracking
-    const turnAttachments = collectTurnAttachments(activeThreadId, threadsDir, turnCreatedFiles);
+    const turnAttachments = collectTurnAttachments(persistThreadId, threadsDir, turnCreatedFiles);
     const turnWorkspaceDiffs = collectTurnModifiedFileDiffs(turnPreImages);
     const turnDiffs = coalesceTurnDiffs([...turnHostDiffs, ...turnWorkspaceDiffs]);
 
@@ -3932,7 +3940,7 @@ export async function runChatTurn(
       }
     }
 
-    if (activeThreadId && !turnState.assistantPersisted) {
+    if (persistThreadId && !turnState.assistantPersisted) {
       const assistantMsgToSave = {
         id: assistantMessageId,
         role: "assistant" as const,
@@ -3987,10 +3995,10 @@ export async function runChatTurn(
           compactions: turnCompactionCount,
         }),
       };
-      threadStore.addMessage(activeThreadId, assistantMsgToSave);
+      threadStore.addMessage(persistThreadId, assistantMsgToSave);
       if (loopGuardBlocked || needsEvidenceBlocked) {
         try {
-          const latestThread = await threadStore.getThread(activeThreadId);
+          const latestThread = await threadStore.getThread(persistThreadId);
           if (latestThread) {
             if (loopGuardBlocked) {
               latestThread.status = "blocked";
@@ -4008,13 +4016,13 @@ export async function runChatTurn(
       turnState.assistantPersisted = true;
       if (sseWriter.isClientDisconnected() || deps.reqSignal.aborted) {
         console.log(
-          `[ChatRoute] Detached turn completed server-side for thread ${activeThreadId} (status: ${turnStatus || "completed"}).`
+          `[ChatRoute] Detached turn completed server-side for thread ${persistThreadId} (status: ${turnStatus || "completed"}).`
         );
       }
     }
 
     // CHAT-STEER: unconsumed steers returning in done payload
-    const unconsumedSteers = activeThreadId ? threadStore.consumeSteers(activeThreadId) : [];
+    const unconsumedSteers = persistThreadId ? threadStore.consumeSteers(persistThreadId) : [];
 
     await sendEvent({
       type: "done",
@@ -4065,10 +4073,14 @@ export async function runChatTurn(
       tokensAfterCompaction: turnCompacted ? turnTokensAfter : undefined,
       compactionActions: turnCompacted ? turnCompactionActions : undefined,
       pendingSteers: unconsumedSteers.length > 0 ? unconsumedSteers : undefined,
-      trace_session: {
-        sessionId: tracer.getSessionId(),
-        traceId: tracer.getTraceId(),
-      },
+      ...(isTemporary
+        ? { temporary: true }
+        : {
+            trace_session: {
+              sessionId: tracer.getSessionId(),
+              traceId: tracer.getTraceId(),
+            },
+          }),
     });
   } catch (err: unknown) {
     const errObj = err as { message?: string; statusCode?: number };
@@ -4090,17 +4102,17 @@ export async function runChatTurn(
       : errMsg || "Internal orchestrator error";
 
     if (deps.isExplicitStopped() || turnAbortController.signal.aborted) {
-      if (activeThreadId && !turnState.assistantPersisted) {
+      if (persistThreadId && !turnState.assistantPersisted) {
         persistAssistantOnAbort();
       }
       return;
     }
 
-    if (activeThreadId && !turnState.assistantPersisted) {
+    if (persistThreadId && !turnState.assistantPersisted) {
       turnState.assistantPersisted = true;
       try {
         const turnAttachments = collectTurnAttachments(
-          activeThreadId,
+          persistThreadId,
           threadsDir,
           turnCreatedFiles
         );
@@ -4130,7 +4142,7 @@ export async function runChatTurn(
           timestamp: new Date().toISOString(),
           status: "error" as const,
         };
-        threadStore.addMessage(activeThreadId, errorMsg);
+        threadStore.addMessage(persistThreadId, errorMsg);
       } catch (errSave) {
         console.warn("[ChatRoute] Failed to persist error assistant message in catch:", errSave);
       }
@@ -4147,16 +4159,16 @@ export async function runChatTurn(
     }
     deps.onRunTurnFinally();
     sseWriter.stopHeartbeat();
-    if (activeThreadId) {
-      activeExecutionSet.delete(activeThreadId);
-      clearTurnActive(activeThreadId);
-      clearTurnAbortController(activeThreadId);
-      clearRoundAbortController(activeThreadId);
-      threadStore.clearSteers(activeThreadId);
+    if (persistThreadId) {
+      activeExecutionSet.delete(persistThreadId);
+      clearTurnActive(persistThreadId);
+      clearTurnAbortController(persistThreadId);
+      clearRoundAbortController(persistThreadId);
+      threadStore.clearSteers(persistThreadId);
     }
     deps.reqSignal.removeEventListener("abort", cleanupClientSignal);
 
-    if (activeThreadId && !turnState.assistantPersisted && deps.isExplicitStopped()) {
+    if (persistThreadId && !turnState.assistantPersisted && deps.isExplicitStopped()) {
       persistAssistantOnAbort();
     }
     if (!turnState.assistantPersisted) {

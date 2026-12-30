@@ -42,6 +42,10 @@ export interface BrowserPolicyPayload {
   threadId?: string;
   profileMode?: BrowserProfileMode;
   headed?: boolean;
+  /** When true (temporary mode), suppress browser-ops.jsonl and in-memory recentActions logging. */
+  skipAuditLog?: boolean;
+  /** When true (temporary mode), force ephemeral browser profile and suppress audit logging. */
+  temporary?: boolean;
 }
 
 export interface PendingBrowserHandoff {
@@ -287,6 +291,27 @@ export function getThreadBrowserDomains(threadId: string): string[] {
 export function clearThreadBrowserDomains(threadId: string): void {
   const key = (threadId || "general").trim() || "general";
   threadBrowserAllowedDomains.delete(key);
+}
+
+/**
+ * Clears all in-memory host state (domain allowlist, pending approvals, pending
+ * browser handoffs, and turn taint grants) associated with a thread.
+ */
+export function clearThreadHostState(threadId: string): void {
+  const key = (threadId || "").trim();
+  if (!key) return;
+  threadBrowserAllowedDomains.delete(key);
+  turnTaintGrants.delete(key);
+  for (const [id, approval] of pendingApprovals.entries()) {
+    if (approval.threadId === key || approval.ownerKey === key) {
+      pendingApprovals.delete(id);
+    }
+  }
+  for (const [id, handoff] of pendingBrowserHandoffs.entries()) {
+    if (handoff.threadId === key || handoff.ownerKey === key) {
+      pendingBrowserHandoffs.delete(id);
+    }
+  }
 }
 
 export function getPendingApprovals(
@@ -1663,4 +1688,37 @@ export async function notifyBrowserLiveState(
       signal: AbortSignal.timeout(2_000),
     });
   } catch {}
+}
+
+/**
+ * Best-effort request to host-runner to purge browser-ops.jsonl entries for a deleted thread.
+ * Returns { ok: false, removed: 0 } if host-runner is unreachable or unconfigured.
+ */
+export async function purgeBrowserOpsLogsForThread(
+  threadId: string
+): Promise<{ ok: boolean; removed: number }> {
+  const trimmed = (threadId || "").trim();
+  if (!trimmed) return { ok: false, removed: 0 };
+  const secret = process.env.HOST_RUNNER_SHARED_SECRET || "";
+  if (!secret) return { ok: false, removed: 0 };
+  try {
+    const res = await fetch(
+      `${getHostRunnerBaseUrl()}/browser-ops/logs?threadId=${encodeURIComponent(trimmed)}`,
+      {
+        method: "DELETE",
+        headers: {
+          "X-Host-Runner-Secret": secret,
+        },
+        signal: AbortSignal.timeout(3_000),
+      }
+    );
+    if (!res.ok) return { ok: false, removed: 0 };
+    const data = (await res.json().catch(() => ({}))) as { removed?: unknown };
+    return {
+      ok: true,
+      removed: typeof data.removed === "number" ? data.removed : 0,
+    };
+  } catch {
+    return { ok: false, removed: 0 };
+  }
 }

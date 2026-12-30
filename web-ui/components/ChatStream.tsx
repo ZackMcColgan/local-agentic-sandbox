@@ -23,6 +23,7 @@ import {
   ArrowDown,
   PanelLeft,
   FolderGit2,
+  EyeOff,
 } from "lucide-react";
 import { BrowserLivePanel } from "./BrowserLivePanel";
 import { BrowserDockPill } from "./browser/BrowserDockPill";
@@ -209,6 +210,9 @@ interface ChatStreamProps {
   messages?: ChatMessage[];
   setMessages?: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   threadId?: string;
+  /** When true, this conversation is temporary (not saved to store, traces, logs, or memory; ephemeral browser profile). */
+  isTemporary?: boolean;
+  onToggleTemporary?: (next: boolean) => void;
   threadTitle?: string;
   activeTurn?: ActiveTurnInfo | null;
   threadUpdatedAt?: string | null;
@@ -306,6 +310,8 @@ export function ChatStream({
   onLaunchTask,
   onNewThread,
   onDeleteThread,
+  isTemporary = false,
+  onToggleTemporary,
   onDeployRun,
   onOpenDrawer,
   onEnsureThread,
@@ -1832,6 +1838,7 @@ export function ChatStream({
           reasoning_effort: reasoningEffort,
           threadId: targetThreadId,
           approvalContinuationId: approvalId,
+          ...(isTemporary ? { temporary: true } : {}),
         }),
       });
 
@@ -1904,7 +1911,7 @@ export function ChatStream({
         body: JSON.stringify({
           action: "takeover",
           threadId: targetThreadId,
-          profileMode: browserProfileMode,
+          profileMode: isTemporary ? "ephemeral" : browserProfileMode,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1944,7 +1951,7 @@ export function ChatStream({
           action: "resume",
           threadId: targetThreadId,
           handoffId: browserHandoff.id,
-          profileMode: browserProfileMode,
+          profileMode: isTemporary ? "ephemeral" : browserProfileMode,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1962,6 +1969,10 @@ export function ChatStream({
   };
 
   const handleToggleThreadBrowserProfile = async () => {
+    if (isTemporary) {
+      setBrowserProfileMode("ephemeral");
+      return;
+    }
     const nextMode: "ephemeral" | "dedicated" =
       browserProfileMode === "dedicated" ? "ephemeral" : "dedicated";
     setBrowserProfileMode(nextMode);
@@ -2327,13 +2338,19 @@ export function ChatStream({
     setAttachedFiles([]);
 
     let activeThreadId = activeThreadIdRef.current || activeThreadState || threadId;
-    if (!activeThreadId && onEnsureThread) {
+    if (!activeThreadId && !isTemporary && onEnsureThread) {
       activeThreadId = (await onEnsureThread(prompt)) || undefined;
       if (activeThreadId) {
         activeThreadIdRef.current = activeThreadId;
         setActiveThreadId(activeThreadId);
       }
     }
+    const effectiveTempThreadId =
+      isTemporary && !activeThreadId
+        ? threadId && threadId.startsWith("temp-")
+          ? threadId
+          : `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        : activeThreadId || threadId;
 
     const userMsgId = `user-${Date.now()}`;
     const userMessage: ChatMessage = {
@@ -2359,8 +2376,8 @@ export function ChatStream({
     const updatedMessages = [...messages, userMessage];
     setMessages(updatedMessages);
 
-    // If inside a persistent thread, persist the user message (skip in offline simulation)
-    if (activeThreadId && !isSimulating) {
+    // If inside a persistent thread, persist the user message (skip in offline simulation and temporary mode)
+    if (activeThreadId && !isSimulating && !isTemporary) {
       try {
         await fetch(`/api/threads/${activeThreadId}`, {
           method: "POST",
@@ -2411,7 +2428,8 @@ export function ChatStream({
                 model: activeModel,
                 mode: agentMode,
                 reasoning_effort: reasoningEffort,
-                threadId: activeThreadId || threadId,
+                threadId: isTemporary ? effectiveTempThreadId : activeThreadId || threadId,
+                ...(isTemporary ? { temporary: true } : {}),
                 attachments: currentAttachments.map((a) => ({
                   name: a.name,
                   type: a.type,
@@ -2908,8 +2926,8 @@ export function ChatStream({
                 </button>
               )}
 
-              {/* Overflow Menu Button - desktop only */}
-              <div className="hidden @md/chat:block relative">
+              {/* Overflow Menu Button - visible on mobile and desktop so inside-thread delete is reachable everywhere */}
+              <div className="relative shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -2954,6 +2972,17 @@ export function ChatStream({
                         New thread
                       </button>
                     )}
+                    {onToggleTemporary && (
+                      <button
+                        type="button"
+                        data-testid="menu-temp-mode-toggle"
+                        onClick={() => onToggleTemporary(!isTemporary)}
+                        className="w-full text-left px-3 py-2 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl flex items-center gap-2"
+                      >
+                        <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                        <span>{isTemporary ? "Exit temporary chat" : "Temporary chat"}</span>
+                      </button>
+                    )}
                     {(activeThreadId || threadId) && (
                       <button
                         type="button"
@@ -2979,12 +3008,17 @@ export function ChatStream({
                         <button
                           type="button"
                           data-testid="thread-browser-profile-toggle"
+                          disabled={isTemporary}
                           onClick={handleToggleThreadBrowserProfile}
-                          className="w-full text-left px-3 py-2 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl"
+                          className="w-full text-left px-3 py-2 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl disabled:opacity-60"
                         >
                           Browser profile:{" "}
                           <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            {browserProfileMode === "dedicated" ? "Dedicated" : "Ephemeral"}
+                            {isTemporary
+                              ? "Ephemeral (forced)"
+                              : browserProfileMode === "dedicated"
+                                ? "Dedicated"
+                                : "Ephemeral"}
                           </span>
                         </button>
                         {!browserHandoff && (
@@ -3051,6 +3085,36 @@ export function ChatStream({
               </div>
             </div>
           </header>
+
+          {/* Temporary Mode persistent badge banner */}
+          {isTemporary && (
+            <div
+              data-testid="temp-mode-badge"
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-dashed border-amber-500/60 dark:border-amber-400/50 bg-amber-50/90 dark:bg-black shrink-0"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200 text-[11px] font-bold uppercase tracking-wider shrink-0">
+                  <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Temporary chat
+                </span>
+                <span className="text-[11px] text-amber-900 dark:text-amber-100/90 leading-snug">
+                  Not saved to history, traces, logs, or memory. Ephemeral browser profile. Gone on
+                  close or refresh.
+                </span>
+              </div>
+              {onToggleTemporary && (
+                <button
+                  type="button"
+                  data-testid="temp-mode-exit-btn"
+                  onClick={() => onToggleTemporary(false)}
+                  className="min-h-[36px] px-2.5 py-1 rounded-xl border border-amber-600/40 dark:border-amber-400/40 text-[11px] font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-200/60 dark:hover:bg-amber-500/20 transition-colors shrink-0"
+                >
+                  Exit
+                </button>
+              )}
+            </div>
+          )}
 
           {/* U-F6: Status chips relocated out of <header> into clean sub-header banner strip */}
           {(() => {
@@ -3237,13 +3301,15 @@ export function ChatStream({
                     </h3>
                     <p className="mt-1.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
                       This action is permanent and cannot be undone.{" "}
-                      {activeTask?.taskId &&
-                      ((activeThreadId || threadId) === `thread-${activeTask.taskId}` ||
-                        (activeThreadId || threadId || "").startsWith("thread-task-"))
-                        ? "All messages and the task checkpoint for this session will be removed."
-                        : activeTask?.taskId
-                          ? "All messages for this session will be removed. The task checkpoint is retained and the task will be marked cancelled."
-                          : "All messages for this session will be removed."}
+                      {isTemporary
+                        ? "This temporary chat is kept only in memory and will be discarded immediately."
+                        : activeTask?.taskId &&
+                            ((activeThreadId || threadId) === `thread-${activeTask.taskId}` ||
+                              (activeThreadId || threadId || "").startsWith("thread-task-"))
+                          ? "All messages and the task checkpoint for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."
+                          : activeTask?.taskId
+                            ? "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries. The task checkpoint is retained and the task will be marked cancelled."
+                            : "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."}
                     </p>
                   </div>
                 </div>
@@ -3292,12 +3358,31 @@ export function ChatStream({
                     <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
                   </div>
                   <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
-                    Start an autonomous session
+                    {isTemporary ? "Temporary chat" : "Start an autonomous session"}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    Ask questions, inspect the air-gapped sandbox, or build autonomous software
-                    artifacts.
+                    {isTemporary
+                      ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
+                      : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
                   </p>
+                  {onToggleTemporary && (
+                    <button
+                      type="button"
+                      data-testid="temp-mode-toggle"
+                      aria-pressed={isTemporary}
+                      onClick={() => onToggleTemporary(!isTemporary)}
+                      className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
+                        isTemporary
+                          ? "border-amber-500/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                          : "border-dashed border-stone-400 dark:border-zinc-600 bg-transparent text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900"
+                      }`}
+                    >
+                      <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 
