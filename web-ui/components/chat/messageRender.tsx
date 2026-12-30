@@ -58,6 +58,12 @@ import {
   type TimelineWriteDiff,
 } from "../../lib/activityTimeline";
 import { deriveStintMetrics, formatCompactTurnSummary } from "../../lib/stintDerivation";
+import {
+  extractLanguageFromClassName,
+  extractNodeText,
+  isExternalHttpUrl,
+  sanitizeMarkdownUrl,
+} from "../../lib/markdown";
 import type { ChatMessage } from "../ChatStream";
 
 // UI-014: long user briefs (>320 chars or >6 lines) collapse behind a
@@ -73,16 +79,61 @@ export function UserMessageContent({ content }: { content: string }) {
   const markdown = (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
+      urlTransform={sanitizeMarkdownUrl}
       components={{
-        code: ({ children }) => (
-          <code className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 font-mono text-xs">
-            {children}
-          </code>
-        ),
+        pre: ({ children }) => <>{children}</>,
+        a: ({ href, children }) => {
+          const safeHref = sanitizeMarkdownUrl(href ?? "");
+          if (!safeHref) return <span>{children}</span>;
+          const external = isExternalHttpUrl(safeHref);
+          return (
+            <a
+              href={safeHref}
+              {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+              className="text-emerald-800 dark:text-emerald-300 underline underline-offset-2 decoration-emerald-600/60 hover:decoration-emerald-400 break-words [overflow-wrap:anywhere]"
+            >
+              {children}
+            </a>
+          );
+        },
+        code: ({ className, children }) => {
+          const lang = extractLanguageFromClassName(className);
+          const rawText = extractNodeText(children);
+          if (lang || rawText.includes("\n")) {
+            return (
+              <pre className="my-2 overflow-x-auto rounded-lg bg-emerald-100/70 dark:bg-black/60 p-2.5 text-xs font-mono text-emerald-950 dark:text-emerald-100">
+                <code>{rawText.replace(/\n$/, "")}</code>
+              </pre>
+            );
+          }
+          return (
+            <code className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 font-mono text-xs break-words [overflow-wrap:anywhere]">
+              {children}
+            </code>
+          );
+        },
         p: ({ children }) => (
           <p className="mb-1 last:mb-0 leading-relaxed whitespace-pre-line text-emerald-950 dark:text-emerald-100">
             {children}
           </p>
+        ),
+        ul: ({ children }) => (
+          <ul className="list-disc pl-5 my-1.5 space-y-1 text-emerald-950 dark:text-emerald-100">
+            {children}
+          </ul>
+        ),
+        ol: ({ children, start }) => (
+          <ol
+            start={start}
+            className="list-decimal pl-5 my-1.5 space-y-1 text-emerald-950 dark:text-emerald-100"
+          >
+            {children}
+          </ol>
+        ),
+        blockquote: ({ children }) => (
+          <blockquote className="border-l-2 border-emerald-500 pl-3 my-1.5 italic text-emerald-900 dark:text-emerald-200">
+            {children}
+          </blockquote>
         ),
       }}
     >
@@ -275,7 +326,10 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const isActiveTaskStream = Boolean(
     isTaskHostMessage &&
     activeTask &&
-    (streamModel.isStreaming || activeTask.status === "parked" || activeTask.status === "paused")
+    (streamModel.isStreaming ||
+      activeTask.status === "parked" ||
+      activeTask.status === "paused" ||
+      activeTask.status === "blocked")
   );
   const showCollapsedTurnSummary = Boolean(
     !isUser &&
@@ -405,7 +459,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
         </div>
       ) : (
         /* Assistant Message View */
-        <div className="w-full max-w-[840px] space-y-3">
+        <div className="w-full max-w-[840px] min-w-0 space-y-3">
           {((!isUser &&
             m.compactedThisTurn &&
             m.tokensBeforeCompaction !== undefined &&
@@ -681,31 +735,63 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   {renderedContent ? (
                     <div
                       data-testid="assistant-summary-content"
-                      className="w-full text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
+                      className="w-full min-w-0 text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
                     >
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
+                        urlTransform={sanitizeMarkdownUrl}
                         components={{
+                          pre: ({ children }) => <>{children}</>,
+                          a: ({ href, children }) => {
+                            const safeHref = sanitizeMarkdownUrl(href ?? "");
+                            if (!safeHref) {
+                              return <span>{children}</span>;
+                            }
+                            const external = isExternalHttpUrl(safeHref);
+                            return (
+                              <a
+                                href={safeHref}
+                                {...(external
+                                  ? { target: "_blank", rel: "noopener noreferrer" }
+                                  : {})}
+                                className="inline text-emerald-700 dark:text-emerald-400 underline underline-offset-2 decoration-emerald-500/50 hover:text-emerald-800 dark:hover:text-emerald-300 hover:decoration-emerald-400 transition-colors break-words [overflow-wrap:anywhere]"
+                              >
+                                {children}
+                              </a>
+                            );
+                          },
+                          img: ({ src, alt }) => {
+                            const safeSrc = sanitizeMarkdownUrl(typeof src === "string" ? src : "");
+                            if (!safeSrc) return null;
+                            return (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={safeSrc}
+                                alt={alt || ""}
+                                loading="lazy"
+                                className="max-w-full h-auto rounded-xl border border-slate-200 dark:border-zinc-800 my-2"
+                              />
+                            );
+                          },
                           code: ({
-                            inline,
                             className,
                             children,
                             ...props
-                          }: React.ComponentPropsWithoutRef<"code"> & {
-                            inline?: boolean;
-                          }) => {
-                            const match = /language-(\w+)/.exec(className || "");
-                            const codeString = String(children).replace(/\n$/, "");
-                            const isSvg = isSvgCode(codeString, match ? match[1] : undefined);
-                            if (!inline && (match || codeString.includes("\n") || isSvg)) {
+                          }: React.ComponentPropsWithoutRef<"code">) => {
+                            const lang = extractLanguageFromClassName(className);
+                            const rawText = extractNodeText(children);
+                            const codeString = rawText.replace(/\n$/, "");
+                            const isSvg = isSvgCode(codeString, lang);
+                            const isBlock = Boolean(lang || rawText.includes("\n") || isSvg);
+                            if (isBlock) {
                               return (
                                 <CodeBlock
-                                  language={match ? match[1] : isSvg ? "svg" : "bash"}
+                                  language={lang ?? (isSvg ? "svg" : undefined)}
                                   code={codeString}
                                 />
                               );
                             }
-                            if (inline && isSvgFilePath(codeString)) {
+                            if (isSvgFilePath(codeString)) {
                               return (
                                 <SvgFileLink href={resolveSvgUrl(codeString)} rawHref={codeString}>
                                   {children}
@@ -714,7 +800,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                             }
                             return (
                               <code
-                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-emerald-700 dark:text-emerald-400 font-mono text-xs border border-slate-200 dark:border-zinc-700 break-all max-w-full"
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 font-mono text-xs border border-slate-200 dark:border-zinc-700 break-words [overflow-wrap:anywhere] max-w-full"
                                 {...props}
                               >
                                 {children}
@@ -739,41 +825,86 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                               {children}
                             </ol>
                           ),
-                          li: ({ children }) => <li className="leading-[1.6]">{children}</li>,
+                          li: ({ children, className }) => {
+                            const isTaskItem =
+                              typeof className === "string" && className.includes("task-list-item");
+                            return (
+                              <li
+                                className={
+                                  isTaskItem
+                                    ? "leading-[1.6] list-none -ml-5 flex items-start gap-2"
+                                    : "leading-[1.6]"
+                                }
+                              >
+                                {children}
+                              </li>
+                            );
+                          },
+                          input: ({ type, checked }) => {
+                            if (type !== "checkbox") return null;
+                            return (
+                              <input
+                                type="checkbox"
+                                checked={Boolean(checked)}
+                                readOnly
+                                disabled
+                                className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 dark:border-zinc-600 accent-emerald-600 dark:accent-emerald-400"
+                              />
+                            );
+                          },
                           blockquote: ({ children }) => (
-                            <blockquote className="border-l-4 border-emerald-500 bg-slate-50/80 dark:bg-zinc-900/60 pl-3.5 py-1.5 my-3 italic text-slate-700 dark:text-zinc-300 rounded-r-xl">
+                            <blockquote className="border-l-4 border-emerald-500 bg-slate-50/80 dark:bg-zinc-900/70 pl-3.5 pr-3 py-2 my-3 italic text-slate-700 dark:text-zinc-300 rounded-r-xl">
                               {children}
                             </blockquote>
                           ),
+                          hr: () => (
+                            <hr className="my-4 border-0 border-t border-slate-200 dark:border-zinc-800" />
+                          ),
+                          del: ({ children }) => (
+                            <del className="line-through text-slate-500 dark:text-zinc-400">
+                              {children}
+                            </del>
+                          ),
+                          strong: ({ children }) => (
+                            <strong className="font-semibold text-slate-950 dark:text-white">
+                              {children}
+                            </strong>
+                          ),
                           table: ({ children }) => (
-                            <div className="overflow-x-auto my-3 rounded-xl border border-slate-200 dark:border-zinc-800">
-                              <table className="min-w-full text-left text-xs divide-y divide-slate-200 dark:divide-zinc-800">
+                            <div
+                              tabIndex={0}
+                              role="region"
+                              aria-label="Table"
+                              data-testid="markdown-table-wrapper"
+                              className="w-full max-w-full overflow-x-auto overscroll-x-contain my-3 rounded-xl border border-slate-200 dark:border-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                            >
+                              <table className="min-w-full w-max sm:w-full border-collapse text-left text-xs">
                                 {children}
                               </table>
                             </div>
                           ),
                           thead: ({ children }) => (
-                            <thead className="bg-[#f4eff4] dark:bg-[#2b2930] text-slate-900 dark:text-zinc-100 font-semibold">
+                            <thead className="bg-[#f4eff4] dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 font-semibold border-b border-slate-200 dark:border-zinc-800">
                               {children}
                             </thead>
                           ),
                           tbody: ({ children }) => (
-                            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-zinc-900">
+                            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-black">
                               {children}
                             </tbody>
                           ),
                           tr: ({ children }) => (
-                            <tr className="hover:bg-slate-50/50 dark:hover:bg-zinc-850/50 transition-colors">
+                            <tr className="hover:bg-slate-50/70 dark:hover:bg-zinc-900/50 transition-colors">
                               {children}
                             </tr>
                           ),
                           th: ({ children }) => (
-                            <th className="px-3.5 py-2 font-semibold text-xs tracking-wider">
+                            <th className="px-3.5 py-2.5 font-semibold text-xs tracking-wide whitespace-nowrap">
                               {children}
                             </th>
                           ),
                           td: ({ children }) => (
-                            <td className="px-3.5 py-2 text-xs leading-relaxed text-slate-800 dark:text-zinc-200">
+                            <td className="px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 dark:text-zinc-200 align-top min-w-[6rem]">
                               {children}
                             </td>
                           ),
@@ -783,14 +914,29 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                             </h1>
                           ),
                           h2: ({ children }) => (
-                            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-3.5 mb-1.5">
+                            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-3.5 mb-1.5 first:mt-0">
                               {children}
                             </h2>
                           ),
                           h3: ({ children }) => (
-                            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-3 mb-1">
+                            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-3 mb-1 first:mt-0">
                               {children}
                             </h3>
+                          ),
+                          h4: ({ children }) => (
+                            <h4 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-2.5 mb-1">
+                              {children}
+                            </h4>
+                          ),
+                          h5: ({ children }) => (
+                            <h5 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 mt-2.5 mb-1">
+                              {children}
+                            </h5>
+                          ),
+                          h6: ({ children }) => (
+                            <h6 className="text-xs font-medium text-slate-600 dark:text-zinc-400 mt-2 mb-1">
+                              {children}
+                            </h6>
                           ),
                         }}
                       >
