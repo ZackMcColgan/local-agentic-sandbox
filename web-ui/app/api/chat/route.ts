@@ -578,6 +578,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
           void lease;
           if (isPiRoute({ kind: "chat" })) {
             runTurnStarted = true;
+            let piAssistantText = "";
             try {
               const piResult = await runPiChatTurn({
                 runId: job.id,
@@ -585,11 +586,49 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                 prompt: job.prompt,
                 worktreePath: worktree?.path,
                 signal: turnAbortController.signal,
-                onShellEvent: (event) => sendEvent(event as unknown as Record<string, unknown>),
+                onShellEvent: (event) => {
+                  sendEvent(event as unknown as Record<string, unknown>);
+                  if (event.type === "token" && typeof event.payload?.text === "string") {
+                    piAssistantText += event.payload.text;
+                  }
+                },
               });
-              sendEvent({ type: "done", status: piResult.status, runId: piResult.runId });
+              const finalContent =
+                piAssistantText.trim() ||
+                piResult.finalMessage?.trim() ||
+                (piResult.reason ? `Blocked: ${piResult.reason}` : "");
+              if (persistThreadId && finalContent) {
+                try {
+                  threadStore.addMessage(persistThreadId, {
+                    id: assistantMessageId,
+                    role: "assistant",
+                    content: finalContent,
+                    timestamp: new Date().toISOString(),
+                    ...(piResult.usage?.model ? { model: piResult.usage.model } : {}),
+                  });
+                } catch (persistErr) {
+                  console.error("[Pi Chat Persist Error]:", persistErr);
+                }
+              }
+              sendEvent({
+                type: "done",
+                status: piResult.status,
+                runId: piResult.runId,
+                message: finalContent,
+                usage: piResult.usage,
+              });
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
+              if (persistThreadId) {
+                try {
+                  threadStore.addMessage(persistThreadId, {
+                    id: assistantMessageId,
+                    role: "assistant",
+                    content: `Error: ${msg}`,
+                    timestamp: new Date().toISOString(),
+                  });
+                } catch {}
+              }
               sendEvent({ type: "error", error: msg });
             } finally {
               runTurnFinallyRan = true;

@@ -14,6 +14,8 @@ import { ThreadStore, resolveThreadsDir, isTemporaryThreadId } from "@/lib/threa
 import { parseJsonBody } from "@/lib/apiJson";
 import { runPiBrowserTurn, isPiRoute } from "@/lib/chat/piChatBridge";
 
+const dispatchedBrowserContinuations = new Set<string>();
+
 async function resolveEffectiveProfileMode(
   threadId?: string,
   explicitMode?: unknown
@@ -243,13 +245,24 @@ export async function POST(req: Request) {
         webContentTainted: true,
       });
 
-      const piResult = isPiRoute({ kind: "browser" })
-        ? await runPiBrowserTurn({
+      let piResult: Awaited<ReturnType<typeof runPiBrowserTurn>> | undefined;
+      if (
+        result.success !== false &&
+        isPiRoute({ kind: "browser" }) &&
+        !dispatchedBrowserContinuations.has(continuationId)
+      ) {
+        dispatchedBrowserContinuations.add(continuationId);
+        try {
+          piResult = await runPiBrowserTurn({
             runId: continuationId,
             threadId: resolvedThreadId,
             prompt: "Resume browser session",
-          })
-        : undefined;
+          });
+        } catch (err) {
+          dispatchedBrowserContinuations.delete(continuationId);
+          throw err;
+        }
+      }
 
       return NextResponse.json({
         success: result.success !== false,
