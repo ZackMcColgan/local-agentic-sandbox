@@ -172,6 +172,8 @@ describe("Design Lock #1: Single emerald (#10b981) accent repo-wide", () => {
     "components/settings/hostCard.ts",
     "components/BrowserLivePanel.tsx",
     "components/browser/BrowserDockPill.tsx",
+    // 3) Owner-approved 2026-12-31 flat menu amber live dot (PR 350)
+    "components/NavigationDrawer.tsx",
   ]);
 
   it("contains zero blue/sky/cyan/indigo/purple/violet accent classes across web-ui/components and web-ui/app", () => {
