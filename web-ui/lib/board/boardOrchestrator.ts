@@ -847,8 +847,7 @@ export class BoardOrchestrator {
       // it further. A null budget leaves the constructor cap untouched.
       const budgetControl = getControl();
       const effectiveMaxItems =
-        typeof budgetControl.drainBudget === "number" &&
-        Number.isFinite(budgetControl.drainBudget)
+        typeof budgetControl.drainBudget === "number" && Number.isFinite(budgetControl.drainBudget)
           ? Math.min(this.maxItems, Math.max(1, Math.floor(budgetControl.drainBudget)))
           : this.maxItems;
 

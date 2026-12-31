@@ -102,9 +102,7 @@ test("drainBudget caps the orchestrator loop below MAX_DRAIN_ITEMS", async () =>
     assert.equal(issuedIds.length, 2, "drainBudget: 2 must stop after two items");
     assert.equal(report.itemsProcessed, 2);
     assert.equal(report.stopReason, "max-items-reached");
-    const remaining = store
-      .list()
-      .filter((item) => item.status === "queued").length;
+    const remaining = store.list().filter((item) => item.status === "queued").length;
     assert.equal(remaining, 3, "items beyond the budget must stay queued");
   } finally {
     env.cleanup();
@@ -155,8 +153,14 @@ test("body maxItems smaller than drainBudget still wins (effective cap is the mi
     });
     const res = await drainPost(req);
     assert.equal(res.status, 200);
-    const payload = (await res.json()) as { report: { itemsProcessed: number; stopReason: string } };
-    assert.equal(payload.report.itemsProcessed, 1, "body maxItems: 1 must cap below drainBudget: 4");
+    const payload = (await res.json()) as {
+      report: { itemsProcessed: number; stopReason: string };
+    };
+    assert.equal(
+      payload.report.itemsProcessed,
+      1,
+      "body maxItems: 1 must cap below drainBudget: 4"
+    );
     assert.equal(payload.report.stopReason, "max-items-reached");
   } finally {
     env.cleanup();
