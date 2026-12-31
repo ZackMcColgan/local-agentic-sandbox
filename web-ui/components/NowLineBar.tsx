@@ -48,6 +48,24 @@ export function NowLineBar(props: NowLineBarProps) {
         <span data-testid="now-line-action" className={`truncate ${labelClass}`}>
           {state.actionLabel}
         </span>
+        {state.piEngineLabel && (
+          <>
+            <span className="text-zinc-600 dark:text-zinc-400 shrink-0">·</span>
+            <span
+              data-testid="pi-live-badge"
+              title="Pi inference engine live and serving this thread"
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0"
+            >
+              <span
+                data-testid="pi-live-badge-dot"
+                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                  state.isStreaming ? "bg-emerald-500 animate-pulse" : "bg-emerald-500"
+                }`}
+              />
+              {state.piEngineLabel}
+            </span>
+          </>
+        )}
         {state.stallLabel && (
           <>
             <span className="text-zinc-600 dark:text-zinc-400 shrink-0">·</span>

@@ -88,6 +88,11 @@ export interface NowLineInput {
   outputTokens?: number;
   roundGenerationMs?: number[];
   liveTokPerSec?: number | null;
+  /**
+   * True when the Pi inference engine is live/resident and serving this thread.
+   * Server-driven only: absence means unknown, never assumed active.
+   */
+  engineActive?: boolean | null;
 }
 
 export type NowLineOutcomeTone = "active" | "complete" | "stopped" | "error" | "incomplete";
@@ -102,6 +107,10 @@ export interface NowLineState {
   tokPerSecLabel: string | null;
   stallLabel: string | null;
   warningLabel: string | null;
+  /** True only when the caller reported the Pi inference engine as live. */
+  piEngineActive: boolean;
+  /** Badge copy for the Pi engine, null when the engine is not reported active. */
+  piEngineLabel: string | null;
 }
 
 function deriveObservedStartMs(traces?: TimelineTraceInput[]): number | null {
@@ -118,10 +127,24 @@ function deriveObservedStartMs(traces?: TimelineTraceInput[]): number | null {
 }
 
 /**
+ * Pi engine badge copy. Only an explicit boolean `true` counts as active so an
+ * unknown/absent engine report never renders a false "active" claim.
+ */
+export function derivePiEngineBadge(engineActive: boolean | null | undefined): {
+  piEngineActive: boolean;
+  piEngineLabel: string | null;
+} {
+  const active = engineActive === true;
+  return { piEngineActive: active, piEngineLabel: active ? "Pi engine active" : null };
+}
+
+/**
  * Pure derivation for the slim status bar under the app header.
  * Hides when no turn has run in the open thread.
  */
 export function deriveNowLineState(input: NowLineInput): NowLineState {
+  const piEngineBadge = derivePiEngineBadge(input.engineActive);
+
   if (!input.hasRunTurn) {
     return {
       visible: false,
@@ -133,6 +156,8 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
       tokPerSecLabel: null,
       stallLabel: null,
       warningLabel: null,
+      piEngineActive: false,
+      piEngineLabel: null,
     };
   }
 
@@ -242,5 +267,6 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
     tokPerSecLabel,
     stallLabel: serverStall.stallLabel,
     warningLabel: serverStall.warningLabel,
+    ...piEngineBadge,
   };
 }
