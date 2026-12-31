@@ -39,6 +39,8 @@ export type PiWorkerCommand =
       messages?: Array<{ role: string; content: string }>;
       enableTools?: boolean;
       maxRounds?: number;
+      contextWindowTokens?: number;
+      reserveTokens?: number;
       hostRunnerUrl?: string;
       inMemory?: boolean;
       harnessSessionRef?: string;
@@ -634,6 +636,8 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
           messages: cmd.messages,
           enableTools: cmd.enableTools,
           maxRounds: cmd.maxRounds,
+          contextWindowTokens: cmd.contextWindowTokens,
+          reserveTokens: cmd.reserveTokens,
           toolContext,
           inMemory: sessionOptions.inMemory,
           sessionRef: sessionOptions.sessionRef,
@@ -816,6 +820,8 @@ export class InProcessPiWorker {
           messages: cmd.messages,
           enableTools: cmd.enableTools,
           maxRounds: cmd.maxRounds,
+          contextWindowTokens: cmd.contextWindowTokens,
+          reserveTokens: cmd.reserveTokens,
           inMemory: sessionOptions.inMemory,
           sessionRef: sessionOptions.sessionRef,
           signal: abortController.signal,

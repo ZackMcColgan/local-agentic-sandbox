@@ -98,6 +98,7 @@ export function toShellStreamEvent(event: NormalizedHarnessEvent): ShellStreamEv
           ...(event.cacheWriteTokens !== undefined
             ? { cacheWriteTokens: event.cacheWriteTokens }
             : {}),
+          ...(event.compactions !== undefined ? { compactions: event.compactions } : {}),
         },
       };
     case "run.settled":
