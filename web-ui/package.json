@@ -12,7 +12,7 @@
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "tsx --test tests/**/*.test.ts",
+    "test": "tsx --test \"tests/**/*.test.ts\"",
     "test:gate": "tsx scripts/test-gate.ts",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",

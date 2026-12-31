@@ -92,6 +92,9 @@ export function discoverAllTests(repoRoot: string = ANCHORED_REPO_ROOT): string[
   if (fs.existsSync(path.resolve(repoRoot, "scripts", "tests", "buildImportImage.test.js"))) {
     tests.push("scripts/tests/buildImportImage.test.js");
   }
+  if (fs.existsSync(path.resolve(repoRoot, "scripts", "tests", "preflight.test.js"))) {
+    tests.push("scripts/tests/preflight.test.js");
+  }
   if (fs.existsSync(path.resolve(repoRoot, "mcp-server"))) tests.push("mcp-server:tests");
   if (fs.existsSync(path.resolve(repoRoot, "browser-mcp"))) tests.push("browser-mcp:tests");
   if (fs.existsSync(path.resolve(repoRoot, "host-bridge"))) tests.push("host-bridge:tests");
@@ -147,6 +150,10 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) => p.includes("build-import-image.js") || p.includes("buildImportImage.test.js"),
     tests: ["scripts/tests/buildImportImage.test.js"],
+  },
+  {
+    match: (p) => p.includes("preflight.mjs") || p.includes("preflight.test.js"),
+    tests: ["scripts/tests/preflight.test.js"],
   },
   // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {
@@ -2734,7 +2741,10 @@ export function runTestGate(options: TestGateOptions = {}): TestGateOutcome {
   let runError: string | undefined;
   let playwrightDurationMs = 0;
 
-  const { playwrightSpecs, tsxTests } = partitionWebUiTests(webUiTestsToRun);
+  const { playwrightSpecs: rawPlaywrightSpecs, tsxTests } = partitionWebUiTests(webUiTestsToRun);
+  const playwrightSpecs = rawPlaywrightSpecs.filter((spec) =>
+    fs.existsSync(path.resolve(webUiCwd, spec))
+  );
 
   const childEnv = { ...process.env };
   delete childEnv.NODE_TEST_CONTEXT;

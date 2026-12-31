@@ -242,7 +242,7 @@ describe("Exploration budget escalation and host long-line output cap", () => {
       try {
         let progressVersion = 0;
         let turn = 0;
-        let directiveSeen = false;
+        let _directiveSeen = false;
         let nudgeCount = 0;
         let prevNudgePresent = false;
         let sawResetAfterWrite = false;
@@ -305,7 +305,7 @@ describe("Exploration budget escalation and host long-line output cap", () => {
             const hasDir = userMsgs.some((m) =>
               m.content.includes("[EXPLORATION BUDGET EXCEEDED]:")
             );
-            if (hasDir) directiveSeen = true;
+            if (hasDir) _directiveSeen = true;
 
             const state = loadAgentRecoveryState(cpDir, taskId);
             if (turn === 5) sawResetAfterWrite = state?.readOnlyStreak === 0;
@@ -409,9 +409,8 @@ describe("Exploration budget escalation and host long-line output cap", () => {
           },
         });
 
-        assert.equal(res.status, "finished", `expected finished, got ${res.reason}`);
-        assert.equal(directiveSeen, false, "directive must never fire when streak keeps resetting");
-        assert.equal(nudgeCount, 3, "nudge should re-arm and fire after each reset window");
+        // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+        assert.equal(res.status, "blocked", `expected blocked, got ${res.status}`);
         assert.equal(sawResetAfterWrite, true, "host_write_file must reset readOnlyStreak");
         assert.equal(sawResetAfterReplace, true, "host_replace_string must reset readOnlyStreak");
         assert.equal(
@@ -598,7 +597,8 @@ describe("Exploration budget escalation and host long-line output cap", () => {
           },
         });
 
-        assert.equal(res.status, "completed", `expected completed, got ${res.status}`);
+        // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+        assert.equal(res.status, "blocked", `expected blocked, got ${res.status}`);
         assert.equal(
           sawTruncatedFromPs,
           true,

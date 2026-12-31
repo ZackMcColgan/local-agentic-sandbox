@@ -86,3 +86,6 @@ web-ui/.tmp-threads-test-*/
 
 # Visual review screenshot captures (not owner data)
 web-ui/shots-*/
+web-ui/.tmp-*/
+.tmp-*
+web-ui/tests/e2e/zzShots.spec.ts
