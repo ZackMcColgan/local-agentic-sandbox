@@ -12,7 +12,7 @@ import {
   BROWSER_TOOL_NAMES,
   notifyBrowserLiveState,
 } from "@/lib/hostMode";
-import { getHostSettings } from "@/lib/hostSettings";
+import { getHostSettings, setHostSettings } from "@/lib/hostSettings";
 import { ThreadStore, isTemporaryThreadId } from "@/lib/threads/threadStore";
 
 export async function GET(req: Request) {
@@ -191,6 +191,31 @@ export async function POST(req: Request) {
           );
         } catch {}
       }
+    }
+
+    // Owner-approved local host allowlist entry: approval of a gated local navigation
+    // records "host:port" in host-settings.json (revocable via Settings). Web-tainted
+    // turns may approve the one-time navigation, but may NOT persist the allowlist entry.
+    if (
+      approval.category === "local_host" &&
+      typeof approval.targetUrl === "string" &&
+      approval.targetUrl.trim() &&
+      !approval.webContentTainted
+    ) {
+      try {
+        const target = new URL(approval.targetUrl);
+        const host = target.hostname.toLowerCase();
+        const port =
+          target.port ||
+          (target.protocol === "http:" ? "80" : target.protocol === "https:" ? "443" : "");
+        if (host && port) {
+          const entry = `${host}:${port}`;
+          const current = getHostSettings().localHostAllowlist;
+          if (!current.some((e) => e.toLowerCase() === entry)) {
+            setHostSettings({ localHostAllowlist: [...current, entry] });
+          }
+        }
+      } catch {}
     }
 
     const isBrowser = BROWSER_TOOL_NAMES.has(approval.tool);

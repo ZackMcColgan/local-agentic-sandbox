@@ -17,6 +17,112 @@ export interface SsrfValidationOptions {
    * Empty/disabled by default — never populated from untrusted model tool args.
    */
   allowLoopbackPorts?: readonly number[];
+  /**
+   * Owner-approved local host allowlist. Entries are "host" (any port) or
+   * "host:port" (exact). Loopback and RFC1918 hosts are allowed ONLY when
+   * listed here; cloud metadata endpoints (169.254.0.0/16, 100.64.0.0/10,
+   * fd00:ec2::254) stay blocked even if allowlisted. Public hosts unaffected.
+   * Never populated from untrusted model tool args or web-tainted turns.
+   */
+  localHostAllowlist?: readonly string[];
+}
+
+/** True when the IPv4 literal is loopback or RFC1918 private space. */
+export function isPrivateOrLoopbackIpv4(ip: string): boolean {
+  const octets = ip.split(".").map((s) => Number.parseInt(s, 10));
+  if (octets.length !== 4 || octets.some((o) => Number.isNaN(o))) return false;
+  const [a, b] = octets;
+  if (a === 127) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isMetadataIpv4(ip: string): boolean {
+  const octets = ip.split(".").map((s) => Number.parseInt(s, 10));
+  if (octets.length !== 4 || octets.some((o) => Number.isNaN(o))) return false;
+  const [a, b] = octets;
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT (Alibaba/Oracle)
+  return false;
+}
+
+/** True for cloud metadata endpoints that remain blocked even when allowlisted. */
+export function isMetadataIp(ip: string): boolean {
+  const cleaned = ip.trim().replace(/^\[|\]$/g, "");
+  if (!cleaned) return false;
+  if (cleaned.includes(":")) {
+    const lower = cleaned.toLowerCase();
+    if (lower === "fd00:ec2::254") return true;
+    const expanded = expandIpv6(lower);
+    if (!expanded) return false;
+    if ((expanded[0] & 0xffc0) === 0xfe80) return true;
+    if ((expanded[0] & 0xfe00) === 0xfc00 && expanded[1] === 0x0ec2) return true;
+    if (expanded[0] === 0 && expanded[5] === 0xffff) {
+      const v4 = `${(expanded[6] >>> 8) & 0xff}.${expanded[6] & 0xff}.${(expanded[7] >>> 8) & 0xff}.${expanded[7] & 0xff}`;
+      return isMetadataIpv4(v4);
+    }
+    return false;
+  }
+  const normalizedV4 = parseNonStandardIpv4(cleaned);
+  if (normalizedV4) return isMetadataIpv4(normalizedV4);
+  return net.isIPv4(cleaned) ? isMetadataIpv4(cleaned) : false;
+}
+
+/** True when the hostname is literally loopback or RFC1918 private (owner-LAN set). */
+export function isPrivateOrLoopbackHost(host: string): boolean {
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (trimmed === "localhost" || trimmed.endsWith(".localhost")) return true;
+  // Cloud metadata hostnames (metadata.google.internal, metadata.google.internal.) are never local.
+  if (trimmed === "metadata.google.internal" || trimmed === "metadata.google.internal.")
+    return false;
+  const normalizedV4 = parseNonStandardIpv4(trimmed);
+  if (normalizedV4) return isPrivateOrLoopbackIpv4(normalizedV4);
+  if (net.isIPv4(trimmed)) return isPrivateOrLoopbackIpv4(trimmed);
+  if (net.isIPv6(trimmed)) {
+    if (trimmed === "::1") return true;
+    const expanded = expandIpv6(trimmed);
+    if (!expanded) return false;
+    if ((expanded[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+    if (expanded[0] === 0 && expanded[5] === 0xffff) {
+      const v4 = `${(expanded[6] >>> 8) & 0xff}.${expanded[6] & 0xff}.${(expanded[7] >>> 8) & 0xff}.${expanded[7] & 0xff}`;
+      return isPrivateOrLoopbackIpv4(v4);
+    }
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Owner-approved local host allowlist match. "host" entries allow every port;
+ * "host:port" entries require an exact port match (default http/https port
+ * counted when the URL omits it). Case-insensitive.
+ */
+export function isLocalHostAllowed(url: URL, allowlist: readonly string[]): boolean {
+  const host = normalizeHostname(url.hostname);
+  if (!host) return false;
+  const explicitPort = url.port
+    ? url.port
+    : url.protocol === "http:"
+      ? "80"
+      : url.protocol === "https:"
+        ? "443"
+        : "";
+  let hostMatch = false;
+  let hostPortMatch = false;
+  for (const entry of allowlist) {
+    const trimmed = entry.trim().toLowerCase();
+    if (!trimmed) continue;
+    const sep = trimmed.lastIndexOf(":");
+    const entryHost = sep === -1 ? trimmed : trimmed.slice(0, sep);
+    const entryPort = sep === -1 ? "" : trimmed.slice(sep + 1);
+    if (entryHost !== host) continue;
+    if (entryPort === "") hostMatch = true;
+    else if (entryPort === explicitPort) hostPortMatch = true;
+  }
+  return hostMatch || hostPortMatch;
 }
 
 export interface SsrfValidationResult {
@@ -347,12 +453,35 @@ export async function validateUrlForSsrf(
 
   const host = normalizeHostname(parsed.hostname);
 
+  // Owner-approved local host allowlist: loopback/RFC1918 hosts pass ONLY when
+  // explicitly listed. Cloud metadata endpoints stay blocked even if allowlisted.
+  const localAllowlist = Array.isArray(options?.localHostAllowlist)
+    ? (options?.localHostAllowlist ?? [])
+    : [];
+  const literalBlockReason = isBlockedHostnameLiteral(host);
+  const wantsLocal = literalBlockReason !== null || isPrivateOrLoopbackHost(host);
+  if (wantsLocal && localAllowlist.length > 0 && isLocalHostAllowed(parsed, localAllowlist)) {
+    const literalIp = net.isIP(host) !== 0 ? host : null;
+    if (!literalIp) {
+      if (host === "metadata.google.internal") {
+        return {
+          allowed: false,
+          reason: "Cloud metadata hostname stays blocked even when allowlisted",
+        };
+      }
+      return { allowed: true, resolvedIps: [host] };
+    }
+    if (!isMetadataIp(literalIp)) {
+      return { allowed: true, resolvedIps: [literalIp] };
+    }
+    // Cloud metadata literal stays blocked even when allowlisted.
+  }
+
   // Explicit loopback test-fixture bypass (disabled by default).
   if (isExplicitlyAllowedLoopback(parsed, host, options?.allowLoopbackPorts)) {
     return { allowed: true, resolvedIps: [host === "::1" ? "::1" : "127.0.0.1"] };
   }
 
-  const literalBlockReason = isBlockedHostnameLiteral(host);
   if (literalBlockReason) {
     return { allowed: false, reason: literalBlockReason };
   }
@@ -379,7 +508,26 @@ export async function validateUrlForSsrf(
 
   const resolvedIps = records.map((r) => r.address);
   for (const ip of resolvedIps) {
+    if (isMetadataIp(ip)) {
+      return {
+        allowed: false,
+        reason: `Hostname '${host}' resolved to cloud metadata IP '${ip}'`,
+        resolvedIps,
+      };
+    }
     if (isBlockedIp(ip)) {
+      if (localAllowlist.length > 0 && isPrivateOrLoopbackIpv4(ip)) {
+        // Hostname resolves into the owner-LAN set: allow ONLY via allowlist,
+        // matched against the literal IP the name resolves to.
+        try {
+          const probe = new URL(
+            `${parsed.protocol}//${ip}${parsed.port ? `:${parsed.port}` : ""}${parsed.pathname}${parsed.search}`
+          );
+          if (isLocalHostAllowed(probe, localAllowlist)) {
+            continue;
+          }
+        } catch {}
+      }
       return {
         allowed: false,
         reason: `Hostname '${host}' resolved to blocked IP '${ip}'`,
