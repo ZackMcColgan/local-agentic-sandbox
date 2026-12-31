@@ -28,10 +28,13 @@ describe("OLED true black — dark mode canvas surfaces", () => {
     assert.ok(!block.includes("#09090b"), "no zinc-950 left in dark tokens");
   });
 
-  it("design tokens: elevated surfaces stay lifted (layers still read)", () => {
+  it("design tokens: elevated surfaces match PR1 palette (#111111 cards, #181818 elevated, #262626 hairline)", () => {
     const block = darkBlock(read("app/design-tokens.css"));
-    assert.match(block, /--bg-surface-2:\s*#15151b/, "card surface stays lifted dark #15151b");
-    assert.match(block, /--bg-surface-3:\s*#1f1f28/, "pill surface stays lifted dark #1f1f28");
+    assert.match(block, /--bg-surface-1:\s*#111111/, "card surface is #111111");
+    assert.match(block, /--bg-surface-2:\s*#181818/, "elevated surface is #181818");
+    assert.match(block, /--bg-surface-3:\s*#222222/, "pill/hover surface is #222222");
+    assert.match(block, /--border-default:\s*#262626/, "hairline border is #262626");
+    assert.match(block, /--accent-violet-temp:\s*#a78bfa/, "violet token reserved for temp mode");
   });
 
   it("globals: dark background token and body paint are pure black", () => {

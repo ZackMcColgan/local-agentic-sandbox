@@ -5,17 +5,13 @@ import NextImage from "next/image";
 import { SupervisorStatusBadge } from "./SupervisorStatusBadge";
 import { deriveSupervisorBadgeState, type SupervisorBadgeInput } from "./supervisorBadgeState";
 import {
-  Send,
   Sparkles,
   Loader2,
   ShieldAlert,
   RotateCcw,
   ChevronDown,
   Trash2,
-  Paperclip,
-  FileText,
   X,
-  Square,
   ChevronLeft,
   MoreHorizontal,
   Menu,
@@ -26,7 +22,8 @@ import {
   EyeOff,
 } from "lucide-react";
 import { BrowserLivePanel } from "./BrowserLivePanel";
-import { BrowserDockPill } from "./browser/BrowserDockPill";
+import { UnifiedComposer } from "./UnifiedComposer";
+import { deriveNowLineState } from "../lib/turnSpeed";
 import { ExecutionTraceItem } from "./ExecutionTrace";
 import type { CompletionStamp, VerificationGap } from "@/lib/finishVerification";
 import { copyText } from "../lib/clipboard";
@@ -176,6 +173,7 @@ export interface UiHostApproval {
   elementName?: string;
   formSummary?: Array<{ label: string; filled: boolean }>;
   coalescedCount?: number;
+  webContentTainted?: boolean;
   createdAt?: number;
   expiresAt?: number;
   timerPaused?: boolean;
@@ -304,7 +302,7 @@ export function ChatStream({
   threadHostAccess,
   activeTask,
   initialScope = "PROJECT",
-  threadScope,
+  threadScope: _threadScope,
   onStopTask,
   onTaskUpdated,
   onBackToList,
@@ -579,6 +577,7 @@ export function ChatStream({
               ...(app.timerPaused === true ? { timerPaused: true } : {}),
               ...(app.hardBlocked === true ? { hardBlocked: true } : {}),
               ...(typeof app.blockCode === "string" ? { blockCode: app.blockCode } : {}),
+              ...(app.webContentTainted === true ? { webContentTainted: true } : {}),
               createdAt: app.createdAt,
               expiresAt: app.expiresAt,
               status: app.hardBlocked === true || app.status === "blocked" ? "blocked" : "pending",
@@ -1670,6 +1669,7 @@ export function ChatStream({
                     ...(typeof approval.blockCode === "string"
                       ? { blockCode: approval.blockCode }
                       : {}),
+                    ...(approval.webContentTainted === true ? { webContentTainted: true } : {}),
                     createdAt: approval.createdAt || Date.now(),
                     expiresAt: approval.expiresAt || Date.now() + 10 * 60 * 1000,
                     status:
@@ -2554,6 +2554,7 @@ export function ChatStream({
   handleSendRef.current = handleSend;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSend();
@@ -2779,25 +2780,28 @@ export function ChatStream({
             </div>
           )}
 
-          {/* Top Bar — Frosted Header */}
-          <header className="sticky top-0 z-30 min-h-[56px] py-1.5 px-2 sm:px-4 border-b border-stone-200/80 dark:border-white/[0.08] bg-stone-50/90 dark:bg-black/85 backdrop-blur-xl flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              {/* Mobile Hamburger menu button: opens drawer on mobile (< md:) */}
+          {/* Top Bar Row 1 — exact 48px flat OLED header (menu / context meter + 85K tick / model pill / overflow) */}
+          <header
+            data-testid="chat-header-row1"
+            className="sticky top-0 z-30 h-12 min-h-[48px] px-1.5 sm:px-3 border-b border-stone-200 dark:border-[#262626] bg-stone-50/92 dark:bg-black/92 backdrop-blur-md flex items-center justify-between gap-1 shrink-0"
+          >
+            <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+              {/* Mobile Hamburger menu button: opens drawer on mobile (< md:), clean ghost icon (no boxitis) */}
               {onOpenDrawer ? (
                 <button
                   type="button"
                   onClick={onOpenDrawer}
-                  className="flex md:hidden min-h-[44px] min-w-[44px] items-center justify-center p-2 rounded-xl border border-stone-200 dark:border-white/[0.10] bg-white dark:bg-[#15151b] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-[#1f1f28] transition-colors shrink-0"
+                  className="flex md:hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-stone-700 dark:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818] transition-colors shrink-0"
                   title="Open navigation menu"
                   aria-label="Open navigation menu"
                 >
-                  <Menu className="h-6 w-6" />
+                  <Menu className="h-5 w-5" />
                 </button>
               ) : onBackToList ? (
                 <button
                   type="button"
                   onClick={onBackToList}
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-white/[0.08] transition-colors shrink-0"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-stone-600 dark:text-[#9ca3af] hover:bg-stone-200/70 dark:hover:bg-[#181818] transition-colors shrink-0"
                   title="Back to sessions"
                   aria-label="Back to sessions"
                 >
@@ -2805,16 +2809,16 @@ export function ChatStream({
                 </button>
               ) : null}
 
-              {/* Direct Projects Navigation Button - accessible on both mobile and desktop */}
+              {/* Direct Projects Navigation Button - desktop only */}
               {onOpenProjects && (
                 <button
                   type="button"
                   onClick={onOpenProjects}
-                  className="panel-toggle-btn hidden md:flex min-h-[44px] min-w-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border border-stone-200 dark:border-white/[0.10] bg-white dark:bg-[#15151b] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-[#1f1f28] text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0"
+                  className="panel-toggle-btn hidden md:flex min-h-[36px] min-w-[36px] px-2.5 rounded-lg text-stone-700 dark:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818] text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0 border-0 bg-transparent"
                   title="Open Projects"
                   aria-label="Open Projects"
                 >
-                  <FolderGit2 className="h-5 w-5 sm:h-4 sm:w-4 text-emerald-600 dark:text-emerald-400" />
+                  <FolderGit2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   <span className="hidden 2xl:inline">Projects</span>
                 </button>
               )}
@@ -2824,15 +2828,15 @@ export function ChatStream({
                 <button
                   type="button"
                   onClick={onToggleSidebar}
-                  className={`panel-toggle-btn hidden md:flex min-h-[44px] min-w-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0 ${
+                  className={`panel-toggle-btn hidden md:flex min-h-[36px] min-w-[36px] px-2.5 rounded-lg text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0 border-0 ${
                     isSidebarOpen
-                      ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-900 dark:text-emerald-300"
-                      : "border-stone-200 dark:border-white/[0.10] bg-white dark:bg-[#15151b] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-[#1f1f28]"
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                      : "bg-transparent text-stone-700 dark:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818]"
                   }`}
                   title="Toggle Sessions Panel"
                   aria-label="Toggle Sessions Panel"
                 >
-                  <PanelLeft className="h-5 w-5 sm:h-4 sm:w-4" />
+                  <PanelLeft className="h-4 w-4" />
                   <span className="hidden 2xl:inline">Sessions</span>
                 </button>
               )}
@@ -2842,10 +2846,10 @@ export function ChatStream({
                 <button
                   type="button"
                   onClick={onToggleWorkspace}
-                  className={`panel-toggle-btn hidden md:flex min-h-[44px] min-w-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0 ${
+                  className={`panel-toggle-btn hidden md:flex min-h-[36px] min-w-[36px] px-2.5 rounded-lg text-xs font-semibold transition-colors items-center justify-center gap-1.5 shrink-0 border-0 ${
                     isWorkspaceOpen
-                      ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-900 dark:text-emerald-300"
-                      : "border-stone-200 dark:border-white/[0.10] bg-white dark:bg-[#15151b] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-[#1f1f28]"
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                      : "bg-transparent text-stone-700 dark:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818]"
                   }`}
                   title="Toggle Workspace Panel"
                   aria-label="Toggle Workspace Panel"
@@ -2856,7 +2860,7 @@ export function ChatStream({
               )}
 
               <h1
-                className="hidden 2xl:block text-base font-bold tracking-tight text-stone-900 dark:text-stone-50 max-w-[320px] truncate"
+                className="hidden 2xl:block text-sm font-semibold tracking-tight text-stone-900 dark:text-[#e5e7eb] max-w-[320px] truncate"
                 title={threadTitle || "New session"}
               >
                 {threadTitle || "New session"}
@@ -2864,9 +2868,7 @@ export function ChatStream({
             </div>
 
             <div className="flex items-center gap-1 sm:gap-2 min-w-0">
-              {/* Context Meter Pill - tappable button on ALL surfaces (#138).
-                  Tap opens the Context sheet (bottom sheet on mobile, centered
-                  dialog on desktop). Desktop overflow item stays as is. */}
+              {/* Context Meter Pill — visible track + dynamic 85K coral tick */}
               <button
                 type="button"
                 data-testid="context-meter-pill"
@@ -2875,25 +2877,25 @@ export function ChatStream({
                   setShowContextSheet(true);
                 }}
                 aria-label="Open context details"
-                className="flex items-center gap-2 shrink-0 min-h-[44px] px-1 rounded-xl hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+                className="flex items-center gap-2 shrink-0 min-h-[44px] px-1 rounded-lg hover:bg-stone-200/60 dark:hover:bg-[#181818] transition-colors"
                 title={`Context budget: ${effectiveContextMeter.usedTokens} / ${effectiveContextMeter.windowTokens} tokens (${effectiveContextMeter.fillPercent}%)`}
               >
                 <div className="flex flex-col gap-1">
-                  <span className="font-mono text-[12.3px] leading-none whitespace-nowrap">
-                    <span className="font-normal text-slate-700 dark:text-zinc-100">
+                  <span className="font-mono text-[11px] leading-none whitespace-nowrap">
+                    <span className="font-medium text-stone-800 dark:text-[#e5e7eb]">
                       {effectiveContextMeter.usedLabel}
                     </span>{" "}
-                    <span className="font-normal text-slate-600 dark:text-zinc-400">
+                    <span className="font-normal text-stone-600 dark:text-[#9ca3af]">
                       {`/ ${effectiveContextMeter.windowLabel}`}
                     </span>
                   </span>
                   <div
                     data-testid="context-meter-track"
-                    className="relative h-[5px] w-[128px] @lg/chat:w-[240px] rounded-[3px] bg-slate-200 dark:bg-zinc-800 shrink-0"
+                    className="relative h-[5px] w-[128px] @lg/chat:w-[240px] rounded-full bg-stone-200 dark:bg-[#262626] shrink-0"
                   >
                     <div
                       data-testid="context-meter-fill"
-                      className="h-full rounded-[3px] transition-all bg-gradient-to-r from-[#10b981] to-[#34d399]"
+                      className="h-full rounded-full transition-all bg-gradient-to-r from-[#10b981] to-[#34d399]"
                       style={{
                         width: `${effectiveContextMeter.fillPercent}%`,
                         minWidth: effectiveContextMeter.usedTokens > 0 ? "4px" : "0px",
@@ -2906,27 +2908,27 @@ export function ChatStream({
                           aria-hidden="true"
                           title={`${Math.round(effectiveContextMeter.triggerTokens / 1000)}K compaction trigger`}
                           style={{ left: `${effectiveContextMeter.tickPercent}%` }}
-                          className="absolute -top-[3px] w-[2px] h-[11px] bg-[#f87171]"
+                          className="absolute -top-[3px] w-[2px] h-[11px] rounded-full bg-[#f87171]"
                         />
                       )}
                   </div>
                 </div>
               </button>
 
-              {/* Model Chip Button: opens ModelBottomSheet on tap (Form A / Form B toggle — OWNER DECISION) */}
-              <div className="flex items-center gap-1">
+              {/* Model Pill — clean hairline pill */}
+              <div className="flex items-center min-w-0">
                 <button
                   type="button"
                   onClick={onOpenModelSheet}
-                  className="min-h-[44px] md:min-h-[32px] justify-center flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-900 dark:text-[#f4f4f5] hover:bg-slate-50 dark:hover:bg-zinc-800"
+                  className="min-h-[32px] max-w-[128px] sm:max-w-[200px] justify-center flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors whitespace-nowrap bg-white dark:bg-[#111111] border-stone-200 dark:border-[#262626] text-stone-900 dark:text-[#e5e7eb] hover:bg-stone-100 dark:hover:bg-[#181818]"
                   title={`Active model: ${activeModel || "swift-15-27b-mtp"} · Tap to configure`}
                   aria-label={`Configure model: currently ${shortModelLabel}`}
                 >
                   <span
-                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0"
+                    className="h-1.5 w-1.5 rounded-full bg-[#10b981] shrink-0"
                     aria-hidden="true"
                   />
-                  <span className="whitespace-nowrap">{shortModelLabel}</span>
+                  <span className="truncate whitespace-nowrap">{shortModelLabel}</span>
                   <ChevronDown className="h-3.5 w-3.5 opacity-70 shrink-0" aria-hidden="true" />
                 </button>
               </div>
@@ -2936,15 +2938,15 @@ export function ChatStream({
                 <button
                   type="button"
                   onClick={onNewThread}
-                  className="hidden @md/chat:flex min-h-[44px] min-w-[44px] items-center justify-center p-2 rounded-full text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition-colors"
+                  className="hidden @md/chat:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-stone-600 hover:text-stone-900 dark:text-[#9ca3af] dark:hover:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818] transition-colors"
                   title="Start new session"
                   aria-label="Start new session"
                 >
-                  <Plus className="h-5 w-5" />
+                  <Plus className="h-4 w-4" />
                 </button>
               )}
 
-              {/* Overflow Menu Button - visible on mobile and desktop so inside-thread delete is reachable everywhere */}
+              {/* Overflow Menu Button — clean ghost icon (no boxitis) */}
               <div className="relative shrink-0">
                 <button
                   type="button"
@@ -2960,7 +2962,7 @@ export function ChatStream({
                     }
                     setShowOverflowMenu(next);
                   }}
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition-colors"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-stone-700 hover:text-stone-900 dark:text-[#e5e7eb] hover:bg-stone-200/70 dark:hover:bg-[#181818] transition-colors"
                   title="More options"
                   aria-label="More options"
                 >
@@ -3104,133 +3106,23 @@ export function ChatStream({
             </div>
           </header>
 
-          {/* Temporary Mode persistent badge banner */}
-          {isTemporary && (
-            <div
-              data-testid="temp-mode-badge"
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-dashed border-amber-500/60 dark:border-amber-400/50 bg-amber-50/90 dark:bg-black shrink-0"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200 text-[11px] font-bold uppercase tracking-wider shrink-0">
-                  <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  Temporary chat
-                </span>
-                <span className="text-[11px] text-amber-900 dark:text-amber-100/90 leading-snug">
-                  Not saved to history, traces, logs, or memory. Ephemeral browser profile. Gone on
-                  close or refresh.
-                </span>
-              </div>
-              {onToggleTemporary && (
-                <button
-                  type="button"
-                  data-testid="temp-mode-exit-btn"
-                  onClick={() => onToggleTemporary(false)}
-                  className="min-h-[36px] px-2.5 py-1 rounded-xl border border-amber-600/40 dark:border-amber-400/40 text-[11px] font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-200/60 dark:hover:bg-amber-500/20 transition-colors shrink-0"
-                >
-                  Exit
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* U-F6: Status chips relocated out of <header> into clean sub-header banner strip */}
+          {/* Header Row 2 — 36px contextual strip ONLY (phase strip, amber gate, violet temp), UNMOUNTS idle */}
           {(() => {
             const hasSupervisorBadge = Boolean(
               effectiveSupervisorState && deriveSupervisorBadgeState(effectiveSupervisorState)
             );
-            const hasScopeBadge = Boolean(threadScope || activeTask?.scope);
             const showDisconnectChip = Boolean(
               !activeSimulation &&
               hostDisconnectChipVisible({ hostAccess, runnerState, runnerAvailable })
             );
-            const hasStripItems = Boolean(
-              hasSupervisorBadge ||
-              activeSimulation ||
-              hasScopeBadge ||
-              threadCompaction ||
-              showDisconnectChip
+            const now = Date.now();
+            const pendingApprovalsCount = hostApprovals.filter(
+              (a) => a.status === "pending" && (!a.expiresAt || a.expiresAt > now)
+            ).length;
+            const hasAmberGate = Boolean(
+              pendingApprovalsCount > 0 ||
+              (browserHandoff && browserHandoff.code !== "OWNER_TAKEOVER")
             );
-            if (!hasStripItems) return null;
-            return (
-              <div
-                data-testid="chat-subheader-strip"
-                className="flex flex-wrap items-center gap-1.5 px-2 sm:px-4 py-1.5 border-b border-stone-200/80 dark:border-white/[0.08] bg-stone-50/80 dark:bg-black/80 shrink-0"
-              >
-                {effectiveSupervisorState && (
-                  <SupervisorStatusBadge thread={effectiveSupervisorState} />
-                )}
-                {activeSimulation && (
-                  <div
-                    data-testid="simulation-badge"
-                    className="inline-flex items-center gap-1 sm:gap-1.5 pl-2 pr-0.5 py-0.5 rounded-full bg-zinc-500/10 dark:bg-zinc-500/20 text-zinc-700 dark:text-zinc-400 border border-zinc-500/40 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0"
-                    title={`Simulation active: ${activeSimulation.scenarioKey} (${activeSimulation.speedMultiplier || 1}x speed)`}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-500 inline-block shrink-0" />
-                    <span className="sr-only sm:not-sr-only">SIMULATION</span>
-                    <span aria-hidden="true" className="sm:hidden">
-                      SIM
-                    </span>
-                    <span className="hidden 2xl:inline font-mono text-[10px] lowercase text-zinc-600 dark:text-zinc-300">
-                      (${activeSimulation.scenarioKey})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (activeSimTaskCancelRef.current) {
-                          activeSimTaskCancelRef.current();
-                          activeSimTaskCancelRef.current = null;
-                        }
-                        setActiveSimulation(null);
-                      }}
-                      className="min-h-[40px] min-w-[40px] -my-1 -mr-0.5 flex items-center justify-center rounded-full hover:bg-zinc-500/20 text-zinc-800 dark:text-zinc-200 transition-colors"
-                      title="Exit simulation mode"
-                      aria-label="Exit simulation mode"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
-                {hasScopeBadge && (
-                  <span
-                    className="inline-flex px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-xs font-semibold uppercase tracking-wider"
-                    title={`Task Scope: ${threadScope || activeTask?.scope}`}
-                  >
-                    {threadScope || activeTask?.scope}
-                  </span>
-                )}
-                {threadCompaction ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowCompactionModal(true)}
-                    className="min-h-[32px] px-2.5 py-1 inline-flex items-center justify-center rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors"
-                    title="View compaction summary and restore options"
-                  >
-                    Compacted
-                  </button>
-                ) : null}
-                {showDisconnectChip && (
-                  <button
-                    type="button"
-                    data-testid="host-disconnect-chip"
-                    onClick={() => (onOpenSettings ? onOpenSettings() : onOpenModelSheet?.())}
-                    className="inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-dashed border-amber-400/70 dark:border-amber-700/70 text-[10px] sm:text-[11px] font-bold tracking-normal sm:tracking-wide shrink-0 min-h-[32px]"
-                    title={runnerReason || "Host runner is unreachable — open Settings"}
-                    aria-label="Host disconnected — open Settings"
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block shrink-0" />
-                    <span className="hidden min-[420px]:inline">
-                      HOST DISCONNECTED · OPEN SETTINGS
-                    </span>
-                    <span className="min-[420px]:hidden">DISCONNECTED</span>
-                    <span className="sr-only">HOST DISCONNECTED</span>
-                  </button>
-                )}
-              </div>
-            );
-          })()}
-
-          {(() => {
             const hasRunTurn = Boolean(isTurnLive || lastRunAssistant || activeTask);
             const activeTraces =
               isLoading && liveTurnTraces.length > 0
@@ -3256,26 +3148,203 @@ export function ChatStream({
                       : undefined;
                   })()
                 : undefined;
+            const nowLineDerived = deriveNowLineState({
+              hasRunTurn,
+              isStreaming: isTurnLive,
+              streamStatus,
+              status: lastRunAssistant?.status ?? null,
+              taskStatus: activeTask?.status ?? null,
+              isStopped: lastRunAssistant?.isStopped,
+              hasOutcome,
+              traces: activeTraces,
+              startedAtMs: effectiveStartedAtMs,
+              lastActivityAtMs: effectiveLastActivityAtMs,
+              stallState,
+              liveness: threadLiveness,
+              builderActivity: effectiveBuilderActivity,
+              totalDurationMs: lastRunAssistant?.durationMs ?? settledTaskDurationMs,
+              outputTokens: lastRunAssistant?.outputTokens,
+              roundGenerationMs: lastRunAssistant?.roundGenerationMs,
+              liveTokPerSec,
+              nowMs: now,
+            });
+            const hasPhaseStrip = Boolean(
+              nowLineDerived.visible &&
+              (nowLineDerived.isStreaming ||
+                nowLineDerived.stallLabel ||
+                nowLineDerived.outcomeTone === "error")
+            );
+            const hasStripItems = Boolean(
+              isTemporary ||
+              hasPhaseStrip ||
+              hasAmberGate ||
+              hasSupervisorBadge ||
+              activeSimulation ||
+              threadCompaction ||
+              showDisconnectChip
+            );
+            if (!hasStripItems) return null;
             return (
-              <NowLineBar
-                hasRunTurn={hasRunTurn}
-                isStreaming={isTurnLive}
-                streamStatus={streamStatus}
-                status={lastRunAssistant?.status ?? null}
-                taskStatus={activeTask?.status ?? null}
-                isStopped={lastRunAssistant?.isStopped}
-                hasOutcome={hasOutcome}
-                traces={activeTraces}
-                startedAtMs={effectiveStartedAtMs}
-                lastActivityAtMs={effectiveLastActivityAtMs}
-                stallState={stallState}
-                liveness={threadLiveness}
-                builderActivity={effectiveBuilderActivity}
-                totalDurationMs={lastRunAssistant?.durationMs ?? settledTaskDurationMs}
-                outputTokens={lastRunAssistant?.outputTokens}
-                roundGenerationMs={lastRunAssistant?.roundGenerationMs}
-                liveTokPerSec={liveTokPerSec}
-              />
+              <div
+                data-testid="chat-subheader-strip"
+                className="h-[36px] min-h-[36px] max-h-[36px] px-2.5 sm:px-3 border-b border-stone-200 dark:border-[#262626] bg-stone-50/85 dark:bg-black/90 flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap shrink-0"
+              >
+                {/* Violet temporary mode badge (violet #a78bfa temp ONLY) */}
+                {isTemporary && (
+                  <div
+                    data-testid="temp-mode-badge"
+                    role="status"
+                    className="inline-flex items-center gap-1.5 min-w-0 shrink-0"
+                  >
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold tracking-tight shrink-0"
+                      style={{
+                        borderColor: "var(--accent-violet-temp)",
+                        color: "var(--accent-violet-temp)",
+                        backgroundColor:
+                          "color-mix(in oklab, var(--accent-violet-temp) 14%, transparent)",
+                      }}
+                    >
+                      <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>Temporary chat</span>
+                    </span>
+                    <span className="text-[11px] text-stone-600 dark:text-[#9ca3af] truncate">
+                      Ephemeral browser profile · not saved
+                    </span>
+                    {onToggleTemporary && (
+                      <button
+                        type="button"
+                        data-testid="temp-mode-exit-btn"
+                        onClick={() => onToggleTemporary(false)}
+                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold border border-stone-300 dark:border-[#262626] text-stone-800 dark:text-[#e5e7eb] hover:bg-stone-200/60 dark:hover:bg-[#181818] transition-colors shrink-0"
+                      >
+                        Exit
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Amber gate indicator (pending approval or paused handoff) */}
+                {hasAmberGate && (
+                  <button
+                    type="button"
+                    data-testid="header-amber-gate"
+                    onClick={() => {
+                      const hasBrowserPending = hostApprovals.some(
+                        (a) =>
+                          String(a.tool || "").startsWith("browser_") &&
+                          a.status === "pending" &&
+                          (!a.expiresAt || a.expiresAt > now)
+                      );
+                      if (hasBrowserPending || browserHandoff) {
+                        setShowBrowserLivePanel(true);
+                      } else {
+                        scrollToBottom("smooth");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-dashed border-amber-500/60 bg-amber-500/10 text-amber-800 dark:text-[#fcd34d] text-[11px] font-semibold shrink-0"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-[#f59e0b] shrink-0"
+                    />
+                    <span>
+                      {pendingApprovalsCount > 0
+                        ? pendingApprovalsCount === 1
+                          ? "Approval needed"
+                          : `${pendingApprovalsCount} approvals needed`
+                        : "Paused for you"}
+                    </span>
+                  </button>
+                )}
+
+                {effectiveSupervisorState && (
+                  <SupervisorStatusBadge thread={effectiveSupervisorState} />
+                )}
+                {activeSimulation && (
+                  <div
+                    data-testid="simulation-badge"
+                    className="inline-flex items-center gap-1 pl-2 pr-0.5 py-0.5 rounded-full bg-zinc-500/10 dark:bg-[#181818] text-zinc-700 dark:text-[#9ca3af] border border-zinc-500/40 dark:border-[#262626] text-[10px] font-bold uppercase tracking-wider shrink-0"
+                    title={`Simulation active: ${activeSimulation.scenarioKey} (${activeSimulation.speedMultiplier || 1}x speed)`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-zinc-500 inline-block shrink-0" />
+                    <span className="sr-only sm:not-sr-only">SIMULATION</span>
+                    <span aria-hidden="true" className="sm:hidden">
+                      SIM
+                    </span>
+                    <span className="hidden 2xl:inline font-mono text-[10px] lowercase text-zinc-600 dark:text-[#e5e7eb]">
+                      (${activeSimulation.scenarioKey})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeSimTaskCancelRef.current) {
+                          activeSimTaskCancelRef.current();
+                          activeSimTaskCancelRef.current = null;
+                        }
+                        setActiveSimulation(null);
+                      }}
+                      className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full hover:bg-zinc-500/20 text-zinc-800 dark:text-[#e5e7eb] transition-colors"
+                      title="Exit simulation mode"
+                      aria-label="Exit simulation mode"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+                {threadCompaction ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowCompactionModal(true)}
+                    className="px-2 py-0.5 inline-flex items-center justify-center rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20 transition-colors shrink-0"
+                    title="View compaction summary and restore options"
+                  >
+                    Compacted
+                  </button>
+                ) : null}
+                {showDisconnectChip && (
+                  <button
+                    type="button"
+                    data-testid="host-disconnect-chip"
+                    onClick={() => (onOpenSettings ? onOpenSettings() : onOpenModelSheet?.())}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-dashed border-amber-400/70 dark:border-amber-700/70 text-[10px] sm:text-[11px] font-bold tracking-normal sm:tracking-wide shrink-0"
+                    title={runnerReason || "Host runner is unreachable — open Settings"}
+                    aria-label="Host disconnected — open Settings"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#f59e0b] inline-block shrink-0" />
+                    <span className="hidden min-[420px]:inline">
+                      HOST DISCONNECTED · OPEN SETTINGS
+                    </span>
+                    <span className="min-[420px]:hidden">DISCONNECTED</span>
+                    <span className="sr-only">HOST DISCONNECTED</span>
+                  </button>
+                )}
+
+                {/* Phase strip (inline inside 36px Row 2; unmounts when settled/idle) */}
+                {hasPhaseStrip && (
+                  <NowLineBar
+                    variant="strip"
+                    showWhenSettled={false}
+                    hasRunTurn={hasRunTurn}
+                    isStreaming={isTurnLive}
+                    streamStatus={streamStatus}
+                    status={lastRunAssistant?.status ?? null}
+                    taskStatus={activeTask?.status ?? null}
+                    isStopped={lastRunAssistant?.isStopped}
+                    hasOutcome={hasOutcome}
+                    traces={activeTraces}
+                    startedAtMs={effectiveStartedAtMs}
+                    lastActivityAtMs={effectiveLastActivityAtMs}
+                    stallState={stallState}
+                    liveness={threadLiveness}
+                    builderActivity={effectiveBuilderActivity}
+                    totalDurationMs={lastRunAssistant?.durationMs ?? settledTaskDurationMs}
+                    outputTokens={lastRunAssistant?.outputTokens}
+                    roundGenerationMs={lastRunAssistant?.roundGenerationMs}
+                    liveTokPerSec={liveTokPerSec}
+                  />
+                )}
+              </div>
             );
           })()}
 
@@ -3368,13 +3437,127 @@ export function ChatStream({
               onTouchEnd={handleContainerTouchEnd}
               onTouchCancel={handleContainerTouchEnd}
               data-scroll-container="true"
-              className="flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
+              className="chat-scroll-fade flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
             >
               <div className="chat-track max-w-[840px] w-full mx-auto space-y-5 pb-16 sm:pb-20">
-                {unifiedMessages.length === 0 && (
-                  <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
-                    <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
-                      <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+              {unifiedMessages.length === 0 && (
+                <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
+                  <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
+                    <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
+                    {isTemporary ? "Temporary chat" : "Start an autonomous session"}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                    {isTemporary
+                      ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
+                      : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
+                  </p>
+                  {onToggleTemporary && (
+                    <button
+                      type="button"
+                      data-testid="temp-mode-toggle"
+                      aria-pressed={isTemporary}
+                      onClick={() => onToggleTemporary(!isTemporary)}
+                      style={
+                        isTemporary
+                          ? {
+                              borderColor: "var(--accent-violet-temp)",
+                              color: "var(--accent-violet-temp)",
+                              backgroundColor:
+                                "color-mix(in oklab, var(--accent-violet-temp) 14%, transparent)",
+                            }
+                          : undefined
+                      }
+                      className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
+                        isTemporary
+                          ? ""
+                          : "border-dashed border-stone-400 dark:border-[#262626] bg-transparent text-stone-700 dark:text-[#9ca3af] hover:bg-stone-100 dark:hover:bg-[#111111]"
+                      }`}
+                    >
+                      <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>
+                        {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {unifiedMessages.map((m, idx) => {
+                const isStreamingMsg = Boolean(
+                  m.status === "streaming" ||
+                  (isLoading && m.id === activeAssistantMsgIdRef.current)
+                );
+                const isTaskHost = idx === lastLinkedTaskMsgIndex;
+                return (
+                  <ChatMessageItem
+                    key={m.id}
+                    message={m}
+                    idx={idx}
+                    copiedMessageId={copiedMessageId === m.id ? m.id : null}
+                    lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
+                    lastAssistantIndex={lastAssistantIndex}
+                    activeTask={isTaskHost ? activeTask : null}
+                    builderActivity={isTaskHost ? effectiveBuilderActivity : null}
+                    liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
+                    liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
+                    isLoading={isLoading}
+                    isStoppingTask={isTaskHost ? isStoppingTask : false}
+                    activeAssistantMsgId={activeAssistantMsgIdRef.current}
+                    completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
+                    expandedTraces={expandedTraces}
+                    expandedProofs={expandedProofs}
+                    hasResolvedDetachedTurn={hasResolvedDetachedTurn && idx === lastAssistantIndex}
+                    activeModel={activeModel}
+                    onPreviewImage={setPreviewModalImage}
+                    onCopyToClipboard={copyToClipboard}
+                    onRetry={handleRetry}
+                    onToggleProof={toggleProof}
+                    onToggleTraces={toggleTraces}
+                    onStopTask={onStopTask}
+                    onRunControlAction={handleRunControlAction}
+                    onDeployRun={onDeployRun}
+                    onOpenCanvasDiff={handleOpenCanvasDiff}
+                  />
+                );
+              })}
+
+              {/* Single stream fallback when liveTurnTraces arrived before an assistant
+                  message exists in messages (e.g. severed stream before assistant row lands).
+                  Never duplicates traces already rendered on the tail assistant message. */}
+              {liveTurnTraces.length > 0 &&
+                !unifiedMessages.some(
+                  (m) =>
+                    m.role === "assistant" &&
+                    (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
+                ) && (
+                  <div className="w-full max-w-[840px]">
+                    <ActivityTimeline
+                      traces={liveTurnTraces}
+                      isStreaming={isTurnLive}
+                      onOpenCanvasDiff={handleOpenCanvasDiff}
+                    />
+                  </div>
+                )}
+
+              {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
+              {browserHandoff && !showBrowserLivePanel && (
+                <div
+                  data-testid="browser-handoff-banner"
+                  className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-stone-50 dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0"
+                      />
+                      <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                        {browserHandoff.code === "OWNER_TAKEOVER"
+                          ? "You're in control"
+                          : "Paused for you"}
+                      </div>
                     </div>
                     <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
                       {isTemporary ? "Temporary chat" : "Start an autonomous session"}
@@ -3654,343 +3837,81 @@ export function ChatStream({
             )}
           </div>
 
-          {/* Docked Material 3 Single Input Bar matching Item 3, 4, 5, 6 & Mockup 1 & 4 */}
-          <div className="sticky bottom-0 z-20 p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white/95 dark:bg-black/95 border-t border-slate-200/80 dark:border-zinc-800 backdrop-blur-md">
-            {/* Single-surface Browser Dock Pill (auto-hides on non-browser threads and when surface is open) */}
-            {(() => {
-              const pendingBrowserApprovals = hostApprovals.filter(
+          {/* PR1 Unified Composer — one component (Queue/Steer/Send always visible, browser globe idle, strip only live/tainted/takeover) */}
+          {(() => {
+            const pendingBrowserApprovals = hostApprovals.filter(
+              (a) =>
+                String(a.tool || "").startsWith("browser_") &&
+                a.status === "pending" &&
+                (!a.expiresAt || a.expiresAt > Date.now())
+            );
+            const isLiveBrowserTurn = Boolean(
+              isTurnLive && liveTurnTraces.some((t) => String(t.tool || "").startsWith("browser_"))
+            );
+            const isBrowserTainted = Boolean(
+              hostApprovals.some(
                 (a) =>
-                  String(a.tool || "").startsWith("browser_") &&
+                  a.webContentTainted === true &&
                   a.status === "pending" &&
                   (!a.expiresAt || a.expiresAt > Date.now())
-              );
-              const isLiveBrowserTurn = Boolean(
-                isTurnLive &&
-                liveTurnTraces.some((t) => String(t.tool || "").startsWith("browser_"))
-              );
-              const hasAnyBrowserTrace = Boolean(
-                isLiveBrowserTurn ||
-                messages.some((m) =>
-                  (m.traces || []).some((t) => String(t.tool || "").startsWith("browser_"))
-                )
-              );
-              const hasBrowserPresence = Boolean(
-                !activeSimulation &&
-                hostAccess &&
-                browserEnabled &&
-                (browserHandoff || pendingBrowserApprovals.length > 0 || hasAnyBrowserTrace)
-              );
-              const activeBrowserUrl =
-                pendingBrowserApprovals[0]?.targetUrl ||
-                pendingBrowserApprovals[0]?.args?.url ||
-                browserHandoff?.url ||
-                null;
-              return (
-                <BrowserDockPill
-                  visible={hasBrowserPresence}
-                  isOpen={showBrowserLivePanel}
-                  isActing={isLiveBrowserTurn}
-                  pendingApprovalCount={pendingBrowserApprovals.length}
-                  handoff={browserHandoff}
-                  activeUrl={activeBrowserUrl}
-                  profileMode={browserProfileMode}
-                  onOpen={() => setShowBrowserLivePanel(true)}
-                />
-              );
-            })()}
-            {/* CHAT-STEER: Pending Steer indicator above composer */}
-            {pendingSteers.length > 0 && (
-              <div
-                data-testid="chat-steer-pending-deck"
-                className="flex items-center gap-2 pb-2 mb-2 border-b border-stone-200 dark:border-white/[0.10] max-w-[840px] mx-auto"
-              >
-                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0 uppercase tracking-wider flex items-center gap-1">
-                  <span>Steer pending ({pendingSteers.length}):</span>
-                </span>
-                <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-none">
-                  {pendingSteers.map((st, idx) => (
-                    <div
-                      key={idx}
-                      data-testid="chat-steer-pending-chip"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium text-emerald-950 dark:text-emerald-200 shrink-0 max-w-[280px]"
-                    >
-                      <span className="truncate" title={st}>
-                        {st}
-                      </span>
-                      <span className="text-[9px] text-emerald-700 dark:text-emerald-300 italic shrink-0">
-                        (lands at next step)
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Remove steer item ${idx + 1}`}
-                        onClick={() => {
-                          setPendingSteers((prev) => prev.filter((_, i) => i !== idx));
-                        }}
-                        className="p-0.5 rounded-full hover:bg-emerald-200 dark:hover:bg-emerald-800 text-emerald-600 dark:text-emerald-400 hover:text-emerald-950 transition-colors"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  data-testid="chat-steer-clear-all"
-                  onClick={() => {
-                    setPendingSteers([]);
-                  }}
-                  className="text-[11px] text-slate-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 underline shrink-0 px-1"
-                >
-                  Clear all
-                </button>
-              </div>
-            )}
-
-            {/* CHAT-QUEUE: Queue Chips above composer with per-item × and clear all */}
-            {queueItems.length > 0 && (
-              <div
-                data-testid="chat-queue-deck"
-                className="flex items-center gap-2 pb-2 mb-2 border-b border-slate-100 dark:border-zinc-850 max-w-[840px] mx-auto"
-              >
-                <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 shrink-0 uppercase tracking-wider flex items-center gap-1">
-                  <span>Queue ({queueItems.length}):</span>
-                </span>
-                <div className="flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-none">
-                  {queueItems.map((item, idx) => (
-                    <div
-                      key={item.id}
-                      data-testid="chat-queue-chip"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium text-emerald-950 dark:text-emerald-200 shrink-0 max-w-[220px]"
-                    >
-                      <span className="truncate" title={item.text}>
-                        {idx + 1}. {item.text}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Remove queued item ${idx + 1}`}
-                        onClick={() => {
-                          if (chatQueueRef.current) {
-                            chatQueueRef.current.remove(item.id);
-                            setQueueItems(chatQueueRef.current.items());
-                          }
-                        }}
-                        className="p-0.5 rounded-full hover:bg-emerald-200 dark:hover:bg-emerald-800 text-emerald-600 dark:text-emerald-400 hover:text-emerald-950 transition-colors"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  data-testid="chat-queue-clear-all"
-                  onClick={() => {
-                    if (chatQueueRef.current) {
-                      chatQueueRef.current.clearAll();
-                      setQueueItems([]);
-                    }
-                  }}
-                  className="text-[11px] text-slate-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 underline shrink-0 px-1"
-                >
-                  Clear all
-                </button>
-              </div>
-            )}
-
-            {/* Attachment Chips above input */}
-            {attachedFiles.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pb-2.5 mb-2 border-b border-slate-100 dark:border-zinc-850 max-w-[840px] mx-auto">
-                {attachedFiles.map((att) => (
-                  <div
-                    key={att.id}
-                    className="group relative flex items-center gap-1.5 p-1.5 pr-2.5 rounded-xl bg-slate-100 dark:bg-zinc-850 border border-slate-200 dark:border-zinc-700 text-xs shadow-xs"
-                  >
-                    {att.isImage && att.previewUrl ? (
-                      <NextImage
-                        src={att.previewUrl}
-                        alt={att.name}
-                        width={24}
-                        height={24}
-                        unoptimized
-                        className="h-6 w-6 rounded-lg object-cover border border-slate-200 dark:border-zinc-700"
-                      />
-                    ) : (
-                      <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    )}
-                    <div className="flex flex-col">
-                      <span className="max-w-[130px] truncate font-medium text-[11px] text-slate-800 dark:text-zinc-200">
-                        {att.name}
-                      </span>
-                      <span className="text-[9px] text-slate-600 dark:text-zinc-400 font-mono">
-                        {formatFileSize(att.size)}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveAttachment(att.id)}
-                      className="p-1 rounded-md hover:bg-slate-200 dark:hover:bg-zinc-700 text-slate-600 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors ml-1"
-                      title="Remove file"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* #139: in-place /compact command feedback (tokens before -> after
-            on success, refusal/error text on failure). Composer text stays
-            intact on failure so the user can retry. */}
-            {compactCommandNotice && (
-              <div
-                data-testid="compact-command-notice"
-                className="mb-2 max-w-[840px] mx-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-xs font-medium"
-              >
-                <span>{compactCommandNotice}</span>
-              </div>
-            )}
-
-            {/* Unified Two-Deck Composer Card */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSend();
-              }}
-              className="max-w-[840px] mx-auto rounded-2xl bg-white dark:bg-[#111116] border border-stone-200 dark:border-white/[0.11] surface-card p-3 transition-all focus-within:ring-2 focus-within:ring-emerald-500/25 focus-within:border-emerald-500"
-            >
-              {/* Top Deck: Auto-expanding Textarea */}
-              <textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  if (e.target.style) {
-                    e.target.style.height = "auto";
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+              )
+            );
+            const browserAvailable = Boolean(!activeSimulation && hostAccess && browserEnabled);
+            const activeBrowserUrl =
+              pendingBrowserApprovals[0]?.targetUrl ||
+              pendingBrowserApprovals[0]?.args?.url ||
+              browserHandoff?.url ||
+              null;
+            return (
+              <UnifiedComposer
+                input={input}
+                onInputChange={setInput}
+                onKeyDown={handleKeyDown}
+                onSubmit={handleSend}
+                onStop={handleStop}
+                textareaRef={textareaRef}
+                fileInputRef={fileInputRef}
+                placeholder={placeholder}
+                isGeneratingOrRunning={isGeneratingOrRunning}
+                isSubmittingSteer={isSubmittingSteer}
+                midTurnAction={midTurnAction}
+                onSelectMidTurnAction={handleSelectMidTurnAction}
+                composerMode={composerMode}
+                autoDeployOnGreen={autoDeployOnGreen}
+                onAutoDeployChange={setAutoDeployOnGreen}
+                pendingSteers={pendingSteers}
+                onRemovePendingSteer={(idx) =>
+                  setPendingSteers((prev) => prev.filter((_, i) => i !== idx))
+                }
+                onClearPendingSteers={() => setPendingSteers([])}
+                queueItems={queueItems}
+                onRemoveQueueItem={(id) => {
+                  if (chatQueueRef.current) {
+                    chatQueueRef.current.remove(id);
+                    setQueueItems(chatQueueRef.current.items());
                   }
                 }}
-                onKeyDown={handleKeyDown}
-                rows={1}
-                placeholder={placeholder || "Describe the engineering task…"}
-                className="w-full bg-transparent border-0 focus:outline-none focus:ring-0 text-[15px] sm:text-sm text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-400 resize-none px-1.5 py-1 leading-relaxed min-h-[46px] sm:min-h-[72px] max-h-[140px]"
+                onClearQueue={() => {
+                  if (chatQueueRef.current) {
+                    chatQueueRef.current.clearAll();
+                    setQueueItems([]);
+                  }
+                }}
+                attachedFiles={attachedFiles}
+                onRemoveAttachment={handleRemoveAttachment}
+                compactCommandNotice={compactCommandNotice}
+                browserAvailable={browserAvailable}
+                browserPanelOpen={showBrowserLivePanel}
+                browserIsActing={isLiveBrowserTurn}
+                browserIsTainted={isBrowserTainted}
+                browserPendingApprovalCount={pendingBrowserApprovals.length}
+                browserHandoff={browserHandoff}
+                browserActiveUrl={activeBrowserUrl}
+                browserProfileMode={browserProfileMode}
+                onOpenBrowser={() => setShowBrowserLivePanel(true)}
               />
-
-              {/* Bottom Deck: Controls Bar */}
-              <div className="flex items-center justify-between pt-2 mt-1 border-t border-stone-200/70 dark:border-white/[0.08]">
-                {/* Paperclip Button on left */}
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-9 w-9 rounded-full text-zinc-600 hover:text-emerald-700 dark:text-zinc-400 dark:hover:text-emerald-400 hover:bg-stone-200/60 dark:hover:bg-white/[0.08] transition-colors shrink-0 flex items-center justify-center"
-                  title="Attach files (image/*,.pdf,.md,.txt,.drawio,.xml,.json,.csv)"
-                  aria-label="Attach files"
-                >
-                  <Paperclip className="h-4.5 w-4.5 rotate-45" />
-                </button>
-
-                <div className="flex items-center gap-2">
-                  {/* Mid-Turn Action Selector (Queue vs Steer) when turn is active */}
-                  {isGeneratingOrRunning && (
-                    <div
-                      role="radiogroup"
-                      aria-label="Mid-Turn Action Selector"
-                      className="inline-flex rounded-full p-0.5 bg-stone-200/70 dark:bg-[#1f1f28] text-[11px] font-medium select-none"
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={midTurnAction === "queue"}
-                        onClick={() => handleSelectMidTurnAction("queue")}
-                        className={`px-2.5 py-0.5 rounded-full transition-all ${
-                          midTurnAction === "queue"
-                            ? "bg-white dark:bg-[#0e0e12] text-emerald-700 dark:text-emerald-300 font-semibold shadow-xs"
-                            : "text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
-                        }`}
-                      >
-                        Queue
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={midTurnAction === "steer"}
-                        onClick={() => handleSelectMidTurnAction("steer")}
-                        className={`px-2.5 py-0.5 rounded-full transition-all ${
-                          midTurnAction === "steer"
-                            ? "bg-white dark:bg-[#0e0e12] text-emerald-800 dark:text-emerald-300 font-semibold shadow-xs"
-                            : "text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-200"
-                        }`}
-                      >
-                        Steer
-                      </button>
-                    </div>
-                  )}
-
-                  {/* uir-0: the Chat|Build composer toggle is removed (owner ruling).
-                  Build stays reachable via the /build prefix and the Builds view;
-                  the dispatch check (composerMode === "build" || isBuildPrefix)
-                  is unchanged. The auto-deploy opt-in now also appears when the
-                  draft itself starts with the /build prefix. */}
-                  {(composerMode === "build" ||
-                    input.trim().toLowerCase().startsWith("/build ")) && (
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-stone-600 dark:text-stone-400 cursor-pointer select-none px-1">
-                      <input
-                        type="checkbox"
-                        checked={autoDeployOnGreen}
-                        onChange={(e) => setAutoDeployOnGreen(e.target.checked)}
-                        className="rounded border-stone-300 dark:border-white/[0.16] text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5"
-                      />
-                      <span className="hidden sm:inline">Auto-Deploy on Green Gate</span>
-                      <span className="sm:hidden">Auto-Deploy</span>
-                    </label>
-                  )}
-
-                  {/* Action Buttons Deck */}
-                  {isGeneratingOrRunning && (
-                    <button
-                      type="button"
-                      onClick={handleStop}
-                      data-testid="stop-button"
-                      className="h-10 w-10 rounded-xl bg-stone-900 dark:bg-stone-100 hover:bg-black dark:hover:bg-white text-white dark:text-stone-950 flex items-center justify-center shadow-xs active:scale-95 transition-all shrink-0"
-                      title="Stop generation / halt workers"
-                      aria-label="Stop generation"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current stroke-none" />
-                    </button>
-                  )}
-
-                  {/* Send Button: Always visible and enabled whenever input text is present, even during an active run */}
-                  {(!isGeneratingOrRunning || input.trim().length > 0) && (
-                    <button
-                      type="submit"
-                      disabled={isSubmittingSteer || (!input.trim() && attachedFiles.length === 0)}
-                      data-testid="send-button"
-                      className={`h-10 w-10 rounded-xl flex items-center justify-center shadow-xs active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-all shrink-0 ${
-                        isGeneratingOrRunning && midTurnAction === "steer"
-                          ? "bg-emerald-600 hover:bg-emerald-500 text-white dark:bg-emerald-400 dark:hover:bg-emerald-300 dark:text-black"
-                          : "bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black"
-                      }`}
-                      title={
-                        isGeneratingOrRunning
-                          ? midTurnAction === "steer"
-                            ? "Submit steer to current turn"
-                            : "Enqueue message for after turn"
-                          : "Send message"
-                      }
-                      aria-label={
-                        isGeneratingOrRunning
-                          ? midTurnAction === "steer"
-                            ? "Submit steer"
-                            : "Enqueue message"
-                          : "Send message"
-                      }
-                    >
-                      <Send className="h-4 w-4 fill-current ml-0.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </form>
-          </div>
+            );
+          })()}
         </div>
         <BrowserLivePanel
           open={showBrowserLivePanel}

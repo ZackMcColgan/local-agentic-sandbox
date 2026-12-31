@@ -42,12 +42,13 @@ describe("Board #59: single-emerald accent enforcement", () => {
     assert.ok(src.includes("border-emerald-500/40"), "live card border uses approved emerald");
   });
 
-  it("ChatStream.tsx carries no cyan or sky accent classes", () => {
+  it("ChatStream.tsx and UnifiedComposer.tsx carry no cyan or sky accent classes", () => {
     const src = read("ChatStream.tsx");
-    const hits = src.match(BANNED_ACCENTS) ?? [];
-    assert.equal(hits.length, 0, `ChatStream banned accents: ${hits.join(", ")}`);
+    const composerSrc = read("UnifiedComposer.tsx");
+    const hits = (src + "\n" + composerSrc).match(BANNED_ACCENTS) ?? [];
+    assert.equal(hits.length, 0, `ChatStream/UnifiedComposer banned accents: ${hits.join(", ")}`);
     assert.ok(
-      src.includes("bg-emerald-600 hover:bg-emerald-500 text-white"),
+      composerSrc.includes("bg-emerald-600 hover:bg-emerald-500 text-white"),
       "steer send button uses approved emerald"
     );
   });

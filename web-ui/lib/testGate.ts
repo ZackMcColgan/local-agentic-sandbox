@@ -1302,11 +1302,14 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/uirChatTextFixes.test.ts"],
   },
   // Board parity PR1 (FINAL-DESIGN): header composition + context meter
-  // format/geometry + composer/send geometry in ChatStream, formatContextK
+  // format/geometry + composer/send geometry in ChatStream/UnifiedComposer, formatContextK
   // in tokenEconomics
   {
-    match: (p) => p.includes("components/ChatStream") || p.includes("lib/tokenEconomics"),
-    tests: ["tests/parityHeaderComposer.test.ts"],
+    match: (p) =>
+      p.includes("components/ChatStream") ||
+      p.includes("components/UnifiedComposer") ||
+      p.includes("lib/tokenEconomics"),
+    tests: ["tests/parityHeaderComposer.test.ts", "tests/uiShellDeclutter.test.ts"],
   },
   // Board parity PR2 (FINAL-DESIGN): chat surfaces — brief bubble, thinking
   // card, live trace rows, RUNNING pill, activity header details

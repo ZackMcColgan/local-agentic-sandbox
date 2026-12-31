@@ -5,12 +5,14 @@ import path from "node:path";
 import { formatContextK } from "../lib/tokenEconomics";
 
 const chatStreamPath = path.join(process.cwd(), "components", "ChatStream.tsx");
+const composerPath = path.join(process.cwd(), "components", "UnifiedComposer.tsx");
 const src = fs.readFileSync(chatStreamPath, "utf8");
+const composerSrc = fs.readFileSync(composerPath, "utf8");
 
-function segment(startMarker: string, length = 1600): string {
-  const i = src.indexOf(startMarker);
+function segment(startMarker: string, length = 1600, source = src): string {
+  const i = source.indexOf(startMarker);
   assert.ok(i >= 0, `marker present: ${startMarker}`);
-  return src.slice(i, i + length);
+  return source.slice(i, i + length);
 }
 
 describe("parity PR1 — context meter format (board: one decimal, 72.4K style)", () => {
@@ -82,14 +84,15 @@ describe("parity PR1 — header composition (UI-019 + board header note)", () =>
 });
 
 describe("parity PR1 — composer (geometry + emerald send button)", () => {
-  it("composer card uses the dark surface color and 16px radius in dark mode", () => {
-    const form = segment("<form", 600);
-    assert.ok(form.includes("dark:bg-[#111116]"), "composer bg is #111116");
+  it("composer card uses the PR1 #111111 surface color, #262626 hairline, and 16px radius in dark mode", () => {
+    const form = segment("<form", 600, composerSrc);
+    assert.ok(form.includes("dark:bg-[#111111]"), "composer bg is #111111");
+    assert.ok(form.includes("dark:border-[#262626]"), "composer border is #262626");
     assert.ok(form.includes("rounded-2xl"), "composer radius is 16px");
   });
 
   it("send button is a 40px emerald square with radius 12", () => {
-    const send = segment('data-testid="send-button"', 700);
+    const send = segment('data-testid="send-button"', 700, composerSrc);
     assert.ok(send.includes("h-10 w-10"), "send button is 40x40");
     assert.ok(send.includes("rounded-xl"), "send button radius is 12px");
     assert.ok(send.includes("dark:bg-emerald-500"), "send button is solid emerald");

@@ -24,6 +24,7 @@
   /* 3. Borders & Dividers (Crisp 1px warm stone hairlines) */
   --border-subtle: #f5f5f4; /* stone-100 */
   --border-default: #e7e5e4; /* stone-200 */
+  --border-hairline: #e5e7eb;
   --border-strong: #d6d3d1; /* stone-300 */
   --border-focus: #059669; /* emerald-600 */
 
@@ -33,6 +34,12 @@
   --brand-soft-bg: #ecfdf5; /* emerald-50 */
   --brand-soft-border: #6ee7b7; /* emerald-300 */
   --brand-soft-text: #065f46; /* emerald-800 */
+
+  /* Canonical PR1 Accent Tokens */
+  --accent-emerald: #059669;
+  --accent-amber: #d97706;
+  --accent-coral: #e11d48;
+  --accent-violet-temp: #7c3aed; /* Temporary mode ONLY */
 
   /* 5. User Message Bubble Accent (Emerald-Tinted Paper) */
   --user-bubble-bg: rgba(236, 253, 245, 0.8);
@@ -79,37 +86,44 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 1. Surfaces (True OLED Black + Elevated Dark Surfaces) */
+  /* 1. Surfaces (True OLED Black + Minimal Hairline Elevation — no boxitis) */
   --bg-canvas: #000000; /* OLED true black: pixels off */
-  --bg-surface-1: #0e0e12; /* primary dark panel */
-  --bg-surface-2: #15151b; /* elevated card surface */
-  --bg-surface-3: #1f1f28; /* interactive pill / hover */
-  --bg-glass: rgba(0, 0, 0, 0.84);
-  --bg-composer: #111116;
+  --bg-surface-1: #111111; /* cards & primary panel */
+  --bg-surface-2: #181818; /* elevated surface */
+  --bg-surface-3: #222222; /* interactive pill / hover */
+  --bg-glass: rgba(0, 0, 0, 0.88);
+  --bg-composer: #111111;
 
-  /* 2. Typography (Warm Ivory + High-Contrast Stone) */
-  --text-primary: #fafaf9; /* stone-50 (19.6:1 on black) */
-  --text-secondary: #d6d3d1; /* stone-300 (13.4:1 on black) */
-  --text-muted: #a8a29e; /* stone-400 (8.1:1 on black, meets dark text floor) */
+  /* 2. Typography (PR1 dark ink ramp) */
+  --text-primary: #e5e7eb;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
   --text-on-brand: #000000; /* black text on emerald */
 
-  /* 3. Borders & Dividers (Luminous hairline borders) */
+  /* 3. Borders & Dividers (Crisp 1px #262626 hairlines) */
   --border-subtle: rgba(255, 255, 255, 0.06);
-  --border-default: rgba(255, 255, 255, 0.11);
-  --border-strong: rgba(255, 255, 255, 0.2);
-  --border-focus: #10b981; /* emerald-500 */
+  --border-default: #262626;
+  --border-hairline: #262626;
+  --border-strong: #333333;
+  --border-focus: #10b981; /* emerald */
 
   /* 4. Primary Brand & Execution Accent (Emerald) */
-  --brand-primary: #10b981; /* emerald-500 */
+  --brand-primary: #10b981; /* emerald */
   --brand-primary-hover: #34d399; /* emerald-400 */
   --brand-soft-bg: rgba(16, 185, 129, 0.14);
   --brand-soft-border: rgba(16, 185, 129, 0.34);
   --brand-soft-text: #6ee7b7; /* emerald-300 */
 
-  /* 5. User Message Bubble Accent (#101f17 deep emerald tint) */
-  --user-bubble-bg: #101f17;
-  --user-bubble-border: rgba(16, 185, 129, 0.24);
-  --user-bubble-text: #e5e7eb;
+  /* Canonical PR1 Accent Tokens */
+  --accent-emerald: #10b981;
+  --accent-amber: #f59e0b; /* gates, approvals, disconnect */
+  --accent-coral: #f87171; /* compaction tick, danger, errors */
+  --accent-violet-temp: #a78bfa; /* temporary mode ONLY */
+
+  /* 5. User Message Bubble Accent (Emerald-Tinted Glass) */
+  --user-bubble-bg: rgba(16, 185, 129, 0.12);
+  --user-bubble-border: rgba(16, 185, 129, 0.28);
+  --user-bubble-text: #d1fae5;
 
   /* 6. Semantic Status Tokens */
   --status-success-bg: rgba(52, 211, 153, 0.12);
@@ -128,14 +142,14 @@
   --status-warning-dot: #f59e0b;
 
   --status-danger-bg: rgba(248, 113, 113, 0.12);
-  --status-danger-border: rgba(248, 113, 113, 0.35);
-  --status-danger-text: #fca5a5;
+  --status-danger-border: rgba(248, 113, 113, 0.28);
+  --status-danger-text: #f87171;
   --status-danger-dot: #f87171;
 
   /* 7. Code & Diff Surfaces */
   --code-bg: #000000;
-  --code-header-bg: #15151b;
-  --code-border: rgba(255, 255, 255, 0.11);
+  --code-header-bg: #181818;
+  --code-border: #262626;
   --diff-add-bg: rgba(52, 211, 153, 0.16);
   --diff-add-text: #6ee7b7;
   --diff-del-bg: rgba(251, 113, 133, 0.16);
@@ -161,7 +175,8 @@
   --chat-column-max: 840px; /* Prevents ultrawide 3056px bubble split! */
   --inspector-width: 430px; /* Contextual right drawer on desktop, permanent split on ultrawide */
   --inspector-width-ultrawide: 540px;
-  --header-height: 52px;
+  --header-height: 48px;
+  --header-row2-height: 36px;
 
   /* Radii */
   --radius-xs: 6px;
@@ -650,7 +665,7 @@ pre,
     height: 48px;
   }
   .chat-scroll-area {
-    padding: 14px 12px 20px;
+    padding: 12px 12px 20px;
   }
   .composer-dock {
     padding: 8px 10px;
