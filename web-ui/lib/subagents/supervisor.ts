@@ -69,10 +69,10 @@ import { SelfDeployPipeline } from "../deploy/selfDeploy";
 import { notify } from "../notifications";
 import {
   createAgentStreamEmitter,
-  runAgentLoop,
   type AgentLoopOptions,
   type AgentRunResult,
 } from "../agent/loop";
+import { runPiHostTurn } from "../agent/piTurnRunner";
 import type { AgentModelClient } from "../agent/modelClient";
 import {
   handleLiveTurnChunkBudget,
@@ -257,7 +257,7 @@ export function dispatchTaskExecutor(
     onPersist: options?.onPersist,
   });
 
-  const agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
+  const _agentOptions: Partial<Omit<AgentLoopOptions, "worktreeRoot" | "taskGoal">> = {
     taskId: task.taskId,
     scope: task.scope,
     hostAccess: task.hostAccess,
@@ -296,14 +296,41 @@ export function dispatchTaskExecutor(
     ...(options?.agentOptions || {}),
   };
 
+  // PR-F: FULL CUTOVER — every task (HOST, WORKTREE, chat, browser, board, subagent)
+  // drives turns through the host-bridge Pi worker. No legacy loop, no flag.
   return {
     mode: "direct",
     isDirect: true,
     runDirect: () =>
-      runAgentLoop({
-        ...agentOptions,
-        worktreeRoot: cwd,
-        taskGoal: goal,
+      runPiHostTurn({
+        runId: task.taskId,
+        threadId: task.threadId || task.taskId,
+        prompt: goal,
+        worktreePath: cwd,
+        model: options?.model,
+        inMemory: true,
+        approvalPolicy: "manual",
+        signal: options?.signal,
+        env: options?.env,
+        timeoutMs: options?.agentOptions?.maxTurns
+          ? Math.max(120_000, options.agentOptions.maxTurns * 120_000)
+          : 1_800_000,
+        ...(options?.onUsage
+          ? {
+              onUsage: (usage) => {
+                options.onUsage?.({
+                  role: "builder",
+                  promptTokens: usage.promptTokens,
+                  outputTokens: usage.completionTokens,
+                  cachedTokens: usage.cachedTokens,
+                  compactions: usage.compactions,
+                  durationMs: 0,
+                  model: usage.model || options.model || "unknown",
+                });
+              },
+            }
+          : {}),
+        onEvent,
       }),
   };
 }
