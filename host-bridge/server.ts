@@ -30,6 +30,7 @@ import {
   type BrowserRequestPolicy,
 } from "./browserManager";
 import type { BrowserProfileMode, LiveInputEvent } from "./browserWorker";
+import { withDefaultLocalHostAllowlist } from "./ssrfGuard";
 import {
   executeGitVerb,
   resolveDefaultGitOpsLogPath,
@@ -148,31 +149,27 @@ export function createHostServer(options: HostServerOptions = {}) {
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
 
-  // Owner-approved local host allowlist: options > env > host-settings.json localHostAllowlist.
-  let localHostAllowlist: readonly string[] = options.browserLocalHostAllowlist ?? [];
-  if (localHostAllowlist.length === 0) {
+  // Owner-approved local host allowlist: options > env > host-settings.json localHostAllowlist,
+  // plus seeded local hosts. Approval is HOST-LEVEL (every port on an approved host).
+  let localHostAllowlist: readonly string[] = withDefaultLocalHostAllowlist(
+    options.browserLocalHostAllowlist ?? []
+  );
+  if (options.browserLocalHostAllowlist && options.browserLocalHostAllowlist.length === 0) {
     const envRaw = process.env.HOST_RUNNER_LOCAL_HOST_ALLOWLIST_ENTRIES;
     if (typeof envRaw === "string" && envRaw.trim()) {
-      localHostAllowlist = envRaw
-        .split(",")
-        .map((e) => e.trim())
-        .filter(Boolean);
+      localHostAllowlist = withDefaultLocalHostAllowlist(envRaw.split(",").map((e) => e.trim()));
     }
   }
-  if (localHostAllowlist.length === 0) {
-    const settingsDir = process.env.STRATA_SETTINGS_DIR;
-    if (settingsDir) {
-      const settingsPath = path.join(settingsDir, "host-settings.json");
-      if (fs.existsSync(settingsPath)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-          if (Array.isArray(parsed.localHostAllowlist)) {
-            localHostAllowlist = parsed.localHostAllowlist
-              .map((e: unknown) => String(e).trim())
-              .filter(Boolean);
-          }
-        } catch {}
-      }
+  const settingsDir = process.env.STRATA_SETTINGS_DIR;
+  if (settingsDir) {
+    const settingsPath = path.join(settingsDir, "host-settings.json");
+    if (fs.existsSync(settingsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+        if (Array.isArray(parsed.localHostAllowlist)) {
+          localHostAllowlist = withDefaultLocalHostAllowlist(parsed.localHostAllowlist);
+        }
+      } catch {}
     }
   }
   if (localHostAllowlist.length > 0) {

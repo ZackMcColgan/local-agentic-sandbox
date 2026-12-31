@@ -707,6 +707,8 @@ describe("Browser Lane Rung 3 — Live Dedicated Persistent Profile, Headed Take
         SETTINGS_DIR: process.env.SETTINGS_DIR,
         MCP_SERVER_URL: process.env.MCP_SERVER_URL,
         BROWSER_MCP_URL: process.env.BROWSER_MCP_URL,
+        HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS:
+          process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS,
       };
       process.env.HOST_RUNNER_URL = bridgeUrl;
       process.env.HOST_RUNNER_SHARED_SECRET = TEST_SECRET;
@@ -714,6 +716,9 @@ describe("Browser Lane Rung 3 — Live Dedicated Persistent Profile, Headed Take
       process.env.SETTINGS_DIR = settingsDir;
       process.env.MCP_SERVER_URL = "http://127.0.0.1:1/mcp";
       process.env.BROWSER_MCP_URL = "http://127.0.0.1:1/mcp";
+      // Pre-approve the fixture port so it does not burn the single owner approval
+      // the handoff-pause assertion counts (same pattern as browserLaneRung1.test.ts).
+      process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = String(fixture.port);
       resetHostSettingsCache();
       setHostSettings({
         hostAccessEnabled: true,
