@@ -155,7 +155,7 @@ jobs:
           $SUMMARY
           \`\`\`
           Full HTML report available in the \`coverage-report\` artifact.
-          _Visibility only — not a merge gate._"
+          _Visibility only â€” not a merge gate._"
           gh pr comment ${{ github.event.pull_request.number }} --body "$BODY"
 
   docker-build-and-scout:

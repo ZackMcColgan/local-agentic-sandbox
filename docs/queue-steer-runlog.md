@@ -375,3 +375,4 @@ docs/queue-steer-runlog.md` -> clean.
 ## job-auto-1 (auto-resume attempt 1/2, re-verification) - COMPLETE, nothing left to do
 
 - Verified: web-ui/lib/retryAfter.mjs and web-ui/tests/retryAfter.test.ts present on origin/develop (PR #217/#252 merged). No work remaining; job closed.
+  \=======
