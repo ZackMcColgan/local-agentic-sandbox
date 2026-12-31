@@ -856,7 +856,7 @@ export function NavigationDrawer({
                   {deriveThreadDisplayTitle(confirmDeleteThread.title)}
                 </h3>
                 <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Deleting is permanent and cannot be undone. It removes this session&apos;s
+                  This action is permanent and cannot be undone. It removes this session&apos;s
                   transcript, traces, attachments, and browser-ops entries.
                 </p>
               </div>
