@@ -96,7 +96,7 @@ export function isNormalizedHarnessEvent(value: unknown): value is NormalizedHar
   }
   switch (obj.type) {
     case "run.started":
-      return obj.engine === "legacy" || obj.engine === "pi";
+      return obj.engine === "pi";
     case "delta":
       return typeof obj.text === "string";
     case "tool":

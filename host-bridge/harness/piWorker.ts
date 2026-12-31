@@ -18,6 +18,8 @@ export type PiWorkerCommand =
       prompt: string;
       worktreePath?: string;
       model?: string;
+      inMemory?: boolean;
+      harnessSessionRef?: string;
     }
   | { kind: "approval_response"; approvalId: string; approved: boolean }
   | { kind: "abort"; runId: string }
