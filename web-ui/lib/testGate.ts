@@ -646,6 +646,14 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("lib/board/boardOrchestrator") ||
+      p.includes("lib/board/boardControlStore") ||
+      p.includes("app/api/board/drain") ||
+      p.includes("boardDrainBudgetCap.test.ts"),
+    tests: ["tests/boardDrainBudgetCap.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/board/boardOrchestrator") ||
       p.includes("lib/board/productionDrain") ||
       p.includes("lib/board/boardStore") ||
       p.includes("lib/threads/inAppSupervisor") ||
