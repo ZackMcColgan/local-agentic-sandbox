@@ -1005,6 +1005,7 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("browserPermissionCalm.test.ts") ||
       p.includes("browserUiSingleSurface.test.ts") ||
       p.includes("taintReadOnlyCalm.test.ts") ||
+      p.includes("ssrfHostLevelAllowlist.test.ts") ||
       p.includes("delightRegressions.test.ts"),
     tests: [
       "tests/browserLaneRung1.test.ts",
@@ -1014,6 +1015,7 @@ const MAPPING_RULES: MappingRule[] = [
       "tests/browserPermissionCalm.test.ts",
       "tests/browserUiSingleSurface.test.ts",
       "tests/taintReadOnlyCalm.test.ts",
+      "tests/ssrfHostLevelAllowlist.test.ts",
       "tests/delightRegressions.test.ts",
     ],
   },
