@@ -481,9 +481,14 @@ describe("Owner's rule DOM verification — every task thread renders ActivityTi
       "Completed task thread with prUrl must render PR chip inline beside summary line"
     );
     assert.equal(
-      container.querySelector('[data-testid="activity-timeline"]'),
-      null,
-      "Completed task timeline starts collapsed"
+      Boolean(container.querySelector('[data-testid="timeline-milestone-checklist"]')),
+      true,
+      "Completed task milestone checklist stays visible per owner intent (#352)"
+    );
+    assert.equal(
+      Boolean(container.querySelector('[data-testid="stint-card"]')),
+      false,
+      "Boxed StintCard starts tucked inside collapsed summary line"
     );
     await act(async () => {
       (container.querySelector('[data-testid="turn-summary-toggle"]') as HTMLButtonElement).click();

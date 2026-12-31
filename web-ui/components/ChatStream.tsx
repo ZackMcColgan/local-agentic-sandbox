@@ -178,7 +178,10 @@ export interface UiHostApproval {
   coalescedCount?: number;
   createdAt?: number;
   expiresAt?: number;
-  status: "pending" | "executed" | "denied" | "expired" | "error";
+  timerPaused?: boolean;
+  hardBlocked?: boolean;
+  blockCode?: string;
+  status: "pending" | "executed" | "denied" | "expired" | "error" | "blocked";
   result?: unknown;
   error?: string;
   isSubmitting?: boolean;
@@ -547,7 +550,11 @@ export function ChatStream({
         if (!active || !data?.approvals) return;
         const now = Date.now();
         const unexpired = (data.approvals as UiHostApproval[]).filter(
-          (a) => (!a.expiresAt || a.expiresAt > now) && a.status === "pending"
+          (a) =>
+            a.hardBlocked === true ||
+            a.status === "blocked" ||
+            ((a.timerPaused === true || !a.expiresAt || a.expiresAt > now) &&
+              a.status === "pending")
         );
 
         setHostApprovals((prev) => {
@@ -569,9 +576,12 @@ export function ChatStream({
               ...(typeof app.coalescedCount === "number" && app.coalescedCount > 1
                 ? { coalescedCount: app.coalescedCount }
                 : {}),
+              ...(app.timerPaused === true ? { timerPaused: true } : {}),
+              ...(app.hardBlocked === true ? { hardBlocked: true } : {}),
+              ...(typeof app.blockCode === "string" ? { blockCode: app.blockCode } : {}),
               createdAt: app.createdAt,
               expiresAt: app.expiresAt,
-              status: "pending",
+              status: app.hardBlocked === true || app.status === "blocked" ? "blocked" : "pending",
             };
             if (idx >= 0) {
               merged[idx] = { ...merged[idx], ...uiApp };
@@ -1655,9 +1665,17 @@ export function ChatStream({
                     ...(typeof approval.coalescedCount === "number" && approval.coalescedCount > 1
                       ? { coalescedCount: approval.coalescedCount }
                       : {}),
+                    ...(approval.timerPaused === true ? { timerPaused: true } : {}),
+                    ...(approval.hardBlocked === true ? { hardBlocked: true } : {}),
+                    ...(typeof approval.blockCode === "string"
+                      ? { blockCode: approval.blockCode }
+                      : {}),
                     createdAt: approval.createdAt || Date.now(),
                     expiresAt: approval.expiresAt || Date.now() + 10 * 60 * 1000,
-                    status: "pending",
+                    status:
+                      approval.hardBlocked === true || approval.status === "blocked"
+                        ? "blocked"
+                        : "pending",
                   };
                   if (idx >= 0) {
                     const copy = [...prev];
@@ -3340,294 +3358,301 @@ export function ChatStream({
           )}
 
           {/* Conversation Thread Messages */}
-          <div
-            ref={chatContainerRef}
-            onScroll={handleContainerScroll}
-            onWheel={handleContainerWheel}
-            onTouchStart={handleContainerTouchStart}
-            onTouchMove={handleContainerTouchMove}
-            onTouchEnd={handleContainerTouchEnd}
-            onTouchCancel={handleContainerTouchEnd}
-            data-scroll-container="true"
-            className="flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
-          >
-            <div className="chat-track max-w-[840px] w-full mx-auto space-y-5 pb-16 sm:pb-20">
-              {unifiedMessages.length === 0 && (
-                <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
-                  <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
-                    <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
-                  </div>
-                  <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
-                    {isTemporary ? "Temporary chat" : "Start an autonomous session"}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    {isTemporary
-                      ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
-                      : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
-                  </p>
-                  {onToggleTemporary && (
-                    <button
-                      type="button"
-                      data-testid="temp-mode-toggle"
-                      aria-pressed={isTemporary}
-                      onClick={() => onToggleTemporary(!isTemporary)}
-                      className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
-                        isTemporary
-                          ? "border-amber-500/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200"
-                          : "border-dashed border-stone-400 dark:border-zinc-600 bg-transparent text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900"
-                      }`}
-                    >
-                      <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>
-                        {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {unifiedMessages.map((m, idx) => {
-                const isStreamingMsg = Boolean(
-                  m.status === "streaming" ||
-                  (isLoading && m.id === activeAssistantMsgIdRef.current)
-                );
-                const isTaskHost = idx === lastLinkedTaskMsgIndex;
-                return (
-                  <ChatMessageItem
-                    key={m.id}
-                    message={m}
-                    idx={idx}
-                    copiedMessageId={copiedMessageId === m.id ? m.id : null}
-                    lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
-                    lastAssistantIndex={lastAssistantIndex}
-                    activeTask={isTaskHost ? activeTask : null}
-                    builderActivity={isTaskHost ? effectiveBuilderActivity : null}
-                    liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
-                    liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
-                    isLoading={isLoading}
-                    isStoppingTask={isTaskHost ? isStoppingTask : false}
-                    activeAssistantMsgId={activeAssistantMsgIdRef.current}
-                    completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
-                    expandedTraces={expandedTraces}
-                    expandedProofs={expandedProofs}
-                    hasResolvedDetachedTurn={hasResolvedDetachedTurn && idx === lastAssistantIndex}
-                    activeModel={activeModel}
-                    onPreviewImage={setPreviewModalImage}
-                    onCopyToClipboard={copyToClipboard}
-                    onRetry={handleRetry}
-                    onToggleProof={toggleProof}
-                    onToggleTraces={toggleTraces}
-                    onStopTask={onStopTask}
-                    onRunControlAction={handleRunControlAction}
-                    onDeployRun={onDeployRun}
-                    onOpenCanvasDiff={handleOpenCanvasDiff}
-                  />
-                );
-              })}
-
-              {/* Single stream fallback when liveTurnTraces arrived before an assistant
-                  message exists in messages (e.g. severed stream before assistant row lands).
-                  Never duplicates traces already rendered on the tail assistant message. */}
-              {liveTurnTraces.length > 0 &&
-                !unifiedMessages.some(
-                  (m) =>
-                    m.role === "assistant" &&
-                    (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
-                ) && (
-                  <div className="w-full max-w-[840px]">
-                    <ActivityTimeline
-                      traces={liveTurnTraces}
-                      isStreaming={isTurnLive}
-                      onOpenCanvasDiff={handleOpenCanvasDiff}
-                    />
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <div
+              ref={chatContainerRef}
+              onScroll={handleContainerScroll}
+              onWheel={handleContainerWheel}
+              onTouchStart={handleContainerTouchStart}
+              onTouchMove={handleContainerTouchMove}
+              onTouchEnd={handleContainerTouchEnd}
+              onTouchCancel={handleContainerTouchEnd}
+              data-scroll-container="true"
+              className="flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
+            >
+              <div className="chat-track max-w-[840px] w-full mx-auto space-y-5 pb-16 sm:pb-20">
+                {unifiedMessages.length === 0 && (
+                  <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
+                      <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+                    </div>
+                    <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
+                      {isTemporary ? "Temporary chat" : "Start an autonomous session"}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                      {isTemporary
+                        ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
+                        : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
+                    </p>
+                    {onToggleTemporary && (
+                      <button
+                        type="button"
+                        data-testid="temp-mode-toggle"
+                        aria-pressed={isTemporary}
+                        onClick={() => onToggleTemporary(!isTemporary)}
+                        className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
+                          isTemporary
+                            ? "border-amber-500/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                            : "border-dashed border-stone-400 dark:border-zinc-600 bg-transparent text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900"
+                        }`}
+                      >
+                        <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
 
-              {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
-              {browserHandoff && !showBrowserLivePanel && (
-                <div
-                  data-testid="browser-handoff-banner"
-                  className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-stone-50 dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0"
+                {unifiedMessages.map((m, idx) => {
+                  const isStreamingMsg = Boolean(
+                    m.status === "streaming" ||
+                    (isLoading && m.id === activeAssistantMsgIdRef.current)
+                  );
+                  const isTaskHost = idx === lastLinkedTaskMsgIndex;
+                  return (
+                    <ChatMessageItem
+                      key={m.id}
+                      message={m}
+                      idx={idx}
+                      copiedMessageId={copiedMessageId === m.id ? m.id : null}
+                      lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
+                      lastAssistantIndex={lastAssistantIndex}
+                      activeTask={isTaskHost ? activeTask : null}
+                      builderActivity={isTaskHost ? effectiveBuilderActivity : null}
+                      liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
+                      liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
+                      isLoading={isLoading}
+                      isStoppingTask={isTaskHost ? isStoppingTask : false}
+                      activeAssistantMsgId={activeAssistantMsgIdRef.current}
+                      completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
+                      expandedTraces={expandedTraces}
+                      expandedProofs={expandedProofs}
+                      hasResolvedDetachedTurn={
+                        hasResolvedDetachedTurn && idx === lastAssistantIndex
+                      }
+                      activeModel={activeModel}
+                      onPreviewImage={setPreviewModalImage}
+                      onCopyToClipboard={copyToClipboard}
+                      onRetry={handleRetry}
+                      onToggleProof={toggleProof}
+                      onToggleTraces={toggleTraces}
+                      onStopTask={onStopTask}
+                      onRunControlAction={handleRunControlAction}
+                      onDeployRun={onDeployRun}
+                      onOpenCanvasDiff={handleOpenCanvasDiff}
+                    />
+                  );
+                })}
+
+                {/* Single stream fallback when liveTurnTraces arrived before an assistant
+                  message exists in messages (e.g. severed stream before assistant row lands).
+                  Never duplicates traces already rendered on the tail assistant message. */}
+                {liveTurnTraces.length > 0 &&
+                  !unifiedMessages.some(
+                    (m) =>
+                      m.role === "assistant" &&
+                      (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
+                  ) && (
+                    <div className="w-full max-w-[840px]">
+                      <ActivityTimeline
+                        traces={liveTurnTraces}
+                        isStreaming={isTurnLive}
+                        onOpenCanvasDiff={handleOpenCanvasDiff}
                       />
-                      <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                        {browserHandoff.code === "OWNER_TAKEOVER"
-                          ? "You're in control"
-                          : "Paused for you"}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowBrowserLivePanel(true)}
-                        className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-xs font-semibold transition-colors"
-                      >
-                        Open view
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="browser-handoff-resume-btn"
-                        disabled={browserResuming}
-                        onClick={handleBrowserResume}
-                        className="min-h-[44px] px-4 py-2 rounded-xl border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-xs font-semibold transition-colors disabled:opacity-50"
-                      >
-                        {browserResuming ? "Resuming..." : "Resume"}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="text-xs text-stone-700 dark:text-zinc-300">
-                    {browserHandoff.reason}
-                  </div>
-                  {browserHandoff.url && (
-                    <div className="text-[11px] font-mono text-stone-600 dark:text-zinc-400 truncate">
-                      {browserHandoff.url}
                     </div>
                   )}
-                </div>
-              )}
 
-              {/* Host Mode Approvals — suppress browser_* cards in chat while BrowserLivePanel is open */}
-              <HostApprovalsPanel
-                approvals={
-                  showBrowserLivePanel
-                    ? hostApprovals.filter((a) => !String(a.tool || "").startsWith("browser_"))
-                    : hostApprovals
-                }
-                onDecision={handleApprovalDecision}
-                onDismiss={handleDismissApproval}
-              />
-
-              {/* Standalone turn status slot only when isLoading is true and no assistant ThinkingPanel is rendered at the tail */}
-              {isLoading &&
-                (() => {
-                  const tailIdx = deduplicatedMessages.length - 1;
-                  const tailMsg = tailIdx >= 0 ? deduplicatedMessages[tailIdx] : null;
-                  const tailIsTaskHost = tailIdx === lastLinkedTaskMsgIndex && !!activeTask;
-                  const tailRendersThinkingPanel = Boolean(
-                    tailMsg && tailMsg.role === "assistant" && !tailIsTaskHost
-                  );
-                  if (tailRendersThinkingPanel) return null;
-                  const phaseLabel = resolveTurnStatusPhase({
-                    isStreaming: true,
-                    streamStatus,
-                    hasThought: false,
-                    hasContent: false,
-                  });
-                  if (!phaseLabel) return null;
-                  return (
-                    <div
-                      data-testid="turn-status-slot"
-                      className="inline-flex items-center gap-2 h-7 px-3 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-400 w-fit"
-                    >
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span>{phaseLabel}</span>
+                {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
+                {browserHandoff && !showBrowserLivePanel && (
+                  <div
+                    data-testid="browser-handoff-banner"
+                    className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-stone-50 dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0"
+                        />
+                        <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
+                          {browserHandoff.code === "OWNER_TAKEOVER"
+                            ? "You're in control"
+                            : "Paused for you"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowBrowserLivePanel(true)}
+                          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-xs font-semibold transition-colors"
+                        >
+                          Open view
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="browser-handoff-resume-btn"
+                          disabled={browserResuming}
+                          onClick={handleBrowserResume}
+                          className="min-h-[44px] px-4 py-2 rounded-xl border border-amber-500/60 bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold transition-colors disabled:opacity-50"
+                        >
+                          {browserResuming ? "Resuming..." : "Resume"}
+                        </button>
+                      </div>
                     </div>
-                  );
-                })()}
+                    <div className="text-xs text-stone-700 dark:text-zinc-300">
+                      {browserHandoff.reason}
+                    </div>
+                    {browserHandoff.url && (
+                      <div className="text-[11px] font-mono text-stone-600 dark:text-zinc-400 truncate">
+                        {browserHandoff.url}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              {/* uir-1: in-thread stream banners — DISCONNECTED when the stream
+                {/* Host Mode Approvals — suppress browser_* cards in chat while BrowserLivePanel is open */}
+                <HostApprovalsPanel
+                  approvals={
+                    showBrowserLivePanel
+                      ? hostApprovals.filter((a) => !String(a.tool || "").startsWith("browser_"))
+                      : hostApprovals
+                  }
+                  onDecision={handleApprovalDecision}
+                  onDismiss={handleDismissApproval}
+                />
+
+                {/* Standalone turn status slot only when isLoading is true and no assistant ThinkingPanel is rendered at the tail */}
+                {isLoading &&
+                  (() => {
+                    const tailIdx = deduplicatedMessages.length - 1;
+                    const tailMsg = tailIdx >= 0 ? deduplicatedMessages[tailIdx] : null;
+                    const tailIsTaskHost = tailIdx === lastLinkedTaskMsgIndex && !!activeTask;
+                    const tailRendersThinkingPanel = Boolean(
+                      tailMsg && tailMsg.role === "assistant" && !tailIsTaskHost
+                    );
+                    if (tailRendersThinkingPanel) return null;
+                    const phaseLabel = resolveTurnStatusPhase({
+                      isStreaming: true,
+                      streamStatus,
+                      hasThought: false,
+                      hasContent: false,
+                    });
+                    if (!phaseLabel) return null;
+                    return (
+                      <div
+                        data-testid="turn-status-slot"
+                        className="inline-flex items-center gap-2 h-7 px-3 rounded-full text-xs font-medium bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-400 w-fit"
+                      >
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>{phaseLabel}</span>
+                      </div>
+                    );
+                  })()}
+
+                {/* uir-1: in-thread stream banners — DISCONNECTED when the stream
             drops mid-turn, RECOVERED when the detached turn is reconciled.
             Both render at the interruption point so the drop and the
             recovery stay auditable in the stream. */}
-              {(() => {
-                const banner = streamBannerKind({
-                  isDisconnected: isTransientDisconnected,
-                  recoveredAtMs,
-                  nowMs: Date.now(),
-                });
-                if (banner === "disconnected") {
-                  return (
-                    <div
-                      data-testid="turn-transient-disconnected"
-                      className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-dashed border-amber-300 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-xs font-medium w-full max-w-xl"
-                    >
-                      <Loader2 className="h-4 w-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
-                      <span>{`⚠ DISCONNECTED · Connection interrupted — Auto-retrying (${reconnectAttempt}/${RECONCILE_POLL_MAX_ATTEMPTS})`}</span>
-                    </div>
-                  );
-                }
-                if (banner === "recovered") {
-                  return (
-                    <div
-                      data-testid="stream-recovered-banner"
-                      className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-xs font-medium w-full max-w-xl"
-                    >
-                      <span>{`↻ RECOVERED · Reconnected after ${recoveredAfterSec}s`}</span>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
-
-              {errorMsg &&
-                (() => {
-                  const formatted = formatChatErrorMessage(errorMsg);
-                  return (
-                    <div className="p-3.5 sm:p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200 text-sm space-y-2.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <ShieldAlert className="h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                          <div className="space-y-1 min-w-0">
-                            <p className="font-semibold text-rose-900 dark:text-rose-100 text-sm leading-snug">
-                              {formatted.summary}
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleRetry}
-                          className="px-3 py-1 rounded-lg text-xs font-semibold bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/80 dark:hover:bg-rose-800 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 transition-colors shrink-0 flex items-center gap-1"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          <span>Retry</span>
-                        </button>
+                {(() => {
+                  const banner = streamBannerKind({
+                    isDisconnected: isTransientDisconnected,
+                    recoveredAtMs,
+                    nowMs: Date.now(),
+                  });
+                  if (banner === "disconnected") {
+                    return (
+                      <div
+                        data-testid="turn-transient-disconnected"
+                        className="flex items-center gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-dashed border-amber-300 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-xs font-medium w-full max-w-xl"
+                      >
+                        <Loader2 className="h-4 w-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>{`⚠ DISCONNECTED · Connection interrupted — Auto-retrying (${reconnectAttempt}/${RECONCILE_POLL_MAX_ATTEMPTS})`}</span>
                       </div>
-
-                      {formatted.details && (
-                        <details className="text-xs text-rose-700 dark:text-rose-300">
-                          <summary className="cursor-pointer font-medium hover:underline select-none">
-                            Technical details
-                          </summary>
-                          <pre className="mt-1.5 p-2 rounded bg-rose-100/65 dark:bg-zinc-900 text-rose-950 dark:text-rose-200 text-[11px] font-mono max-h-64 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap">
-                            {formatted.details}
-                          </pre>
-                        </details>
-                      )}
-                    </div>
-                  );
+                    );
+                  }
+                  if (banner === "recovered") {
+                    return (
+                      <div
+                        data-testid="stream-recovered-banner"
+                        className="flex items-center gap-2 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-xs font-medium w-full max-w-xl"
+                      >
+                        <span>{`↻ RECOVERED · Reconnected after ${recoveredAfterSec}s`}</span>
+                      </div>
+                    );
+                  }
+                  return null;
                 })()}
 
-              <div ref={scrollRef} />
-            </div>
-          </div>
+                {errorMsg &&
+                  (() => {
+                    const formatted = formatChatErrorMessage(errorMsg);
+                    return (
+                      <div className="p-3.5 sm:p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200 text-sm space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <ShieldAlert className="h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                            <div className="space-y-1 min-w-0">
+                              <p className="font-semibold text-rose-900 dark:text-rose-100 text-sm leading-snug">
+                                {formatted.summary}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleRetry}
+                            className="px-3 py-1 rounded-lg text-xs font-semibold bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/80 dark:hover:bg-rose-800 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 transition-colors shrink-0 flex items-center gap-1"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Retry</span>
+                          </button>
+                        </div>
 
-          {/* Floating "Jump to bottom" button */}
-          {isUserScrolledUp && (
-            <div className="flex justify-center py-2 z-30 pointer-events-none bg-transparent">
-              <button
-                type="button"
-                data-testid="live-follow-pill"
-                onClick={() => scrollToBottom("smooth")}
-                className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-white dark:bg-black border border-emerald-600/70 dark:border-emerald-500/70 text-emerald-700 dark:text-emerald-400 text-xs font-semibold shadow-md hover:border-emerald-500 dark:hover:border-emerald-400 flex items-center gap-1.5 transition-all cursor-pointer"
-                title="Jump to bottom"
-                aria-label="Jump to bottom"
-              >
-                <ArrowDown className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" />
-                {isTurnLive && (
-                  <span
-                    aria-hidden="true"
-                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
-                  />
-                )}
-                <span>Latest</span>
-              </button>
+                        {formatted.details && (
+                          <details className="text-xs text-rose-700 dark:text-rose-300">
+                            <summary className="cursor-pointer font-medium hover:underline select-none">
+                              Technical details
+                            </summary>
+                            <pre className="mt-1.5 p-2 rounded bg-rose-100/65 dark:bg-zinc-900 text-rose-950 dark:text-rose-200 text-[11px] font-mono max-h-64 overflow-y-auto overflow-x-auto overscroll-contain whitespace-pre-wrap">
+                              {formatted.details}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                <div ref={scrollRef} />
+              </div>
             </div>
-          )}
+
+            {/* Floating "Latest" sentinel overlay — only mounted when scrolled up, zero layout shift */}
+            {isUserScrolledUp && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center">
+                <button
+                  type="button"
+                  data-testid="live-follow-pill"
+                  onClick={() => scrollToBottom("smooth")}
+                  className="pointer-events-auto min-h-[44px] px-4 py-2 rounded-full bg-white/95 dark:bg-[#181818]/95 backdrop-blur-sm border border-[#262626]/30 dark:border-[#262626] text-stone-900 dark:text-[#e5e7eb] text-xs font-semibold shadow-md hover:border-emerald-500/70 flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Jump to bottom"
+                  aria-label="Jump to bottom"
+                >
+                  <ArrowDown
+                    className="h-3.5 w-3.5 text-emerald-700 dark:text-[#10b981]"
+                    aria-hidden="true"
+                  />
+                  {isTurnLive && (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 rounded-full bg-[#10b981] animate-pulse shrink-0"
+                    />
+                  )}
+                  <span>Latest</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Docked Material 3 Single Input Bar matching Item 3, 4, 5, 6 & Mockup 1 & 4 */}
           <div className="sticky bottom-0 z-20 p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] bg-white/95 dark:bg-black/95 border-t border-slate-200/80 dark:border-zinc-800 backdrop-blur-md">

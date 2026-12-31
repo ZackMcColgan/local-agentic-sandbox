@@ -22,17 +22,14 @@ import remarkGfm from "remark-gfm";
 import { classifyHostRunnerDisconnect } from "@/lib/liveActivity";
 import { ExecutionTraceItem } from "../ExecutionTrace";
 import { CompletionVerificationBadge } from "../CompletionVerificationBadge";
-import { SvgViewer, SvgFileLink } from "../SvgViewer";
+import { SvgViewer } from "../SvgViewer";
 import { TaskTimelineControls } from "../TaskTimelineControls";
 import { CodeBlock } from "../ArtifactRenderers";
 import {
-  isSvgCode,
-  isSvgFilePath,
-  resolveSvgUrl,
-  wrapRawSvgInMarkdown,
   extractSvgsFromMessage,
   hasCompleteInlineSvg,
   extractCodeDeliverablesFromMessage,
+  wrapRawSvgInMarkdown,
 } from "../../lib/svgUtils";
 import { isMarkupOnlyToolCall, TURN_TOOL_MARKUP_MARKER } from "../../lib/toolCallIntegrity";
 import {
@@ -41,6 +38,11 @@ import {
   formatMessageTimestamp,
   coalesceTurnDiffs,
 } from "../../lib/chatUtils";
+import {
+  EXCLUSIVE_STATUS_BADGE_CLASSES,
+  EXCLUSIVE_STATUS_DOT_CLASSES,
+  resolveExclusiveStatusTone,
+} from "../../lib/chatStatus";
 import { CanvasDiffCard, CanvasFileOpenButton } from "../ArtifactCanvas";
 import { TaskManifest } from "../../lib/subagents/types";
 import type { BuilderActivityHeartbeat } from "../../lib/subagents/builderActivity";
@@ -48,6 +50,7 @@ import { isTaskThreadPlaceholderContent } from "../../lib/taskTimelineProjection
 import { buildUnifiedTurnStreamModel } from "../../lib/unifiedStream";
 import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
+import { StreamingMarkdownLeaf } from "./StreamingMarkdownLeaf";
 import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
 import {
@@ -57,7 +60,11 @@ import {
   traceToTimelineRow,
   type TimelineWriteDiff,
 } from "../../lib/activityTimeline";
-import { deriveStintMetrics, formatCompactTurnSummary } from "../../lib/stintDerivation";
+import {
+  deriveStintMetrics,
+  formatCompactTurnSummary,
+  formatStintDuration,
+} from "../../lib/stintDerivation";
 import {
   extractLanguageFromClassName,
   extractNodeText,
@@ -146,7 +153,7 @@ export function UserMessageContent({ content }: { content: string }) {
       <div className={expanded ? undefined : "relative max-h-[9rem] overflow-hidden"}>
         {markdown}
         {!expanded && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-emerald-50 dark:from-[#031a12] to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-emerald-50 dark:from-[#101f17] to-transparent" />
         )}
       </div>
       <div className="mt-2 -mb-1 border-t border-emerald-200/70 dark:border-[rgba(16,185,129,0.28)]">
@@ -264,6 +271,57 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
 
   const isWelcome = m.id === "initial-welcome" || m.id === "welcome";
 
+  // Long-press-to-copy for user bubble (mobile friendly; cancels on scroll move)
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const [longPressCopied, setLongPressCopied] = useState(false);
+  const longPressFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      if (longPressFeedbackTimerRef.current) clearTimeout(longPressFeedbackTimerRef.current);
+    };
+  }, []);
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  const handleUserBubblePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isUser || (e.pointerType === "mouse" && e.button !== 0)) return;
+    cancelLongPress();
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      longPressOriginRef.current = null;
+      onCopyToClipboard(m.content, m.id);
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(15);
+      }
+      setLongPressCopied(true);
+      if (longPressFeedbackTimerRef.current) clearTimeout(longPressFeedbackTimerRef.current);
+      longPressFeedbackTimerRef.current = setTimeout(() => {
+        setLongPressCopied(false);
+        longPressFeedbackTimerRef.current = null;
+      }, 1800);
+    }, 450);
+  };
+
+  const handleUserBubblePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    const dx = Math.abs(e.clientX - origin.x);
+    const dy = Math.abs(e.clientY - origin.y);
+    if (dx > 10 || dy > 10) {
+      cancelLongPress();
+    }
+  };
+
   // Hybrid A Minimal + C Cards: stats and traces collapse into one quiet line per turn,
   // auto-collapsing when streaming finishes. Active task runs keep their live checklist visible.
   const [isDetailsExpanded, setIsDetailsExpanded] = useState(false);
@@ -335,7 +393,10 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
     !isUser &&
     !isWelcome &&
     !isActiveTaskStream &&
-    (turnSummary.label.length > 0 || streamModel.showStream || stintMetrics)
+    (turnSummary.isExpandable ||
+      streamModel.showStream ||
+      streamModel.traces.length > 0 ||
+      hasThoughtContent)
   );
   const showLiveSummaryHeader = Boolean(
     streamModel.isStreaming &&
@@ -425,107 +486,133 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
         </div>
       )}
 
-      {/* User Bubble: soft emerald glass */}
+      {/* User Bubble: #101f17 dark surface with long-press copy */}
       {isUser ? (
         <div className="flex flex-col items-end max-w-[88%] sm:max-w-lg min-w-0">
-          <div className="bg-emerald-50/90 border border-emerald-200 text-emerald-950 dark:bg-[rgba(16,185,129,0.14)] dark:border-[rgba(16,185,129,0.32)] dark:text-[#d1fae5] rounded-2xl px-4 py-3.5 shadow-xs text-sm font-normal leading-relaxed min-w-0">
-            <div className="prose dark:prose-invert max-w-none break-words text-sm text-emerald-950 dark:text-emerald-100">
+          <div
+            data-testid="user-message-bubble"
+            onPointerDown={handleUserBubblePointerDown}
+            onPointerMove={handleUserBubblePointerMove}
+            onPointerUp={cancelLongPress}
+            onPointerCancel={cancelLongPress}
+            onPointerLeave={cancelLongPress}
+            className="bg-emerald-50/90 border border-emerald-200 text-emerald-950 dark:bg-[#101f17] dark:border-[#1f3b2c] dark:text-[#e5e7eb] rounded-2xl px-4 py-3.5 shadow-xs text-sm font-normal leading-relaxed min-w-0 select-text"
+          >
+            <div className="prose dark:prose-invert max-w-none break-words text-sm text-emerald-950 dark:text-[#e5e7eb]">
               <UserMessageContent content={m.content} />
             </div>
           </div>
-          <div className="flex items-center gap-2 mt-1 mr-1 text-[11px] text-slate-600 dark:text-zinc-400">
+          <div className="flex items-center gap-2 mt-1 mr-1 text-[11px] text-stone-600 dark:text-zinc-400">
             <button
               type="button"
               data-testid="copy-user-message-btn"
               onClick={() => onCopyToClipboard(m.content, m.id)}
-              className="inline-flex items-center gap-1 hover:text-slate-800 dark:hover:text-zinc-200 transition-colors cursor-pointer"
-              title={copiedMessageId === m.id ? "Copied" : "Copy prompt"}
-              aria-label={copiedMessageId === m.id ? "Copied" : "Copy prompt"}
+              className="min-h-[28px] sm:min-h-[22px] inline-flex items-center gap-1 hover:text-stone-900 dark:hover:text-zinc-200 transition-colors cursor-pointer"
+              title={isCopied || longPressCopied ? "Copied" : "Copy prompt (or long-press bubble)"}
+              aria-label={isCopied || longPressCopied ? "Copied" : "Copy prompt"}
             >
-              {copiedMessageId === m.id ? (
+              {isCopied || longPressCopied ? (
                 <>
-                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">Copied</span>
+                  <Check
+                    className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <span
+                    data-testid={longPressCopied ? "user-bubble-copied-indicator" : undefined}
+                    className="text-emerald-600 dark:text-emerald-400 font-medium"
+                  >
+                    Copied
+                  </span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-3 w-3" />
+                  <Copy className="h-3 w-3" aria-hidden="true" />
                   <span>Copy</span>
                 </>
               )}
             </button>
-            {m.timestamp && <span>{formatMessageTimestamp(m.timestamp)}</span>}
+            <span role="status" aria-live="polite" className="sr-only">
+              {isCopied || longPressCopied ? "Copied" : ""}
+            </span>
+            {m.timestamp && (
+              <span className="tabular-nums">{formatMessageTimestamp(m.timestamp)}</span>
+            )}
           </div>
         </div>
       ) : (
-        /* Assistant Message View */
-        <div className="w-full max-w-[840px] min-w-0 space-y-3">
+        /* Assistant Message View — 3 slots: collapsed trace row, rich body, quiet footer */
+        <div className="w-full max-w-[840px] min-w-0 space-y-2.5">
           {((!isUser &&
             m.compactedThisTurn &&
             m.tokensBeforeCompaction !== undefined &&
             m.tokensAfterCompaction !== undefined) ||
             m.status === "incomplete" ||
             m.status === "error" ||
-            m.status === "streaming") && (
-            <div className="flex flex-wrap items-center gap-2">
-              {!isUser &&
-                m.compactedThisTurn &&
-                m.tokensBeforeCompaction !== undefined &&
-                m.tokensAfterCompaction !== undefined && (
-                  <CompactionPill
-                    tokensBeforeCompaction={m.tokensBeforeCompaction}
-                    tokensAfterCompaction={m.tokensAfterCompaction}
-                    compactionActions={m.compactionActions}
-                  />
-                )}
-              {m.status === "streaming" && (
-                <div
-                  data-testid="message-status-badge"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300 w-fit"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Streaming</span>
+            m.status === "streaming") &&
+            (() => {
+              const statusTone = resolveExclusiveStatusTone({
+                isError: m.status === "error",
+                isStreaming: m.status === "streaming",
+              });
+              const badgeCls = EXCLUSIVE_STATUS_BADGE_CLASSES[statusTone];
+              const dotCls = EXCLUSIVE_STATUS_DOT_CLASSES[statusTone];
+              return (
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isUser &&
+                    m.compactedThisTurn &&
+                    m.tokensBeforeCompaction !== undefined &&
+                    m.tokensAfterCompaction !== undefined && (
+                      <CompactionPill
+                        tokensBeforeCompaction={m.tokensBeforeCompaction}
+                        tokensAfterCompaction={m.tokensAfterCompaction}
+                        compactionActions={m.compactionActions}
+                      />
+                    )}
+                  {m.status === "streaming" && (
+                    <div
+                      data-testid="message-status-badge"
+                      data-status-tone={statusTone}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-mono font-medium w-fit ${badgeCls}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full animate-pulse ${dotCls}`} />
+                      <span>Streaming</span>
+                    </div>
+                  )}
+                  {m.status === "incomplete" && (
+                    <div
+                      data-testid="message-status-badge"
+                      data-status-tone={statusTone}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-mono font-medium w-fit ${badgeCls}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
+                      <span>Incomplete</span>
+                    </div>
+                  )}
+                  {/* UI-007: recoverable-status affordance. */}
+                  {m.status === "incomplete" && !isLoading && (
+                    <button
+                      type="button"
+                      data-testid="incomplete-retry"
+                      onClick={onRetry}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900/60 border border-zinc-400 dark:border-zinc-700 text-[11px] font-mono font-medium text-zinc-900 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Retry turn</span>
+                    </button>
+                  )}
+                  {m.status === "error" && (
+                    <div
+                      data-testid="message-status-badge"
+                      data-status-tone={statusTone}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-mono font-medium w-fit ${badgeCls}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
+                      <span>Error</span>
+                    </div>
+                  )}
                 </div>
-              )}
-              {m.status === "incomplete" && (
-                <div
-                  data-testid="message-status-badge"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-300 dark:border-zinc-800 text-[11px] font-mono font-medium text-zinc-800 dark:text-zinc-300 w-fit"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-pulse" />
-                  <span>Incomplete</span>
-                </div>
-              )}
-              {/* UI-007: recoverable-status affordance. The transient
-            reconcile banner (ChatStream.tsx:1646-1652) only lives
-            while actively reconciling; once reconciliation ends an
-            'incomplete' turn must stay distinct from bare prose
-            and expose a retry/resume control so the turn can be
-            recovered from the UI. Presentation + affordance only:
-            the persisted marker text and reconciliation behavior
-            are untouched. */}
-              {m.status === "incomplete" && !isLoading && (
-                <button
-                  type="button"
-                  data-testid="incomplete-retry"
-                  onClick={onRetry}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900/40 border border-zinc-400 dark:border-zinc-700 text-[11px] font-mono font-medium text-zinc-900 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-zinc-800/60 transition-colors cursor-pointer"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>Retry turn</span>
-                </button>
-              )}
-              {m.status === "error" && (
-                <div
-                  data-testid="message-status-badge"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-[11px] font-mono font-medium text-red-800 dark:text-red-300 w-fit"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-                  <span>Error</span>
-                </div>
-              )}
-            </div>
-          )}
+              );
+            })()}
 
           {/* Single unified conversational stream — hybrid A Minimal + C Cards */}
           {(showCollapsedTurnSummary ||
@@ -765,251 +852,81 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                     </div>
                   )}
                   {renderedContent ? (
-                    <div
-                      data-testid="assistant-summary-content"
-                      className="w-full min-w-0 text-[15px] leading-[1.6] max-w-[72ch] text-[#1d1b20] dark:text-[#e6e0e9] font-sans"
-                    >
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        urlTransform={sanitizeMarkdownUrl}
-                        components={{
-                          pre: ({ children }) => <>{children}</>,
-                          a: ({ href, children }) => {
-                            const safeHref = sanitizeMarkdownUrl(href ?? "");
-                            if (!safeHref) {
-                              return <span>{children}</span>;
-                            }
-                            const external = isExternalHttpUrl(safeHref);
-                            return (
-                              <a
-                                href={safeHref}
-                                {...(external
-                                  ? { target: "_blank", rel: "noopener noreferrer" }
-                                  : {})}
-                                className="inline text-emerald-700 dark:text-emerald-400 underline underline-offset-2 decoration-emerald-500/50 hover:text-emerald-800 dark:hover:text-emerald-300 hover:decoration-emerald-400 transition-colors break-words [overflow-wrap:anywhere]"
-                              >
-                                {children}
-                              </a>
-                            );
-                          },
-                          img: ({ src, alt }) => {
-                            const safeSrc = sanitizeMarkdownUrl(typeof src === "string" ? src : "");
-                            if (!safeSrc) return null;
-                            return (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={safeSrc}
-                                alt={alt || ""}
-                                loading="lazy"
-                                className="max-w-full h-auto rounded-xl border border-slate-200 dark:border-zinc-800 my-2"
-                              />
-                            );
-                          },
-                          code: ({
-                            className,
-                            children,
-                            ...props
-                          }: React.ComponentPropsWithoutRef<"code">) => {
-                            const lang = extractLanguageFromClassName(className);
-                            const rawText = extractNodeText(children);
-                            const codeString = rawText.replace(/\n$/, "");
-                            const isSvg = isSvgCode(codeString, lang);
-                            const isBlock = Boolean(lang || rawText.includes("\n") || isSvg);
-                            if (isBlock) {
-                              return (
-                                <CodeBlock
-                                  language={lang ?? (isSvg ? "svg" : undefined)}
-                                  code={codeString}
-                                />
-                              );
-                            }
-                            if (isSvgFilePath(codeString)) {
-                              return (
-                                <SvgFileLink href={resolveSvgUrl(codeString)} rawHref={codeString}>
-                                  {children}
-                                </SvgFileLink>
-                              );
-                            }
-                            return (
-                              <code
-                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 font-mono text-xs border border-slate-200 dark:border-zinc-700 break-words [overflow-wrap:anywhere] max-w-full"
-                                {...props}
-                              >
-                                {children}
-                              </code>
-                            );
-                          },
-                          p: ({ children }) => (
-                            <p className="mb-3 last:mb-0 leading-[1.6] text-slate-900 dark:text-zinc-100">
-                              {children}
-                            </p>
-                          ),
-                          ul: ({ children }) => (
-                            <ul className="list-disc pl-5 my-3 space-y-1.5 leading-[1.6] text-slate-900 dark:text-zinc-100">
-                              {children}
-                            </ul>
-                          ),
-                          ol: ({ children, start }) => (
-                            <ol
-                              start={start}
-                              className="list-decimal pl-5 my-3 space-y-1.5 leading-[1.6] text-slate-900 dark:text-zinc-100"
-                            >
-                              {children}
-                            </ol>
-                          ),
-                          li: ({ children, className }) => {
-                            const isTaskItem =
-                              typeof className === "string" && className.includes("task-list-item");
-                            return (
-                              <li
-                                className={
-                                  isTaskItem
-                                    ? "leading-[1.6] list-none -ml-5 flex items-start gap-2"
-                                    : "leading-[1.6]"
-                                }
-                              >
-                                {children}
-                              </li>
-                            );
-                          },
-                          input: ({ type, checked }) => {
-                            if (type !== "checkbox") return null;
-                            return (
-                              <input
-                                type="checkbox"
-                                checked={Boolean(checked)}
-                                readOnly
-                                disabled
-                                className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 dark:border-zinc-600 accent-emerald-600 dark:accent-emerald-400"
-                              />
-                            );
-                          },
-                          blockquote: ({ children }) => (
-                            <blockquote className="border-l-4 border-emerald-500 bg-slate-50/80 dark:bg-zinc-900/70 pl-3.5 pr-3 py-2 my-3 italic text-slate-700 dark:text-zinc-300 rounded-r-xl">
-                              {children}
-                            </blockquote>
-                          ),
-                          hr: () => (
-                            <hr className="my-4 border-0 border-t border-slate-200 dark:border-zinc-800" />
-                          ),
-                          del: ({ children }) => (
-                            <del className="line-through text-slate-500 dark:text-zinc-400">
-                              {children}
-                            </del>
-                          ),
-                          strong: ({ children }) => (
-                            <strong className="font-semibold text-slate-950 dark:text-white">
-                              {children}
-                            </strong>
-                          ),
-                          table: ({ children }) => (
-                            <div
-                              tabIndex={0}
-                              role="region"
-                              aria-label="Table"
-                              data-testid="markdown-table-wrapper"
-                              className="w-full max-w-full overflow-x-auto overscroll-x-contain my-3 rounded-xl border border-slate-200 dark:border-zinc-800 focus-visible:outline-2 focus-visible:outline-emerald-500"
-                            >
-                              <table className="min-w-full w-max sm:w-full border-collapse text-left text-xs">
-                                {children}
-                              </table>
-                            </div>
-                          ),
-                          thead: ({ children }) => (
-                            <thead className="bg-[#f4eff4] dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 font-semibold border-b border-slate-200 dark:border-zinc-800">
-                              {children}
-                            </thead>
-                          ),
-                          tbody: ({ children }) => (
-                            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800 bg-white dark:bg-black">
-                              {children}
-                            </tbody>
-                          ),
-                          tr: ({ children }) => (
-                            <tr className="hover:bg-slate-50/70 dark:hover:bg-zinc-900/50 transition-colors">
-                              {children}
-                            </tr>
-                          ),
-                          th: ({ children }) => (
-                            <th className="px-3.5 py-2.5 font-semibold text-xs tracking-wide whitespace-nowrap">
-                              {children}
-                            </th>
-                          ),
-                          td: ({ children }) => (
-                            <td className="px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 dark:text-zinc-200 align-top min-w-[6rem]">
-                              {children}
-                            </td>
-                          ),
-                          h1: ({ children }) => (
-                            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-4 mb-2 first:mt-0">
-                              {children}
-                            </h1>
-                          ),
-                          h2: ({ children }) => (
-                            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100 mt-3.5 mb-1.5 first:mt-0">
-                              {children}
-                            </h2>
-                          ),
-                          h3: ({ children }) => (
-                            <h3 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-3 mb-1 first:mt-0">
-                              {children}
-                            </h3>
-                          ),
-                          h4: ({ children }) => (
-                            <h4 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 mt-2.5 mb-1">
-                              {children}
-                            </h4>
-                          ),
-                          h5: ({ children }) => (
-                            <h5 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-zinc-300 mt-2.5 mb-1">
-                              {children}
-                            </h5>
-                          ),
-                          h6: ({ children }) => (
-                            <h6 className="text-xs font-medium text-slate-600 dark:text-zinc-400 mt-2 mb-1">
-                              {children}
-                            </h6>
-                          ),
-                        }}
-                      >
-                        {wrapRawSvgInMarkdown(renderedContent)}
-                      </ReactMarkdown>
-                      {m.status === "streaming" && (
-                        <span
-                          data-testid="stream-cursor"
-                          aria-hidden="true"
-                          className="text-emerald-600 dark:text-emerald-400 animate-pulse font-bold"
-                        >
-                          ▍
-                        </span>
-                      )}
-                    </div>
+                    <StreamingMarkdownLeaf
+                      content={wrapRawSvgInMarkdown(renderedContent)}
+                      isStreaming={Boolean(m.status === "streaming" || isStreamingThis)}
+                      coalesceRaf={false}
+                    />
                   ) : null}
 
-                  {/* Copy Response Action: phone-tappable button copying raw assistant markdown */}
-                  <div className="flex items-center gap-2 pt-1 text-xs">
+                  {/* Slot 3: Quiet footer — stats + copy + time */}
+                  <div
+                    data-testid="assistant-footer"
+                    className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-[11px] text-stone-600 dark:text-zinc-400"
+                  >
                     <button
                       type="button"
                       data-testid="copy-response-btn"
                       onClick={() => onCopyToClipboard(m.content, m.id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-slate-100 dark:hover:bg-zinc-800/60 transition-colors text-xs font-medium cursor-pointer"
+                      className="min-h-[32px] sm:min-h-[26px] inline-flex items-center gap-1.5 px-2 -ml-2 rounded-lg text-stone-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-stone-100 dark:hover:bg-[#181818] transition-colors text-[11px] font-medium cursor-pointer"
                       title={isCopied ? "Copied" : "Copy response"}
                       aria-label={isCopied ? "Copied" : "Copy response"}
                     >
                       {isCopied ? (
                         <>
-                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <Check
+                            className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
                           <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                             Copied
                           </span>
                         </>
                       ) : (
                         <>
-                          <Copy className="h-3.5 w-3.5" />
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Copy</span>
                         </>
                       )}
                     </button>
+                    <span role="status" aria-live="polite" className="sr-only">
+                      {isCopied ? "Copied" : ""}
+                    </span>
+                    {!isWelcome &&
+                      (() => {
+                        const footerStats: string[] = [];
+                        const dur = stintMetrics?.durationMs ?? m.durationMs;
+                        if (typeof dur === "number" && dur > 0) {
+                          footerStats.push(formatStintDuration(dur));
+                        }
+                        const outTok = stintMetrics?.outputTokens ?? m.outputTokens;
+                        if (typeof outTok === "number" && outTok > 0) {
+                          footerStats.push(
+                            outTok >= 1000 ? `${(outTok / 1000).toFixed(1)}k tok` : `${outTok} tok`
+                          );
+                        }
+                        const tps = stintMetrics?.avgTokPerSec;
+                        if (typeof tps === "number" && tps > 0) {
+                          footerStats.push(`${Math.round(tps)} tok/s`);
+                        }
+                        if (footerStats.length === 0) return null;
+                        return (
+                          <span
+                            data-testid="assistant-footer-stats"
+                            className="font-mono tabular-nums"
+                          >
+                            {footerStats.join(" · ")}
+                          </span>
+                        );
+                      })()}
+                    {m.timestamp && (
+                      <span
+                        data-testid="assistant-footer-time"
+                        className="font-mono tabular-nums ml-auto"
+                      >
+                        {formatMessageTimestamp(m.timestamp)}
+                      </span>
+                    )}
                   </div>
                 </>
               );
