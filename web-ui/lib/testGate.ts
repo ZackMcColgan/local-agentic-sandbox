@@ -1651,6 +1651,10 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/hostBridgePureModules.test.ts"],
   },
   {
+    match: (p) => p.includes("host-bridge/harness/") || p.includes("piFoundation.test.ts"),
+    tests: ["tests/piFoundation.test.ts"],
+  },
+  {
     match: (p) =>
       p.includes("lib/fsAtomic") ||
       p.includes("lib/ledger/sqliteConfig") ||
