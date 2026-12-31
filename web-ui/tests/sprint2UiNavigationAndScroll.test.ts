@@ -282,9 +282,18 @@ describe("Sprint 12 Phase 6 — Sprint 2 UI Behavioral Test Suite (sprint2UiNavi
     });
 
     const textContent = container.textContent || "";
+    const html = container.innerHTML || "";
     assert.ok(textContent.includes("Sessions"), "Drawer must show Sessions");
     assert.ok(textContent.includes("Morning report"), "Drawer must show Morning report");
-    assert.ok(textContent.includes("Settings"), "Drawer must show Settings");
-    assert.ok(textContent.includes("3 pending"), "Drawer must display pending skills count");
+    // Settings is an icon-only gear in the flat design: verify the accessible
+    // name instead of visible text.
+    assert.ok(
+      html.includes('aria-label="Settings"') || html.includes('title="Settings"'),
+      "Drawer must expose Settings (icon-only gear)"
+    );
+    assert.ok(
+      html.includes("3 pending"),
+      "Drawer must display pending skills count (More button badge)"
+    );
   });
 });

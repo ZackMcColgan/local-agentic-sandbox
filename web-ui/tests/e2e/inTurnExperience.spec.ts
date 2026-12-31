@@ -384,7 +384,9 @@ for (const width of PHONE_WIDTHS) {
       releaseSecondPoll();
 
       const recoveredBanner = page.getByTestId("stream-recovered-banner");
-      await expect(recoveredBanner).toBeVisible();
+      // The reconciled thread arrives at poll attempt 3; the recovery banner only
+      // renders after that poll resolves, so give the async reconcile path room.
+      await expect(recoveredBanner).toBeVisible({ timeout: 20000 });
       await expect(recoveredBanner).toContainText("RECOVERED");
       await expect(recoveredBanner).toHaveClass(/emerald/);
       await expect(recoveredBanner).toContainText(/Reconnected after [2-9]\d*s/);

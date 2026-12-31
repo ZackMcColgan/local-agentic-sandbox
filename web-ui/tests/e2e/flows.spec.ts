@@ -26,7 +26,7 @@ test.describe("Real User Interaction Flows @chaos", () => {
       const destinations = [
         "Sessions",
         "Builds",
-        "Projects & Folders",
+        "Projects",
         "Skills",
         "Morning report",
         "Settings",
@@ -118,7 +118,7 @@ test.describe("Real User Interaction Flows @chaos", () => {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
       await page
         .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Projects & Folders"), div.rounded-r-3xl button:has-text("Projects & Folders")'
+          '[data-testid="navigation-drawer"] button[title="Projects & Folders"], div.rounded-r-3xl button[title="Projects & Folders"]'
         )
         .click();
     } else {

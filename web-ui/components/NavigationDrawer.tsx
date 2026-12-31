@@ -420,6 +420,7 @@ export function NavigationDrawer({
               onClose();
             }}
             aria-current={activeView === "board" ? "page" : undefined}
+            title="Board"
             className={navRowClass(activeView === "board")}
           >
             <Columns3 className="h-5 w-5 shrink-0" />
@@ -576,7 +577,7 @@ export function NavigationDrawer({
                       onTouchCancel={handleTouchEnd}
                       className="group relative overflow-hidden text-xs transition-colors"
                     >
-                      {onDeleteThread && (
+                      {onDeleteThread && swipedThreadId === thread.id && (
                         <button
                           type="button"
                           data-testid={`swipe-delete-btn-${thread.id}`}
@@ -733,6 +734,7 @@ export function NavigationDrawer({
               className="h-11 px-5 flex items-center gap-2 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-black font-semibold text-sm shadow-sm transition-all"
               title="New session"
               aria-label="New session"
+              data-testid="drawer-new-session-btn"
             >
               <Plus className="h-4 w-4 stroke-[2.5]" />
               <span>New</span>
@@ -854,8 +856,8 @@ export function NavigationDrawer({
                   {deriveThreadDisplayTitle(confirmDeleteThread.title)}
                 </h3>
                 <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  Deleting removes this session&apos;s transcript, traces, attachments, and
-                  browser-ops entries.
+                  Deleting is permanent and cannot be undone. It removes this session&apos;s
+                  transcript, traces, attachments, and browser-ops entries.
                 </p>
               </div>
             </div>
