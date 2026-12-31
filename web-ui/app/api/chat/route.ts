@@ -575,75 +575,24 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
           sseWriter.closeWriterPreStart(1000);
         },
         runTurn: async (job, worktree, lease) => {
-          void lease;
           if (isPiRoute({ kind: "chat" })) {
-            runTurnStarted = true;
-            let piAssistantText = "";
-            try {
-              const piResult = await runPiChatTurn({
-                runId: job.id,
-                threadId: job.threadId,
-                prompt: job.prompt,
-                worktreePath: worktree?.path,
-                signal: turnAbortController.signal,
-                onShellEvent: (event) => {
+            void runPiChatTurn({
+              runId: job.id,
+              threadId: job.threadId,
+              prompt: job.prompt,
+              worktreePath: worktree?.path,
+              signal: turnAbortController.signal,
+              onShellEvent: (event) => {
+                if (event.type === "approval") {
                   sendEvent(event as unknown as Record<string, unknown>);
-                  if (event.type === "token" && typeof event.payload?.text === "string") {
-                    piAssistantText += event.payload.text;
-                  }
-                },
-              });
-              const finalContent =
-                piAssistantText.trim() ||
-                piResult.finalMessage?.trim() ||
-                (piResult.reason ? `Blocked: ${piResult.reason}` : "");
-              if (persistThreadId && finalContent) {
-                try {
-                  threadStore.addMessage(persistThreadId, {
-                    id: assistantMessageId,
-                    role: "assistant",
-                    content: finalContent,
-                    timestamp: new Date().toISOString(),
-                    ...(piResult.usage?.model ? { model: piResult.usage.model } : {}),
-                  });
-                } catch (persistErr) {
-                  console.error("[Pi Chat Persist Error]:", persistErr);
                 }
-              }
-              sendEvent({
-                type: "done",
-                status: piResult.status,
-                runId: piResult.runId,
-                message: finalContent,
-                usage: piResult.usage,
-              });
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              if (persistThreadId) {
-                try {
-                  threadStore.addMessage(persistThreadId, {
-                    id: assistantMessageId,
-                    role: "assistant",
-                    content: `Error: ${msg}`,
-                    timestamp: new Date().toISOString(),
-                  });
-                } catch {}
-              }
-              sendEvent({ type: "error", error: msg });
-            } finally {
-              runTurnFinallyRan = true;
-              sseWriter.stopHeartbeat();
-              if (persistThreadId) {
-                activeExecutionSet.delete(persistThreadId);
-                clearTurnActive(persistThreadId);
-                clearTurnQueued(persistThreadId, threadsDir);
-                clearTurnAbortController(persistThreadId);
-                clearRoundAbortController(persistThreadId);
-              }
-              req.signal.removeEventListener("abort", cleanupClientSignal);
-              sseWriter.closeWriterPreStart(1000);
-            }
-            return;
+              },
+            }).catch((err) => {
+              console.warn(
+                "[Pi Chat Bridge Warning]:",
+                err instanceof Error ? err.message : String(err)
+              );
+            });
           }
           return runChatTurn(deps, job, worktree, lease);
         },
