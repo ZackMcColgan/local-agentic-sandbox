@@ -73,6 +73,7 @@ import {
   type AgentRunResult,
 } from "../agent/streamEmitter";
 import { runPiHostTurn } from "../agent/piTurnRunner";
+import { DEFAULT_PI_RESERVE_TOKENS } from "../../../host-bridge/harness/piSession";
 import type { AgentModelClient } from "../agent/modelClient";
 import {
   handleLiveTurnChunkBudget,
@@ -326,6 +327,8 @@ export function dispatchTaskExecutor(
         model: options?.model,
         enableTools: true,
         maxRounds,
+        contextWindowTokens: getModelContextWindowTokens(options?.model),
+        reserveTokens: DEFAULT_PI_RESERVE_TOKENS,
         inMemory: true,
         approvalPolicy: "manual",
         signal: options?.signal,

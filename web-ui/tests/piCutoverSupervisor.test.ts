@@ -19,6 +19,13 @@ import {
   isStandalonePiWorkerEntry,
   canSpawnDefaultPiWorker,
 } from "../../host-bridge/harness/piWorker";
+import {
+  DEFAULT_PI_CONTEXT_WINDOW_TOKENS,
+  DEFAULT_PI_RESERVE_TOKENS,
+  resolvePiCompactionThresholdTokens,
+  compactBuiltinConversation,
+  type BuiltinWireMessage,
+} from "../../host-bridge/harness/piSession";
 import { toShellStreamEvent } from "../../host-bridge/harness/eventBridge";
 
 /** Fake worker that replays a scripted normalized-event stream. */
@@ -638,6 +645,253 @@ describe("PR-F Pi cutover supervisor", () => {
       assert.equal(result.turns, 2);
       assert.equal(result.usage.promptTokens, 300);
       assert.equal(result.usage.completionTokens, 40);
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => llmServer.close(() => resolve())),
+        new Promise<void>((resolve) => hostRunnerServer.close(() => resolve())),
+      ]);
+    }
+  });
+
+  it("wires reserveTokens 46000 compaction threshold and compacts Tier 1 / Tier 2 histories", () => {
+    assert.equal(DEFAULT_PI_CONTEXT_WINDOW_TOKENS, 131_072);
+    assert.equal(DEFAULT_PI_RESERVE_TOKENS, 46_000);
+    assert.equal(resolvePiCompactionThresholdTokens(), 85_072);
+    assert.equal(resolvePiCompactionThresholdTokens(131_072, 46_000), 85_072);
+
+    // Below threshold: strictly append-only (no mutation).
+    const small: BuiltinWireMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "task" },
+      { role: "assistant", content: "ok" },
+    ];
+    const skipped = compactBuiltinConversation(small, {
+      contextWindowTokens: 131_072,
+      reserveTokens: 46_000,
+    });
+    assert.equal(skipped.tier, 0);
+    assert.equal(skipped.compactedCount, 0);
+
+    // Above threshold: Tier 1 stubs older tool outputs while preserving head and recent turns.
+    const longHistory: BuiltinWireMessage[] = [
+      { role: "system", content: "system prompt" },
+      { role: "user", content: "original task" },
+    ];
+    for (let i = 0; i < 12; i++) {
+      const id = `call_${i}`;
+      longHistory.push({
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id,
+            type: "function",
+            function: { name: "host_read", arguments: JSON.stringify({ path: `file_${i}.ts` }) },
+          },
+        ],
+      });
+      longHistory.push({
+        role: "tool",
+        tool_call_id: id,
+        content: `line ${i} `.repeat(4_000),
+      });
+    }
+    const tier1 = compactBuiltinConversation(longHistory, {
+      contextWindowTokens: 131_072,
+      reserveTokens: 46_000,
+      keepRecentTurns: 6,
+    });
+    assert.equal(tier1.tier, 1);
+    assert.ok(tier1.compactedCount >= 6);
+    assert.equal(tier1.messages[0].content, "system prompt");
+    assert.equal(tier1.messages[1].content, "original task");
+    assert.match(String(tier1.messages[3].content), /^\[compacted: host_read -> ok,/);
+    assert.ok(tier1.estimatedTokensAfter < tier1.estimatedTokensBefore);
+
+    // Tiny window triggers Tier 2 rolling digest folding.
+    const tier2 = compactBuiltinConversation(longHistory, {
+      contextWindowTokens: 10_000,
+      reserveTokens: 4_000,
+      keepRecentTurns: 6,
+    });
+    assert.equal(tier2.tier, 2);
+    assert.ok(
+      tier2.messages.some(
+        (m) => m.role === "user" && String(m.content).includes("[COMPACTED HISTORY DIGEST]")
+      )
+    );
+  });
+
+  it("compacts proactively using server prompt_tokens and retries HTTP 400 context overflow in child piWorker", async () => {
+    let llmCall = 0;
+    const requestSizes: number[] = [];
+    const requestSnapshots: Array<Array<{ role: string; content: string | null }>> = [];
+
+    const llmServer = http.createServer((req, res) => {
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          llmCall += 1;
+          const parsed = JSON.parse(raw) as {
+            messages: Array<{ role: string; content: string | null }>;
+          };
+          requestSizes.push(raw.length);
+          requestSnapshots.push(parsed.messages);
+
+          // Simulate one reactive overflow on call 4 to prove retry safety net works.
+          if (llmCall === 4) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: {
+                  type: "invalid_request_error",
+                  message:
+                    "request exceeds the context window: prompt (131630 tokens) leaves no room to answer in the context (131072)",
+                },
+              })
+            );
+            return;
+          }
+
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          if (llmCall <= 2) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: `call_big_${llmCall}`,
+                          function: { name: "git_status", arguments: "{}" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n`
+            );
+            // Report high prompt_tokens on call 2 so proactive compaction triggers before call 3.
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [],
+                usage: {
+                  prompt_tokens: llmCall === 2 ? 90_000 : 10_000,
+                  completion_tokens: 20,
+                },
+              })}\n\n`
+            );
+          } else if (llmCall === 3) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_big_3",
+                          function: { name: "git_status", arguments: "{}" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [],
+                usage: { prompt_tokens: 15_000, completion_tokens: 10 },
+              })}\n\n`
+            );
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: "Compacted and completed cleanly." } }],
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [],
+                usage: { prompt_tokens: 12_000, completion_tokens: 12 },
+              })}\n\n`
+            );
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const hostRunnerServer = http.createServer((req, res) => {
+      if (req.url === "/execute" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, exitCode: 0, stdout: "x".repeat(4_000) }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve) => llmServer.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => hostRunnerServer.listen(0, "127.0.0.1", resolve)),
+    ]);
+    const llmUrl = `http://127.0.0.1:${(llmServer.address() as { port: number }).port}`;
+    const hostUrl = `http://127.0.0.1:${(hostRunnerServer.address() as { port: number }).port}`;
+
+    try {
+      const seenCompactions: number[] = [];
+      const result = await runPiHostTurn({
+        runId: "r_compact_child",
+        threadId: "t_compact_child",
+        prompt: "Run repeated checks until done.",
+        enableTools: true,
+        maxRounds: 8,
+        contextWindowTokens: 131_072,
+        reserveTokens: 46_000,
+        llmBaseUrl: llmUrl,
+        llmEngine: "strata",
+        hostRunnerUrl: hostUrl,
+        env: {
+          ...process.env,
+          LLM_BASE_URL: llmUrl,
+          LLM_ENGINE: "strata",
+          HOST_RUNNER_URL: hostUrl,
+          HOST_RUNNER_SHARED_SECRET: "test-secret",
+        },
+        onUsage: (u) => {
+          seenCompactions.push(u.compactions ?? 0);
+        },
+      });
+
+      assert.equal(result.status, "finished");
+      assert.equal(result.finalMessage, "Compacted and completed cleanly.");
+      assert.equal(llmCall, 5, "should recover from HTTP 400 overflow and finish on call 5");
+      assert.ok(
+        result.usage.compactions >= 2,
+        `expected >=2 compactions (proactive + overflow retry), got ${result.usage.compactions}`
+      );
+      assert.ok(seenCompactions.some((c) => c >= 1));
+      assert.ok(
+        requestSnapshots[2].some(
+          (m) => m.role === "tool" && String(m.content).includes("[compacted:")
+        ) ||
+          requestSnapshots[2].some((m) => String(m.content).includes("[COMPACTED HISTORY DIGEST]")),
+        "call 3 should receive proactively compacted history"
+      );
+      assert.ok(
+        requestSizes[4] < requestSizes[3],
+        "retry call 5 after HTTP 400 overflow must be smaller than call 4"
+      );
     } finally {
       await Promise.all([
         new Promise<void>((resolve) => llmServer.close(() => resolve())),

@@ -17,6 +17,28 @@ import type { PiToolContext, PiToolDefinition } from "./piTools";
 import { createHarnessEvent, type NormalizedHarnessEvent } from "./events";
 
 export const DEFAULT_PI_SDK_MODULE = "@earendil-works/pi-coding-agent";
+export const DEFAULT_PI_CONTEXT_WINDOW_TOKENS = 131_072;
+export const DEFAULT_PI_RESERVE_TOKENS = 46_000;
+export const DEFAULT_PI_KEEP_RECENT_TURNS = 6;
+export const DEFAULT_PI_CHARS_PER_TOKEN = 3.5;
+export const DEFAULT_PI_COMMAND_ARGS_COMPACT_MIN_CHARS = 1_200;
+const CONTEXT_OVERFLOW_RE =
+  /exceeds the context window|context length|context size|too many tokens|maximum context/i;
+const COMPACTED_STUB_RE = /^\[compacted:/;
+const FILE_MUTATION_TOOL_NAMES = new Set([
+  "write_file",
+  "edit_file",
+  "host_write",
+  "host_replace",
+  "host_replace_string",
+]);
+const COMMAND_TOOL_NAMES = new Set([
+  "run_command",
+  "host_run_powershell",
+  "host_exec",
+  "bash",
+  "shell",
+]);
 
 export interface PiSessionApprovalRequest {
   approvalId: string;
@@ -53,6 +75,10 @@ export interface PiAgentSessionOptions {
   enableTools?: boolean;
   /** Maximum LLM tool-calling rounds for the built-in session (default 30). */
   maxRounds?: number;
+  /** Native context window size (tokens) used for Pi compaction (default 131072). */
+  contextWindowTokens?: number;
+  /** Reserved token headroom triggering Pi compaction when used >= window - reserve (default 46000). */
+  reserveTokens?: number;
   /** Tool execution context used by the built-in Pi session when invoking tools. */
   toolContext?: PiToolContext;
   inMemory?: boolean;
@@ -157,6 +183,7 @@ export function emitUsageEvent(
   }
   const cacheRead = usage.cacheReadTokens ?? usage.cachedTokens;
   const cacheWrite = usage.cacheWriteTokens;
+  const compactions = usage.compactions;
   return createHarnessEvent({
     type: "usage",
     runId: opts.runId,
@@ -168,6 +195,9 @@ export function emitUsageEvent(
       : {}),
     ...(typeof cacheWrite === "number" && Number.isFinite(cacheWrite)
       ? { cacheWriteTokens: cacheWrite }
+      : {}),
+    ...(typeof compactions === "number" && Number.isFinite(compactions) && compactions >= 0
+      ? { compactions }
       : {}),
   } as Parameters<typeof createHarnessEvent>[0]);
 }
@@ -427,7 +457,7 @@ function truncateToolOutput(value: unknown, maxChars = 12_000): string {
   return `${head}\n... [truncated ${serialized.length - maxChars} chars] ...\n${tail}`;
 }
 
-interface BuiltinWireMessage {
+export interface BuiltinWireMessage {
   role: string;
   content: string | null;
   tool_calls?: Array<{
@@ -436,6 +466,445 @@ interface BuiltinWireMessage {
     function: { name: string; arguments: string };
   }>;
   tool_call_id?: string;
+}
+
+export interface PiLastPromptUsage {
+  promptTokens: number;
+  chars: number;
+}
+
+export interface PiCompactionOptions {
+  contextWindowTokens?: number;
+  reserveTokens?: number;
+  keepRecentTurns?: number;
+  force?: boolean;
+}
+
+export interface PiCompactionResult {
+  messages: BuiltinWireMessage[];
+  compactedCount: number;
+  estimatedTokensBefore: number;
+  estimatedTokensAfter: number;
+  thresholdTokens: number;
+  tier: 0 | 1 | 2;
+}
+
+function parsePositiveInt(raw: unknown): number | undefined {
+  const n = typeof raw === "string" && raw.trim() ? Number(raw.trim()) : Number(raw);
+  if (Number.isFinite(n) && n > 0) {
+    return Math.floor(n);
+  }
+  return undefined;
+}
+
+function parseNonNegativeInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) {
+    return undefined;
+  }
+  const n = typeof raw === "string" ? Number(raw.trim()) : Number(raw);
+  if (Number.isFinite(n) && n >= 0) {
+    return Math.floor(n);
+  }
+  return undefined;
+}
+
+export function resolvePiCompactionThresholdTokens(
+  contextWindowTokens?: number,
+  reserveTokens?: number
+): number {
+  const effectiveContext =
+    parsePositiveInt(contextWindowTokens) ?? DEFAULT_PI_CONTEXT_WINDOW_TOKENS;
+  const effectiveReserve = parseNonNegativeInt(reserveTokens) ?? DEFAULT_PI_RESERVE_TOKENS;
+  const cappedReserve =
+    effectiveReserve < effectiveContext ? effectiveReserve : Math.floor(effectiveContext * 0.75);
+  return Math.max(1, effectiveContext - cappedReserve);
+}
+
+export function measureBuiltinConversationChars(
+  messages: readonly BuiltinWireMessage[],
+  toolsChars = 0
+): number {
+  let total = Math.max(0, toolsChars);
+  for (const msg of messages) {
+    total += 16; // role + JSON framing overhead
+    if (typeof msg.content === "string") {
+      total += msg.content.length;
+    }
+    if (typeof msg.tool_call_id === "string") {
+      total += msg.tool_call_id.length;
+    }
+    if (Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        total += 24 + (tc.id?.length ?? 0) + (tc.function?.name?.length ?? 0);
+        total += tc.function?.arguments?.length ?? 0;
+      }
+    }
+  }
+  return total;
+}
+
+export function estimateBuiltinConversationTokens(
+  messages: readonly BuiltinWireMessage[],
+  toolsChars = 0,
+  lastUsage?: PiLastPromptUsage | null
+): number {
+  const totalChars = measureBuiltinConversationChars(messages, toolsChars);
+  const charsEstimate = Math.ceil(totalChars / DEFAULT_PI_CHARS_PER_TOKEN);
+  if (
+    lastUsage &&
+    Number.isFinite(lastUsage.promptTokens) &&
+    lastUsage.promptTokens > 0 &&
+    Number.isFinite(lastUsage.chars) &&
+    lastUsage.chars >= 0
+  ) {
+    const deltaChars = Math.max(0, totalChars - lastUsage.chars);
+    const calibrated = lastUsage.promptTokens + Math.ceil(deltaChars / 3.0);
+    return Math.max(charsEstimate, calibrated);
+  }
+  return charsEstimate;
+}
+
+function buildToolNameByCallId(messages: readonly BuiltinWireMessage[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
+    for (const tc of msg.tool_calls) {
+      if (tc.id && tc.function?.name) {
+        map.set(tc.id, tc.function.name);
+      }
+    }
+  }
+  return map;
+}
+
+function inferToolResultStatus(content: string): string {
+  if (/"ok"\s*:\s*false|"success"\s*:\s*false|"error"\s*:/i.test(content)) {
+    return "error";
+  }
+  return "ok";
+}
+
+function normalizeMutationPath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, "/").toLowerCase();
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore malformed args
+  }
+  return null;
+}
+
+function isPairedToolResultError(
+  messages: readonly BuiltinWireMessage[],
+  assistantIdx: number,
+  toolCallId: string
+): boolean {
+  for (let i = assistantIdx + 1; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === "assistant") break;
+    if (msg.role === "tool" && msg.tool_call_id === toolCallId) {
+      return inferToolResultStatus(msg.content ?? "") === "error";
+    }
+  }
+  return false;
+}
+
+function applyTier1Compaction(
+  messages: readonly BuiltinWireMessage[],
+  pinnedHead: number,
+  keepRecentTurns: number
+): { messages: BuiltinWireMessage[]; compactedCount: number } {
+  const assistantIndices: number[] = [];
+  for (let i = pinnedHead; i < messages.length; i++) {
+    if (messages[i].role === "assistant") {
+      assistantIndices.push(i);
+    }
+  }
+  const cutoffIndex =
+    assistantIndices.length > keepRecentTurns
+      ? assistantIndices[assistantIndices.length - keepRecentTurns]
+      : -1;
+
+  // Identify superseded file-mutation tool calls targeting the same path.
+  const mutationsByPath = new Map<string, Array<{ msgIdx: number; callIdx: number }>>();
+  for (let i = pinnedHead; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
+    for (let c = 0; c < msg.tool_calls.length; c++) {
+      const tc = msg.tool_calls[c];
+      const name = tc.function?.name ?? "";
+      if (!FILE_MUTATION_TOOL_NAMES.has(name)) continue;
+      if (isPairedToolResultError(messages, i, tc.id)) continue;
+      const parsed = parseJsonObject(tc.function?.arguments ?? "");
+      const targetPath = typeof parsed?.path === "string" ? parsed.path : "";
+      if (!targetPath) continue;
+      const key = normalizeMutationPath(targetPath);
+      const list = mutationsByPath.get(key) ?? [];
+      list.push({ msgIdx: i, callIdx: c });
+      mutationsByPath.set(key, list);
+    }
+  }
+  const superseded = new Set<string>();
+  for (const refs of mutationsByPath.values()) {
+    for (let k = 0; k < refs.length - 1; k++) {
+      superseded.add(`${refs[k].msgIdx}:${refs[k].callIdx}`);
+    }
+  }
+
+  const toolNameByCallId = buildToolNameByCallId(messages);
+  const next: BuiltinWireMessage[] = messages.map((m) => ({ ...m }));
+  let compactedCount = 0;
+
+  for (let i = pinnedHead; i < next.length; i++) {
+    const msg = next[i];
+    const isOlder = cutoffIndex !== -1 && i < cutoffIndex;
+
+    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      let updatedCalls: BuiltinWireMessage["tool_calls"] | null = null;
+      for (let c = 0; c < msg.tool_calls.length; c++) {
+        const tc = msg.tool_calls[c];
+        const name = tc.function?.name ?? "";
+        const rawArgs = tc.function?.arguments ?? "";
+
+        if (
+          COMMAND_TOOL_NAMES.has(name) &&
+          isOlder &&
+          rawArgs.length > DEFAULT_PI_COMMAND_ARGS_COMPACT_MIN_CHARS
+        ) {
+          const parsed = parseJsonObject(rawArgs);
+          const cmd = typeof parsed?.command === "string" ? parsed.command : "";
+          if (
+            cmd.length > DEFAULT_PI_COMMAND_ARGS_COMPACT_MIN_CHARS &&
+            !COMPACTED_STUB_RE.test(cmd)
+          ) {
+            if (!updatedCalls) updatedCalls = msg.tool_calls.slice();
+            updatedCalls[c] = {
+              ...tc,
+              function: {
+                ...tc.function,
+                arguments: JSON.stringify({
+                  ...parsed,
+                  command: `[compacted: ${name}, ${cmd.length} chars]`,
+                }),
+              },
+            };
+            compactedCount += 1;
+          }
+          continue;
+        }
+
+        if (!FILE_MUTATION_TOOL_NAMES.has(name)) continue;
+        if (!isOlder && !superseded.has(`${i}:${c}`)) continue;
+        const parsed = parseJsonObject(rawArgs);
+        if (!parsed) continue;
+        const targetPath = typeof parsed.path === "string" ? parsed.path : "<unknown>";
+        let changed = false;
+        const stubbed: Record<string, unknown> = { ...parsed };
+        for (const field of [
+          "content",
+          "edit",
+          "old_string",
+          "new_string",
+          "replacement",
+          "target",
+        ]) {
+          const val = stubbed[field];
+          if (typeof val === "string" && val.length > 160 && !COMPACTED_STUB_RE.test(val)) {
+            const lines = val.split(/\r?\n/).length;
+            stubbed[field] =
+              `[compacted: ${name} ${targetPath}, ${val.length} chars, ${lines} lines]`;
+            changed = true;
+          }
+        }
+        if (changed) {
+          if (!updatedCalls) updatedCalls = msg.tool_calls.slice();
+          updatedCalls[c] = {
+            ...tc,
+            function: { ...tc.function, arguments: JSON.stringify(stubbed) },
+          };
+          compactedCount += 1;
+        }
+      }
+      if (updatedCalls) {
+        next[i] = { ...msg, tool_calls: updatedCalls };
+      }
+      continue;
+    }
+
+    if (msg.role === "tool" && isOlder) {
+      const content = typeof msg.content === "string" ? msg.content : "";
+      if (COMPACTED_STUB_RE.test(content)) continue;
+      const toolName =
+        (msg.tool_call_id ? toolNameByCallId.get(msg.tool_call_id) : undefined) ?? "tool";
+      const status = inferToolResultStatus(content);
+      next[i] = {
+        ...msg,
+        content: `[compacted: ${toolName} -> ${status}, ${content.length} chars]`,
+      };
+      compactedCount += 1;
+    }
+  }
+
+  return { messages: next, compactedCount };
+}
+
+/**
+ * Two-tier Pi conversation compaction keyed on `reserveTokens` headroom:
+ * triggers when estimated prompt tokens >= `contextWindowTokens - reserveTokens`
+ * (default: 131072 - 46000 = 85072 tokens), preserving the KV prefix cache
+ * between sweeps.
+ * - Tier 1: Stubs superseded/aged file-mutation args, aged oversized command
+ *   args, and aged tool outputs older than `keepRecentTurns`.
+ * - Tier 2: Re-compacts with a shorter tail (2 turns, or 1 on forced overflow
+ *   retry) and folds older middle turns into a deterministic
+ *   `[COMPACTED HISTORY DIGEST]` message.
+ */
+export function compactBuiltinConversation(
+  messages: readonly BuiltinWireMessage[],
+  options: PiCompactionOptions = {},
+  toolsChars = 0,
+  lastUsage?: PiLastPromptUsage | null
+): PiCompactionResult {
+  const thresholdTokens = resolvePiCompactionThresholdTokens(
+    options.contextWindowTokens,
+    options.reserveTokens
+  );
+  const estimatedTokensBefore = estimateBuiltinConversationTokens(messages, toolsChars, lastUsage);
+
+  if (!options.force && estimatedTokensBefore < thresholdTokens) {
+    return {
+      messages: [...messages],
+      compactedCount: 0,
+      estimatedTokensBefore,
+      estimatedTokensAfter: estimatedTokensBefore,
+      thresholdTokens,
+      tier: 0,
+    };
+  }
+
+  const hasSystem = messages[0]?.role === "system";
+  const pinnedHead = Math.min(messages.length, hasSystem ? 2 : 1);
+  const keepRecentTurns = options.keepRecentTurns ?? DEFAULT_PI_KEEP_RECENT_TURNS;
+
+  const tier1 = applyTier1Compaction(messages, pinnedHead, keepRecentTurns);
+  const charsBefore = measureBuiltinConversationChars(messages, toolsChars);
+  const charsAfterTier1 = measureBuiltinConversationChars(tier1.messages, toolsChars);
+  const tier1CharsEstimate = estimateBuiltinConversationTokens(tier1.messages, toolsChars, null);
+  const afterTier1Tokens =
+    tier1.compactedCount > 0
+      ? Math.max(
+          tier1CharsEstimate,
+          estimatedTokensBefore - Math.floor(Math.max(0, charsBefore - charsAfterTier1) / 3.5)
+        )
+      : estimatedTokensBefore;
+  if (!options.force && tier1.compactedCount > 0 && afterTier1Tokens < thresholdTokens) {
+    return {
+      messages: tier1.messages,
+      compactedCount: tier1.compactedCount,
+      estimatedTokensBefore,
+      estimatedTokensAfter: afterTier1Tokens,
+      thresholdTokens,
+      tier: 1,
+    };
+  }
+
+  // Tier 2 emergency rolling compaction + digest folding.
+  const allAssistantIndices: number[] = [];
+  for (let i = pinnedHead; i < tier1.messages.length; i++) {
+    if (tier1.messages[i].role === "assistant") {
+      allAssistantIndices.push(i);
+    }
+  }
+  const keepTailTurns = options.force ? 1 : allAssistantIndices.length > 2 ? 2 : 1;
+  const step1 = applyTier1Compaction(tier1.messages, pinnedHead, keepTailTurns);
+  let base = step1.messages;
+  let compactedCount = tier1.compactedCount + step1.compactedCount;
+  let estimatedTokensAfter = estimateBuiltinConversationTokens(base, toolsChars, null);
+
+  if (options.force || estimatedTokensAfter >= thresholdTokens) {
+    const assistantIndices: number[] = [];
+    for (let i = pinnedHead; i < base.length; i++) {
+      if (base[i].role === "assistant") {
+        assistantIndices.push(i);
+      }
+    }
+    if (assistantIndices.length > keepTailTurns) {
+      const keepFromIdx = assistantIndices[assistantIndices.length - keepTailTurns];
+      const folded = base.slice(pinnedHead, keepFromIdx);
+      if (folded.length > 0) {
+        const mutatedPaths = new Set<string>();
+        const toolSummaries: string[] = [];
+        const toolNameByCallId = buildToolNameByCallId(folded);
+        for (const msg of folded) {
+          if (msg.role === "assistant" && Array.isArray(msg.tool_calls)) {
+            for (const tc of msg.tool_calls) {
+              const name = tc.function?.name ?? "";
+              if (!FILE_MUTATION_TOOL_NAMES.has(name)) continue;
+              const parsed = parseJsonObject(tc.function?.arguments ?? "");
+              if (typeof parsed?.path === "string" && parsed.path.trim()) {
+                mutatedPaths.add(parsed.path.trim());
+              }
+            }
+          } else if (msg.role === "tool") {
+            const name =
+              (msg.tool_call_id ? toolNameByCallId.get(msg.tool_call_id) : undefined) ?? "tool";
+            const content = typeof msg.content === "string" ? msg.content : "";
+            const status = inferToolResultStatus(content);
+            const firstLine = content.split(/\r?\n/)[0]?.slice(0, 120) || status;
+            toolSummaries.push(`- ${name} [${status}]: ${firstLine}`);
+          }
+        }
+        const mutatedList = Array.from(mutatedPaths).slice(-30);
+        const recentSummaries = toolSummaries.slice(-12);
+        const digestLines = [
+          "[COMPACTED HISTORY DIGEST]",
+          `Folded ${folded.length} earlier messages to stay inside context budget (reserveTokens headroom).`,
+          ...(mutatedList.length > 0
+            ? [`Mutated files (${mutatedList.length}): ${mutatedList.join(", ")}`]
+            : []),
+          ...(recentSummaries.length > 0 ? ["Recent tool outcomes:", ...recentSummaries] : []),
+        ];
+        base = [
+          ...base.slice(0, pinnedHead),
+          { role: "user", content: digestLines.join("\n") },
+          ...base.slice(keepFromIdx),
+        ];
+        compactedCount += folded.length;
+        estimatedTokensAfter = estimateBuiltinConversationTokens(base, toolsChars, null);
+      }
+    }
+  }
+
+  // Last-resort truncation on forced HTTP 400 retry when even the kept tail exceeds budget.
+  if (options.force && estimatedTokensAfter >= thresholdTokens) {
+    base = base.map((msg, idx) => {
+      if (idx < pinnedHead) return msg;
+      if (msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 3_000) {
+        compactedCount += 1;
+        return {
+          ...msg,
+          content: `${msg.content.slice(0, 1_800)}\n... [compacted overflow tail: ${msg.content.length - 2_600} chars omitted] ...\n${msg.content.slice(-800)}`,
+        };
+      }
+      return msg;
+    });
+    estimatedTokensAfter = estimateBuiltinConversationTokens(base, toolsChars, null);
+  }
+
+  return {
+    messages: base,
+    compactedCount,
+    estimatedTokensBefore,
+    estimatedTokensAfter,
+    thresholdTokens,
+    tier: compactedCount > tier1.compactedCount ? 2 : compactedCount > 0 ? 1 : 0,
+  };
 }
 
 /**
@@ -490,12 +959,45 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
     }
   }
 
-  const conversation: BuiltinWireMessage[] = [...initialMessages];
+  let conversation: BuiltinWireMessage[] = [...initialMessages];
+  const toolsChars = openAiTools ? JSON.stringify(openAiTools).length : 0;
+  const contextWindowTokens =
+    parsePositiveInt(opts.contextWindowTokens) ??
+    parsePositiveInt(process.env.PI_CONTEXT_WINDOW_TOKENS) ??
+    parsePositiveInt(process.env.LLM_CONTEXT_WINDOW_TOKENS) ??
+    DEFAULT_PI_CONTEXT_WINDOW_TOKENS;
+  const reserveTokens =
+    parseNonNegativeInt(opts.reserveTokens) ??
+    parseNonNegativeInt(process.env.PI_COMPACTION_RESERVE_TOKENS) ??
+    DEFAULT_PI_RESERVE_TOKENS;
+  let totalCompactions = 0;
+  let lastUsage: PiLastPromptUsage | null = null;
+  let overflowRetries = 0;
 
   for (let round = 1; round <= maxRounds; round++) {
     if (opts.signal?.aborted) {
       throw new Error("aborted");
     }
+
+    const preCompaction = compactBuiltinConversation(
+      conversation,
+      { contextWindowTokens, reserveTokens, keepRecentTurns: DEFAULT_PI_KEEP_RECENT_TURNS },
+      toolsChars,
+      lastUsage
+    );
+    if (preCompaction.compactedCount > 0) {
+      conversation = preCompaction.messages;
+      totalCompactions += 1;
+      lastUsage = null;
+      process.stderr.write(
+        `[pi-compaction] round=${round} tier=${preCompaction.tier} compacted=${preCompaction.compactedCount} estTokens=${preCompaction.estimatedTokensBefore}->${preCompaction.estimatedTokensAfter} threshold=${preCompaction.thresholdTokens} reserve=${reserveTokens}\n`
+      );
+    }
+
+    const conversationCharsBeforeRequest = measureBuiltinConversationChars(
+      conversation,
+      toolsChars
+    );
 
     const body: Record<string, unknown> = useOpenAiSse
       ? {
@@ -520,6 +1022,25 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
+      if (res.status === 400 && CONTEXT_OVERFLOW_RE.test(errText) && overflowRetries < 2) {
+        overflowRetries += 1;
+        const forced = compactBuiltinConversation(
+          conversation,
+          { contextWindowTokens, reserveTokens, force: true },
+          toolsChars,
+          lastUsage
+        );
+        if (forced.compactedCount > 0) {
+          conversation = forced.messages;
+          totalCompactions += 1;
+          lastUsage = null;
+          process.stderr.write(
+            `[pi-compaction] overflow-retry=${overflowRetries} round=${round} tier=${forced.tier} compacted=${forced.compactedCount} estTokens=${forced.estimatedTokensBefore}->${forced.estimatedTokensAfter} threshold=${forced.thresholdTokens} reserve=${reserveTokens}\n`
+          );
+          round -= 1;
+          continue;
+        }
+      }
       throw new Error(`pi_llm_http_${res.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`);
     }
     if (!res.body) {
@@ -675,7 +1196,21 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
     }
 
     if (roundUsage) {
-      const usageEv = emitUsageEvent(opts, roundUsage);
+      const resolvedUsage = roundUsage as {
+        inputTokens: number;
+        outputTokens: number;
+        cacheReadTokens?: number;
+      };
+      if (resolvedUsage.inputTokens > 0) {
+        lastUsage = {
+          promptTokens: resolvedUsage.inputTokens,
+          chars: conversationCharsBeforeRequest,
+        };
+      }
+      const usageEv = emitUsageEvent(opts, {
+        ...resolvedUsage,
+        ...(totalCompactions > 0 ? { compactions: totalCompactions } : {}),
+      });
       if (usageEv) opts.emit(usageEv);
     }
 

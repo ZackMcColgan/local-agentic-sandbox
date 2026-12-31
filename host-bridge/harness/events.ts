@@ -60,6 +60,7 @@ export interface UsageEvent extends BaseHarnessEvent {
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  compactions?: number;
 }
 
 export interface RunSettledEvent extends BaseHarnessEvent {

@@ -51,6 +51,10 @@ export interface PiHostTurnOptions {
   enableTools?: boolean;
   /** Maximum LLM tool-calling rounds for the Pi worker. */
   maxRounds?: number;
+  /** Native context window size (tokens) forwarded to Pi compaction. */
+  contextWindowTokens?: number;
+  /** Reserved token headroom triggering Pi compaction (default 46000). */
+  reserveTokens?: number;
   /** Optional host-runner URL forwarded to the Pi worker for HOST tool calls. */
   hostRunnerUrl?: string;
   /** Explicit opt-in for unit tests only. Production always spawns isolated child worker. */
@@ -241,6 +245,16 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     emitShell(event);
     if (event.type === "usage") {
       usage = accumulateUsage(usage, event.inputTokens, event.outputTokens, event.cacheReadTokens);
+      if (
+        typeof event.compactions === "number" &&
+        Number.isFinite(event.compactions) &&
+        event.compactions >= 0
+      ) {
+        usage = {
+          ...usage,
+          compactions: Math.max(usage.compactions, event.compactions),
+        };
+      }
       options.onUsage?.({
         promptTokens: event.inputTokens,
         completionTokens: event.outputTokens,
@@ -315,6 +329,10 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       ...(options.messages ? { messages: options.messages } : {}),
       ...(options.enableTools !== undefined ? { enableTools: options.enableTools } : {}),
       ...(options.maxRounds !== undefined ? { maxRounds: options.maxRounds } : {}),
+      ...(options.contextWindowTokens !== undefined
+        ? { contextWindowTokens: options.contextWindowTokens }
+        : {}),
+      ...(options.reserveTokens !== undefined ? { reserveTokens: options.reserveTokens } : {}),
       ...(effectiveHostRunnerUrl ? { hostRunnerUrl: effectiveHostRunnerUrl } : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
