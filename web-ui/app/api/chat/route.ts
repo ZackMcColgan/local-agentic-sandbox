@@ -49,9 +49,6 @@ import {
 import { runPiChatTurn, isPiRoute } from "@/lib/chat/piChatBridge";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
 
-void runPiChatTurn;
-void isPiRoute;
-
 const getLlmBaseUrl = () =>
   process.env.LLM_BASE_URL || process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";
 
@@ -577,7 +574,40 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
           req.signal.removeEventListener("abort", cleanupClientSignal);
           sseWriter.closeWriterPreStart(1000);
         },
-        runTurn: (job, worktree, lease) => runChatTurn(deps, job, worktree, lease),
+        runTurn: async (job, worktree, lease) => {
+          void lease;
+          if (isPiRoute({ kind: "chat" })) {
+            runTurnStarted = true;
+            try {
+              const piResult = await runPiChatTurn({
+                runId: job.id,
+                threadId: job.threadId,
+                prompt: job.prompt,
+                worktreePath: worktree?.path,
+                signal: turnAbortController.signal,
+                onShellEvent: (event) => sendEvent(event as unknown as Record<string, unknown>),
+              });
+              sendEvent({ type: "done", status: piResult.status, runId: piResult.runId });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              sendEvent({ type: "error", error: msg });
+            } finally {
+              runTurnFinallyRan = true;
+              sseWriter.stopHeartbeat();
+              if (persistThreadId) {
+                activeExecutionSet.delete(persistThreadId);
+                clearTurnActive(persistThreadId);
+                clearTurnQueued(persistThreadId, threadsDir);
+                clearTurnAbortController(persistThreadId);
+                clearRoundAbortController(persistThreadId);
+              }
+              req.signal.removeEventListener("abort", cleanupClientSignal);
+              sseWriter.closeWriterPreStart(1000);
+            }
+            return;
+          }
+          return runChatTurn(deps, job, worktree, lease);
+        },
       }
     );
     turnEnqueued = true;

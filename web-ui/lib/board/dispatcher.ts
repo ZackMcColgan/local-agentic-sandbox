@@ -2,8 +2,6 @@ import { BoardStore, isItemEligible, type BoardHandoff, type BoardItem } from ".
 import { loadOperatorMemory } from "../memory/operatorMemory";
 import { runPiBoardTurn, isPiRoute } from "../chat/piChatBridge";
 
-export { runPiBoardTurn, isPiRoute };
-
 export const DISPATCHER_AUTO_ISSUE_DEFAULT = false;
 
 export type DispatcherHandoff = BoardHandoff;
@@ -181,6 +179,13 @@ export async function dispatchNextBoardItem(opts: DispatchOptions): Promise<Disp
   }
 
   const { threadId } = await opts.issueThread({ item, brief });
+  if (isPiRoute({ kind: "board" })) {
+    await runPiBoardTurn({
+      runId: `board-${item.id}-${Date.now()}`,
+      threadId,
+      prompt: brief,
+    });
+  }
   const reason = `Issued thread ${threadId} for ${item.id} (${item.key} ${item.title}).`;
   log(`[dispatcher] ${reason}`);
   return { action: "issued", reason, item, brief, threadId };
