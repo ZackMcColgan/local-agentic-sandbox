@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import {
   DEFAULT_HARNESS_ENGINE,
@@ -30,25 +31,11 @@ function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-describe("HARNESS_ENGINE config", () => {
-  it("defaults to legacy when unset or blank", () => {
-    assert.equal(DEFAULT_HARNESS_ENGINE, "legacy");
-    assert.equal(resolveHarnessEngine({}), "legacy");
-    assert.equal(resolveHarnessEngine({ HARNESS_ENGINE: "   " }), "legacy");
-    assert.equal(isPiEngineEnabled({}), false);
-  });
-
-  it("accepts legacy and pi case-insensitively", () => {
-    assert.equal(resolveHarnessEngine({ HARNESS_ENGINE: "LEGACY" }), "legacy");
-    assert.equal(resolveHarnessEngine({ HARNESS_ENGINE: " Pi " }), "pi");
-    assert.equal(isPiEngineEnabled({ HARNESS_ENGINE: "pi" }), true);
-  });
-
-  it("throws on invalid HARNESS_ENGINE values", () => {
-    assert.throws(
-      () => resolveHarnessEngine({ HARNESS_ENGINE: "invalid-engine" }),
-      /Invalid HARNESS_ENGINE/
-    );
+describe("Harness engine config", () => {
+  it("uses pi as the only engine", () => {
+    assert.equal(DEFAULT_HARNESS_ENGINE, "pi");
+    assert.equal(resolveHarnessEngine(), "pi");
+    assert.equal(isPiEngineEnabled(), true);
   });
 });
 
@@ -234,7 +221,6 @@ describe("PiWorkerSupervisor crash isolation", () => {
       signal: NodeJS.Signals | null;
       crashed: boolean;
     }>((resolve) => {
-      const { pathToFileURL } = require("node:url") as typeof import("node:url");
       const tsxLoader = pathToFileURL(require.resolve("tsx")).href;
       const supervisor = new PiWorkerSupervisor({
         command: process.execPath,

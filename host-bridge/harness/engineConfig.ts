@@ -1,24 +1,11 @@
-export type HarnessEngine = "legacy" | "pi";
+export type HarnessEngine = "pi";
 
-export const DEFAULT_HARNESS_ENGINE: HarnessEngine = "legacy";
+export const DEFAULT_HARNESS_ENGINE: HarnessEngine = "pi";
 
-export function resolveHarnessEngine(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): HarnessEngine {
-  const raw = env.HARNESS_ENGINE?.trim().toLowerCase();
-  if (!raw) {
-    return DEFAULT_HARNESS_ENGINE;
-  }
-  if (raw === "legacy" || raw === "pi") {
-    return raw;
-  }
-  throw new Error(
-    `Invalid HARNESS_ENGINE value "${env.HARNESS_ENGINE}". Expected "legacy" or "pi".`
-  );
+export function resolveHarnessEngine(): HarnessEngine {
+  return DEFAULT_HARNESS_ENGINE;
 }
 
-export function isPiEngineEnabled(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  return resolveHarnessEngine(env) === "pi";
+export function isPiEngineEnabled(): boolean {
+  return true;
 }
