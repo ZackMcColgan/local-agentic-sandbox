@@ -7,6 +7,8 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 import { createHarnessEvent, type NormalizedHarnessEvent } from "./events";
 import {
@@ -57,8 +59,59 @@ export interface PiWorkerSupervisorOptions {
   onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; crashed: boolean }) => void;
 }
 
+/**
+ * Resolves an optional standalone worker script override from the environment.
+ * Returns undefined when unset or when the path does not exist on disk.
+ */
+export function resolveConfiguredPiWorkerEntry(
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const raw = env.PI_WORKER_ENTRY?.trim();
+  if (!raw) {
+    return undefined;
+  }
+  return fs.existsSync(raw) ? path.resolve(raw) : undefined;
+}
+
+/**
+ * Returns true only when `entryPath` is a standalone compiled JS worker script
+ * that can safely be executed directly via `node <entryPath>`.
+ *
+ * Returns false for:
+ *  - Next.js / webpack bundled chunks (e.g. `.next/server/chunks/4198.js`,
+ *    `.next/server/instrumentation.js`), which exit with code 0 without emitting
+ *    `ready` when spawned directly;
+ *  - uncompiled TypeScript sources (`piWorker.ts`), which fail under plain `node`.
+ */
+export function isStandalonePiWorkerEntry(entryPath: string | undefined): boolean {
+  if (!entryPath || entryPath.trim().length === 0) {
+    return false;
+  }
+  const normalized = entryPath.trim();
+  if (/[\\/]\.next[\\/]/.test(normalized)) {
+    return false;
+  }
+  const base = path.basename(normalized);
+  return /^piWorker\.(js|cjs|mjs)$/i.test(base);
+}
+
+/**
+ * Returns true when `PiWorkerSupervisor` has a safe default standalone child
+ * entrypoint to spawn without explicit `command`/`args`.
+ */
+export function canSpawnDefaultPiWorker(
+  entryPath: string = typeof __filename === "string" ? __filename : "",
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (resolveConfiguredPiWorkerEntry(env)) {
+    return true;
+  }
+  return isStandalonePiWorkerEntry(entryPath);
+}
+
 export class PiWorkerSupervisor {
   private child: ChildProcess | null = null;
+  private inProcessFallback: InProcessPiWorker | null = null;
   private activeRun: { runId: string; threadId: string } | null = null;
   private settled = false;
   private stopping = false;
@@ -66,6 +119,7 @@ export class PiWorkerSupervisor {
   private readonly onExit:
     | ((info: { code: number | null; signal: NodeJS.Signals | null; crashed: boolean }) => void)
     | undefined;
+  private readonly hasExplicitSpawn: boolean;
   private readonly command: string;
   private readonly args: string[];
   private readonly env: NodeJS.ProcessEnv;
@@ -76,10 +130,15 @@ export class PiWorkerSupervisor {
       this.eventListeners.push(options.onEvent);
     }
     this.onExit = options.onExit;
-    this.command = options.command ?? process.execPath;
-    this.args = options.args ?? [__filename];
     this.env = { ...process.env, ...options.env };
     this.cwd = options.cwd;
+    this.hasExplicitSpawn = options.command !== undefined || options.args !== undefined;
+    const configuredEntry = this.hasExplicitSpawn
+      ? undefined
+      : resolveConfiguredPiWorkerEntry(this.env);
+    const defaultEntry = configuredEntry ?? (typeof __filename === "string" ? __filename : "");
+    this.command = options.command ?? process.execPath;
+    this.args = options.args ?? [defaultEntry];
   }
 
   /** Registers an additional normalized-event listener (workers push events here). */
@@ -94,15 +153,38 @@ export class PiWorkerSupervisor {
   }
 
   isRunning(): boolean {
+    if (this.inProcessFallback) {
+      return this.inProcessFallback.isRunning();
+    }
     return this.child !== null && this.child.exitCode === null && !this.child.killed;
   }
 
   start(): Promise<number> {
+    if (this.inProcessFallback?.isRunning()) {
+      return Promise.resolve(process.pid);
+    }
     if (this.isRunning() && this.child?.pid) {
       return Promise.resolve(this.child.pid);
     }
     this.stopping = false;
     this.settled = false;
+
+    // In deployed bundles (e.g. Next.js standalone webpack chunks) or uncompiled
+    // TS runs without explicit command/args, spawning `[__filename]` executes a
+    // non-entrypoint chunk that exits with code 0 (or 1) before emitting `ready`.
+    // Fall back to InProcessPiWorker so the turn still runs through Pi cleanly.
+    if (!this.hasExplicitSpawn && !isStandalonePiWorkerEntry(this.args[0])) {
+      const worker = new InProcessPiWorker();
+      worker.onEvent((event) => {
+        if (event.type === "run.settled") {
+          this.settled = true;
+          this.activeRun = null;
+        }
+        this.emitEvent(event);
+      });
+      this.inProcessFallback = worker;
+      return worker.start();
+    }
 
     return new Promise((resolve, reject) => {
       const child = spawn(this.command, this.args, {
@@ -176,6 +258,13 @@ export class PiWorkerSupervisor {
   }
 
   send(cmd: PiWorkerCommand): boolean {
+    if (this.inProcessFallback) {
+      if (cmd.kind === "start") {
+        this.activeRun = { runId: cmd.runId, threadId: cmd.threadId };
+        this.settled = false;
+      }
+      return this.inProcessFallback.send(cmd);
+    }
     if (!this.child?.stdin || this.child.stdin.destroyed) {
       return false;
     }
@@ -188,6 +277,14 @@ export class PiWorkerSupervisor {
   }
 
   async stop(timeoutMs = 2_000): Promise<void> {
+    if (this.inProcessFallback) {
+      this.stopping = true;
+      const worker = this.inProcessFallback;
+      this.inProcessFallback = null;
+      await worker.stop();
+      this.onExit?.({ code: 0, signal: null, crashed: false });
+      return;
+    }
     const child = this.child;
     if (!child) {
       return;

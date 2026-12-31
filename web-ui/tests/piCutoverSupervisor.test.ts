@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { describe, it } from "node:test";
 import {
   runPiHostTurn,
@@ -9,8 +10,15 @@ import {
   type PiHostTurnWorker,
 } from "../lib/agent/piTurnRunner";
 import { runPiChatTurn, runPiBrowserTurn, runPiBoardTurn } from "../lib/chat/piChatBridge";
+import { dispatchTaskExecutor } from "../lib/subagents/supervisor";
+import type { TaskManifest } from "../lib/subagents/types";
 import { createHarnessEvent, type NormalizedHarnessEvent } from "../../host-bridge/harness/events";
 import { resolvePiSessionRef, PI_TOOL_NAMES } from "../../host-bridge/harness/piTools";
+import {
+  PiWorkerSupervisor,
+  isStandalonePiWorkerEntry,
+  canSpawnDefaultPiWorker,
+} from "../../host-bridge/harness/piWorker";
 import { toShellStreamEvent } from "../../host-bridge/harness/eventBridge";
 
 /** Fake worker that replays a scripted normalized-event stream. */
@@ -379,5 +387,127 @@ describe("PR-F Pi cutover supervisor", () => {
     assert.ok(PI_TOOL_NAMES.includes("host_write"));
     assert.ok(PI_TOOL_NAMES.includes("git_push_pr"));
     assert.ok(PI_TOOL_NAMES.includes("browser_screenshot"));
+  });
+
+  it("rejects Next.js webpack chunks and uncompiled TS files as default Pi worker entries", () => {
+    assert.equal(isStandalonePiWorkerEntry("/app/web-ui/.next/server/chunks/4198.js"), false);
+    assert.equal(
+      isStandalonePiWorkerEntry("C:\\repo\\web-ui\\.next\\server\\chunks\\4198.js"),
+      false
+    );
+    assert.equal(isStandalonePiWorkerEntry("/app/web-ui/.next/server/instrumentation.js"), false);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.ts"), false);
+    assert.equal(isStandalonePiWorkerEntry(""), false);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.js"), true);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.cjs"), true);
+    assert.equal(
+      canSpawnDefaultPiWorker("/app/web-ui/.next/server/chunks/4198.js", {
+        NODE_ENV: "production",
+      }),
+      false
+    );
+    assert.equal(
+      canSpawnDefaultPiWorker("/app/host-bridge/harness/piWorker.js", { NODE_ENV: "production" }),
+      true
+    );
+  });
+
+  it("starts PiWorkerSupervisor, runPiHostTurn, and dispatchTaskExecutor without exiting code=0 before ready", async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        res.write(JSON.stringify({ message: { thinking: "Checking state." } }) + "\n");
+        res.write(JSON.stringify({ message: { content: "Worker startup OK." } }) + "\n");
+        res.write(JSON.stringify({ done: true, prompt_eval_count: 10, eval_count: 5 }) + "\n");
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const stubUrl = `http://127.0.0.1:${addr.port}`;
+    const prevBaseUrl = process.env.LLM_BASE_URL;
+    const prevEngine = process.env.LLM_ENGINE;
+    process.env.LLM_BASE_URL = stubUrl;
+    process.env.LLM_ENGINE = "ollama";
+
+    try {
+      // 1. Direct PiWorkerSupervisor with default (unbundled/TS) entrypoint falls back in-process.
+      const events: NormalizedHarnessEvent[] = [];
+      const sup = new PiWorkerSupervisor({ onEvent: (ev) => events.push(ev) });
+      const pid = await sup.start();
+      assert.equal(pid, process.pid);
+      assert.equal(
+        sup.send({
+          kind: "start",
+          runId: "r_sup_fallback",
+          threadId: "t_sup_fallback",
+          prompt: "hello",
+          llmBaseUrl: stubUrl,
+        }),
+        true
+      );
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("timed out waiting for run.settled")),
+          5_000
+        );
+        sup.onEvent((ev) => {
+          if (ev.type === "run.settled") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      await sup.stop();
+      assert.ok(events.some((e) => e.type === "run.started"));
+      assert.ok(events.some((e) => e.type === "thinking" && e.text.includes("Checking state.")));
+      assert.ok(events.some((e) => e.type === "delta" && e.text.includes("Worker startup OK.")));
+      const settled = events.find((e) => e.type === "run.settled");
+      assert.equal(settled?.status, "completed");
+
+      // 2. runPiHostTurn without explicit inProcess flag completes instead of exiting code=0.
+      const hostRes = await runPiHostTurn({
+        runId: "r_host_default",
+        threadId: "t_host_default",
+        prompt: "run host check",
+        env: { ...process.env, LLM_BASE_URL: stubUrl },
+      });
+      assert.equal(hostRes.status, "finished");
+      assert.equal(hostRes.finalMessage, "Worker startup OK.");
+      assert.equal(hostRes.thinkingText, "Checking state.");
+
+      // 3. dispatchTaskExecutor (benchmark supervisor path) completes without parking at 0 rounds.
+      const task: TaskManifest = {
+        taskId: "task-bench-startup",
+        threadId: "thr-bench-startup",
+        goal: "Verify worker startup in deployed bundle",
+        toolchain: "node:22",
+        branchName: "task/bench-startup",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const route = dispatchTaskExecutor(task, {
+        env: { ...process.env, LLM_BASE_URL: stubUrl },
+      });
+      const benchRes = await route.runDirect();
+      assert.equal(benchRes.status, "finished");
+      assert.equal(benchRes.finalMessage, "Worker startup OK.");
+    } finally {
+      if (prevBaseUrl === undefined) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = prevBaseUrl;
+      if (prevEngine === undefined) delete process.env.LLM_ENGINE;
+      else process.env.LLM_ENGINE = prevEngine;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

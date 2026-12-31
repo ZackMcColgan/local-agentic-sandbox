@@ -309,6 +309,7 @@ export function dispatchTaskExecutor(
         worktreePath: cwd,
         model: options?.model,
         inMemory: true,
+        inProcess: true,
         approvalPolicy: "manual",
         signal: options?.signal,
         env: options?.env,

@@ -14,6 +14,7 @@
  */
 
 import {
+  canSpawnDefaultPiWorker,
   InProcessPiWorker,
   PiWorkerSupervisor,
   type PiWorkerCommand,
@@ -203,9 +204,13 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
   const approvalPolicy: PiApprovalPolicy = options.approvalPolicy ?? "manual";
   const startedAt = Date.now();
 
+  const useInProcess =
+    options.inProcess === true ||
+    (options.inProcess !== false &&
+      !canSpawnDefaultPiWorker(undefined, options.env ?? process.env));
   const worker: PiHostTurnWorker =
     options.worker ??
-    (options.inProcess
+    (useInProcess
       ? new InProcessPiWorker()
       : new PiWorkerSupervisor({
           ...(options.env ? { env: options.env } : {}),
@@ -280,6 +285,8 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     });
     await worker.start();
 
+    const effectiveLlmBaseUrl =
+      options.llmBaseUrl ?? options.env?.LLM_BASE_URL ?? options.env?.OLLAMA_BASE_URL;
     const startCmd: PiWorkerCommand = {
       kind: "start",
       runId: options.runId,
@@ -288,7 +295,7 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       inMemory,
       ...(options.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options.model ? { model: options.model } : {}),
-      ...(options.llmBaseUrl ? { llmBaseUrl: options.llmBaseUrl } : {}),
+      ...(effectiveLlmBaseUrl ? { llmBaseUrl: effectiveLlmBaseUrl } : {}),
       ...(options.messages ? { messages: options.messages } : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
