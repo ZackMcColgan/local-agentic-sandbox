@@ -81,3 +81,5 @@ deploy/ssl/*.pem
 web-ui/.tmp-e2e-threads/
 web-ui/sr-only.patch
 fail-summary.txt
+web-ui/.tmp-threads-test-*/
+
