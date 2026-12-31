@@ -246,12 +246,22 @@ export function createAgentStreamEmitter(
   const assistantMessageId = `msg-${task.taskId}-progress`;
   const traces: AgentExecutionTraceItem[] = [];
   const runningStartMs = new Map<number, number>();
-  const thoughtChunks: string[] = [];
+  let thoughtText = "";
+  let lastPersistMs = 0;
   let content = "";
   let messageStatus: ThreadMessage["status"] = "streaming";
 
-  const persistThreadMessage = (timestamp: string, hb?: BuilderActivityHeartbeat) => {
+  const persistThreadMessage = (
+    timestamp: string,
+    hb?: BuilderActivityHeartbeat,
+    force = false
+  ) => {
     if (!threadId) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - lastPersistMs < 500) {
+      return;
+    }
+    lastPersistMs = nowMs;
     try {
       const store = new ThreadStore(threadsDirectory);
       store.upsertMessage(threadId, {
@@ -260,7 +270,7 @@ export function createAgentStreamEmitter(
         taskId: task.taskId,
         status: messageStatus,
         traces: traces.map((t) => ({ ...t })),
-        thought: thoughtChunks.join("\n\n"),
+        thought: thoughtText,
         content,
         timestamp,
       });
@@ -279,7 +289,7 @@ export function createAgentStreamEmitter(
     activeExecutionSet.add(threadId);
     markTurnActive(threadId, startedAt);
   }
-  persistThreadMessage(startedAt);
+  persistThreadMessage(startedAt, undefined, true);
 
   return (event: AgentLoopEvent) => {
     const { phase, tool } = mapAgentEventToPhase(event);
@@ -362,9 +372,8 @@ export function createAgentStreamEmitter(
         updateTraceResult("verifier");
         break;
       case "assistant": {
-        const prose = (event.message || "").trim();
-        if (prose) {
-          thoughtChunks.push(prose);
+        if (event.message) {
+          thoughtText += event.message;
         }
         break;
       }
@@ -394,7 +403,8 @@ export function createAgentStreamEmitter(
         break;
     }
 
-    persistThreadMessage(hb.lastActivityAt, hb);
+    const forcePersist = event.type !== "assistant";
+    persistThreadMessage(hb.lastActivityAt, hb, forcePersist);
 
     if (
       (event.type === "tool_result" &&

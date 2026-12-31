@@ -34,7 +34,12 @@ export type PiWorkerCommand =
       worktreePath?: string;
       model?: string;
       llmBaseUrl?: string;
+      llmEngine?: string;
+      systemPrompt?: string;
       messages?: Array<{ role: string; content: string }>;
+      enableTools?: boolean;
+      maxRounds?: number;
+      hostRunnerUrl?: string;
       inMemory?: boolean;
       harnessSessionRef?: string;
     }
@@ -60,17 +65,35 @@ export interface PiWorkerSupervisorOptions {
 }
 
 /**
- * Resolves an optional standalone worker script override from the environment.
- * Returns undefined when unset or when the path does not exist on disk.
+ * Resolves the standalone compiled Pi worker script entrypoint.
+ * Checks `PI_WORKER_ENTRY` first, then well-known `host-bridge/dist/piWorker.cjs`
+ * bundle locations so Next.js standalone deployments always spawn an isolated
+ * child worker instead of webpack chunks or crashing in-process.
  */
 export function resolveConfiguredPiWorkerEntry(
   env: NodeJS.ProcessEnv = process.env
 ): string | undefined {
+  const candidates: string[] = [];
   const raw = env.PI_WORKER_ENTRY?.trim();
-  if (!raw) {
-    return undefined;
+  if (raw) {
+    candidates.push(raw);
   }
-  return fs.existsSync(raw) ? path.resolve(raw) : undefined;
+  const cwd = process.cwd();
+  candidates.push(
+    path.resolve(cwd, "host-bridge", "dist", "piWorker.cjs"),
+    path.resolve(cwd, "..", "host-bridge", "dist", "piWorker.cjs"),
+    "/app/host-bridge/dist/piWorker.cjs"
+  );
+  if (typeof __dirname === "string" && __dirname.length > 0) {
+    candidates.push(path.resolve(__dirname, "..", "dist", "piWorker.cjs"));
+  }
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (isStandalonePiWorkerEntry(resolved) && fs.existsSync(resolved)) {
+      return resolved;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -169,21 +192,16 @@ export class PiWorkerSupervisor {
     this.stopping = false;
     this.settled = false;
 
-    // In deployed bundles (e.g. Next.js standalone webpack chunks) or uncompiled
-    // TS runs without explicit command/args, spawning `[__filename]` executes a
-    // non-entrypoint chunk that exits with code 0 (or 1) before emitting `ready`.
-    // Fall back to InProcessPiWorker so the turn still runs through Pi cleanly.
+    // Always spawn an isolated child process for the Pi worker.
+    // Never fall back to in-process execution inside the Next.js server pod
+    // (an in-process LLM/tool loop can segfault the server container exit 139).
     if (!this.hasExplicitSpawn && !isStandalonePiWorkerEntry(this.args[0])) {
-      const worker = new InProcessPiWorker();
-      worker.onEvent((event) => {
-        if (event.type === "run.settled") {
-          this.settled = true;
-          this.activeRun = null;
-        }
-        this.emitEvent(event);
-      });
-      this.inProcessFallback = worker;
-      return worker.start();
+      return Promise.reject(
+        new Error(
+          `Pi worker bundle entry not found or invalid (${this.args[0] || "<empty>"}). ` +
+            `Build host-bridge/dist/piWorker.cjs via host-bridge/scripts/build-pi-worker.js or set PI_WORKER_ENTRY.`
+        )
+      );
     }
 
     return new Promise((resolve, reject) => {
@@ -194,6 +212,13 @@ export class PiWorkerSupervisor {
       });
       this.child = child;
       let readyResolved = false;
+      let stderrTail = "";
+
+      if (child.stderr) {
+        child.stderr.on("data", (chunk: Buffer | string) => {
+          stderrTail = (stderrTail + String(chunk)).slice(-2000);
+        });
+      }
 
       if (child.stdout) {
         const rl = readline.createInterface({ input: child.stdout });
@@ -231,6 +256,7 @@ export class PiWorkerSupervisor {
       child.once("exit", (code, signal) => {
         this.child = null;
         const crashed = !this.stopping && (code !== 0 || signal !== null);
+        const stderrNote = stderrTail.trim() ? ` stderr=${stderrTail.trim()}` : "";
         if (this.activeRun && !this.settled) {
           this.settled = true;
           const run = this.activeRun;
@@ -243,7 +269,7 @@ export class PiWorkerSupervisor {
               status: crashed ? "crashed" : "aborted",
               exitCode: code,
               error: crashed
-                ? `piWorker exited unexpectedly (code=${code}, signal=${signal ?? "none"})`
+                ? `piWorker exited unexpectedly (code=${code}, signal=${signal ?? "none"})${stderrNote}`
                 : "piWorker stopped before settling",
             })
           );
@@ -251,7 +277,9 @@ export class PiWorkerSupervisor {
         this.onExit?.({ code, signal, crashed });
         if (!readyResolved) {
           readyResolved = true;
-          reject(new Error(`piWorker exited before ready (code=${code}, signal=${signal})`));
+          reject(
+            new Error(`piWorker exited before ready (code=${code}, signal=${signal})${stderrNote}`)
+          );
         }
       });
     });
@@ -350,11 +378,105 @@ function resolveWorkerStartOptions(cmd: Extract<PiWorkerCommand, { kind: "start"
   return { inMemory, sessionRef };
 }
 
+async function callHostRunnerExecute(
+  hostRunnerUrl: string,
+  secret: string,
+  ownerKey: string,
+  tool: string,
+  args: Record<string, unknown>,
+  timeoutMs = 120_000
+): Promise<unknown> {
+  const endpoint = `${hostRunnerUrl.replace(/\/+$/, "")}/execute`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Host-Runner-Secret": secret,
+    },
+    body: JSON.stringify({ tool, args, ownerKey }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let parsed: unknown = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // leave raw text
+  }
+  if (!res.ok) {
+    throw new Error(
+      `host_runner_${res.status}: ${typeof parsed === "string" ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300)}`
+    );
+  }
+  return parsed;
+}
+
 function resolveWorkerToolExecutors(
   cmd: Extract<PiWorkerCommand, { kind: "start" }>
 ): PiToolExecutors | undefined {
-  // Default host-bridge executors operate against the worker's own filesystem
-  // and the managed host runner; overrides are injectable for tests.
+  const hostRunnerUrl = (cmd.hostRunnerUrl ?? process.env.HOST_RUNNER_URL ?? "").trim();
+  const secret = (process.env.HOST_RUNNER_SHARED_SECRET ?? "").trim();
+
+  if (hostRunnerUrl && secret) {
+    const ownerKey = cmd.runId;
+    const call = (tool: string, args: Record<string, unknown>, timeoutMs?: number) =>
+      callHostRunnerExecute(hostRunnerUrl, secret, ownerKey, tool, args, timeoutMs);
+
+    return {
+      hostRead: (args) =>
+        call("host_read_file", {
+          path: args.path,
+          ...(args.startLine !== undefined ? { startLine: args.startLine } : {}),
+          ...(args.endLine !== undefined ? { endLine: args.endLine } : {}),
+        }),
+      hostWrite: (args) => call("host_write_file", { path: args.path, content: args.content }),
+      hostEdit: (args) =>
+        call("host_replace_string", {
+          path: args.path,
+          oldString: args.oldText,
+          newString: args.newText,
+        }),
+      hostShell: (args) => {
+        const timeoutSec = Math.max(
+          1,
+          Math.min(600, Math.floor((args.timeoutMs ?? 120_000) / 1000))
+        );
+        return call(
+          "host_run_powershell",
+          {
+            command: args.command,
+            ...((args.cwd ?? cmd.worktreePath) ? { cwd: args.cwd ?? cmd.worktreePath } : {}),
+            timeoutSeconds: timeoutSec,
+          },
+          (timeoutSec + 20) * 1000
+        );
+      },
+      hostReadImage: (args) => call("host_read_image", { path: args.path }),
+      gitStatus: (args) =>
+        call("host_run_powershell", {
+          command: "git status --porcelain -uall",
+          ...((args.cwd ?? cmd.worktreePath) ? { cwd: args.cwd ?? cmd.worktreePath } : {}),
+        }),
+      gitDiff: (args) =>
+        call("host_run_powershell", {
+          command: `git diff${args.staged ? " --staged" : ""}${args.path ? ` -- "${args.path}"` : ""}`,
+          ...((args.cwd ?? cmd.worktreePath) ? { cwd: args.cwd ?? cmd.worktreePath } : {}),
+        }),
+      gitCommit: (args) => call("host_git_commit", { message: args.message }),
+      gitPushPr: (args) =>
+        call("host_git_pr_create", {
+          title: args.title,
+          body: args.body ?? "",
+          ...(args.base ? { baseBranch: args.base } : {}),
+        }),
+      browserNavigate: (args) => call("browser_navigate", { url: args.url }, 60_000),
+      browserSnapshot: (args) => call("browser_snapshot", args, 60_000),
+      browserScreenshot: (args) => call("browser_screenshot", args, 60_000),
+      browserAct: (args) => call("browser_act", args, 60_000),
+    };
+  }
+
+  // Fallback for local Windows runs without host-runner daemon.
   if (process.env.PI_WORKER_HOST_EXECUTORS !== "1") {
     return undefined;
   }
@@ -507,7 +629,12 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
           worktreePath: cmd.worktreePath,
           model: cmd.model,
           llmBaseUrl: cmd.llmBaseUrl,
+          llmEngine: cmd.llmEngine,
+          systemPrompt: cmd.systemPrompt,
           messages: cmd.messages,
+          enableTools: cmd.enableTools,
+          maxRounds: cmd.maxRounds,
+          toolContext,
           inMemory: sessionOptions.inMemory,
           sessionRef: sessionOptions.sessionRef,
           signal: abortController.signal,
@@ -684,7 +811,11 @@ export class InProcessPiWorker {
           worktreePath: cmd.worktreePath,
           model: cmd.model,
           llmBaseUrl: cmd.llmBaseUrl,
+          llmEngine: cmd.llmEngine,
+          systemPrompt: cmd.systemPrompt,
           messages: cmd.messages,
+          enableTools: cmd.enableTools,
+          maxRounds: cmd.maxRounds,
           inMemory: sessionOptions.inMemory,
           sessionRef: sessionOptions.sessionRef,
           signal: abortController.signal,

@@ -14,7 +14,6 @@
  */
 
 import {
-  canSpawnDefaultPiWorker,
   InProcessPiWorker,
   PiWorkerSupervisor,
   type PiWorkerCommand,
@@ -42,9 +41,19 @@ export interface PiHostTurnOptions {
   model?: string;
   /** Optional LLM endpoint URL forwarded to the Pi session. */
   llmBaseUrl?: string;
+  /** Optional LLM engine selector ("ollama" | "llamacpp" | "strata"). */
+  llmEngine?: string;
+  /** Optional system prompt forwarded to the Pi worker. */
+  systemPrompt?: string;
   /** Optional conversation history forwarded to the Pi session. */
   messages?: Array<{ role: string; content: string }>;
-  /** Run Pi session in-process instead of spawning a child worker (recommended for Next.js routes). */
+  /** When false, suppresses tool schemas and multi-round tool calls in the Pi worker. */
+  enableTools?: boolean;
+  /** Maximum LLM tool-calling rounds for the Pi worker. */
+  maxRounds?: number;
+  /** Optional host-runner URL forwarded to the Pi worker for HOST tool calls. */
+  hostRunnerUrl?: string;
+  /** Explicit opt-in for unit tests only. Production always spawns isolated child worker. */
   inProcess?: boolean;
   /** Default true: temporary in-memory sessions, no durable state. */
   inMemory?: boolean;
@@ -204,17 +213,12 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
   const approvalPolicy: PiApprovalPolicy = options.approvalPolicy ?? "manual";
   const startedAt = Date.now();
 
-  const useInProcess =
-    options.inProcess === true ||
-    (options.inProcess !== false &&
-      !canSpawnDefaultPiWorker(undefined, options.env ?? process.env));
   const worker: PiHostTurnWorker =
     options.worker ??
-    (useInProcess
+    (options.inProcess === true
       ? new InProcessPiWorker()
       : new PiWorkerSupervisor({
           ...(options.env ? { env: options.env } : {}),
-          ...(options.worktreePath ? { cwd: options.worktreePath } : {}),
         }));
 
   const shellEvents: ShellStreamEvent[] = [];
@@ -287,6 +291,8 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
 
     const effectiveLlmBaseUrl =
       options.llmBaseUrl ?? options.env?.LLM_BASE_URL ?? options.env?.OLLAMA_BASE_URL;
+    const effectiveLlmEngine = options.llmEngine ?? options.env?.LLM_ENGINE;
+    const effectiveHostRunnerUrl = options.hostRunnerUrl ?? options.env?.HOST_RUNNER_URL;
     const startCmd: PiWorkerCommand = {
       kind: "start",
       runId: options.runId,
@@ -296,7 +302,12 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       ...(options.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(effectiveLlmBaseUrl ? { llmBaseUrl: effectiveLlmBaseUrl } : {}),
+      ...(effectiveLlmEngine ? { llmEngine: effectiveLlmEngine } : {}),
+      ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
       ...(options.messages ? { messages: options.messages } : {}),
+      ...(options.enableTools !== undefined ? { enableTools: options.enableTools } : {}),
+      ...(options.maxRounds !== undefined ? { maxRounds: options.maxRounds } : {}),
+      ...(effectiveHostRunnerUrl ? { hostRunnerUrl: effectiveHostRunnerUrl } : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
 
@@ -374,7 +385,11 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
           ? { reason: settleError ?? "Pi worker crashed" }
           : {}),
     changedFiles: [],
-    turns: shellEvents.filter((shell) => shell.type === "tool_end").length || 1,
+    turns:
+      Math.max(
+        shellEvents.filter((shell) => shell.type === "usage").length,
+        shellEvents.filter((shell) => shell.type === "tool_end").length
+      ) || 1,
     usage: usageWithDuration,
     ...(finalMessage.trim().length > 0 ? { finalMessage } : {}),
     ...(thinkingText.length > 0 ? { thinkingText } : {}),

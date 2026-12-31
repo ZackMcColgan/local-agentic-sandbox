@@ -657,7 +657,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                   model: activeModel,
                   llmBaseUrl: getLlmBaseUrl(),
                   messages: piMessages,
-                  inProcess: true,
+                  enableTools: false,
                   worktreePath: worktree?.path,
                   signal: roundAbortController.signal,
                   onShellEvent: (event) => {
