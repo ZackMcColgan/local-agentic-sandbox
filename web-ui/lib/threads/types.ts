@@ -184,6 +184,8 @@ export interface ThreadSummary {
   browserProfileMode?: "ephemeral" | "dedicated";
   /** Per-thread persisted session allowlist of registrable browser domains (eTLD+1). */
   browserAllowedDomains?: string[];
+  /** Reference to the active Pi harness session (uses in-memory:// for temp threads). */
+  harnessSessionRef?: string;
   traceCount?: number;
   streamingChars?: number;
   messageCount: number;
@@ -220,6 +222,8 @@ export interface Thread {
   browserProfileMode?: "ephemeral" | "dedicated";
   /** Per-thread persisted session allowlist of registrable browser domains (eTLD+1). */
   browserAllowedDomains?: string[];
+  /** Reference to the active Pi harness session (uses in-memory:// for temp threads). */
+  harnessSessionRef?: string;
   evidenceRequired?: boolean;
   evidenceArtifacts?: EvidenceArtifacts;
   taskId?: string;

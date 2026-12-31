@@ -1651,8 +1651,11 @@ const MAPPING_RULES: MappingRule[] = [
     tests: ["tests/hostBridgePureModules.test.ts"],
   },
   {
-    match: (p) => p.includes("host-bridge/harness/") || p.includes("piFoundation.test.ts"),
-    tests: ["tests/piFoundation.test.ts"],
+    match: (p) =>
+      p.includes("host-bridge/harness/") ||
+      p.includes("piFoundation.test.ts") ||
+      p.includes("piToolsShell.test.ts"),
+    tests: ["tests/piFoundation.test.ts", "tests/piToolsShell.test.ts"],
   },
   {
     match: (p) =>
