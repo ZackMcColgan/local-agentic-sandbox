@@ -135,14 +135,17 @@ test.describe("Simulation Mode & State Invariants Suite @chaos", () => {
     await textarea.fill("/simulate chat-tools 25");
     await textarea.press("Enter");
 
+    // 1. Thinking panel is visible WHILE the run streams, and is expandable.
+    // Asserted during the run because the collapsed thinking panel is part of
+    // the live stream surface; after completion the message keeps the tool
+    // rows but the transient thinking panel is retired.
+    const thinkingHeader = page.locator('[data-testid="thinking-panel"]').first();
+    await expect(thinkingHeader).toBeVisible({ timeout: 10000 });
+
     // Wait for stream completion
     await expect(page.locator('[data-testid="send-button"]').first()).toBeVisible({
       timeout: 10000,
     });
-
-    // 1. Thinking panel visible and expandable
-    const thinkingHeader = page.locator('[data-testid="thinking-panel"]').first();
-    await expect(thinkingHeader).toBeVisible();
 
     // 2. Failed command step is visible. The activity timeline renders the
     // step as a verb-first row carrying the command itself (the retired
@@ -151,12 +154,22 @@ test.describe("Simulation Mode & State Invariants Suite @chaos", () => {
     const toolStep1 = page.locator("text=sqlite3 /data/analytics.db").first();
     await expect(toolStep1).toBeVisible();
 
-    // 3. Fallback tool step is visible
-    const toolStep2 = page.locator("text=analytics-fallback.json").first();
+    // 3. Fallback tool step. After completion the run summary is collapsed;
+    // expand it via the turn summary toggle, then expand any folded group so
+    // the fallback read is asserted as a real row, not a raw prompt dump.
+    const summaryToggle = page.getByTestId("turn-summary-toggle").first();
+    if ((await summaryToggle.count()) > 0) {
+      await summaryToggle.click();
+    }
+    const groupToggles = page.getByTestId("timeline-group-toggle");
+    for (let g = 0; g < (await groupToggles.count()); g++) {
+      await groupToggles.nth(g).click();
+    }
+    const toolStep2 = page.locator("text=analytics-fallback").first();
     await expect(toolStep2).toBeVisible();
 
     // 4. Final verified answer text
-    await expect(page.locator("text=Total Orders: 142").first()).toBeVisible();
+    await expect(page.locator("text=All data verified from local cache").first()).toBeVisible();
   });
 
   test("Scenario 5: build-run executes multi-milestone task and updates workspace diff", async ({

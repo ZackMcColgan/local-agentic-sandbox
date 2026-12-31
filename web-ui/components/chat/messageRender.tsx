@@ -643,8 +643,40 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                 />
               )}
 
-              {!suppressInlineStream &&
-                (streamModel.showStream || (isDetailsExpanded && streamModel.stintInput)) && (
+              {/* Owner intent: thought content stays visible even when the turn is
+                  collapsed behind a summary; task milestone checklists are real items,
+                  never a raw prompt dump hidden behind a toggle. */}
+              {showCollapsedTurnSummary &&
+                !isDetailsExpanded &&
+                hasThoughtContent &&
+                streamModel.showStream && (
+                  <div className="ml-2 pl-3 border-l border-stone-200 dark:border-zinc-800">
+                    {streamModel.thinkingSegments && streamModel.thinkingSegments.length > 0 ? (
+                      streamModel.thinkingSegments.map((segment, i) => (
+                        <ThinkingPreviewBlock
+                          key={i}
+                          thought={segment.text}
+                          durationMs={undefined}
+                          isStreaming={streamModel.isStreaming}
+                          hasContent={streamModel.hasSummaryContent}
+                        />
+                      ))
+                    ) : (
+                      <ThinkingPreviewBlock
+                        thought={m.thought}
+                        durationMs={undefined}
+                        isStreaming={streamModel.isStreaming}
+                        hasContent={streamModel.hasSummaryContent}
+                      />
+                    )}
+                  </div>
+                )}
+
+              {/* Owner intent: task milestone checklists are real items and stay
+                  visible even when the turn summary collapses; other messages keep
+                  the decluttered collapsed state. */}
+              {(streamModel.showStream || (isDetailsExpanded && streamModel.stintInput)) &&
+                (!suppressInlineStream || isTaskHostMessage) && (
                   <div
                     data-testid={showCollapsedTurnSummary ? "turn-summary-details" : undefined}
                     className={
