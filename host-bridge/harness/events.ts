@@ -2,6 +2,7 @@ import type { HarnessEngine } from "./engineConfig";
 
 export const HARNESS_EVENT_TYPES = [
   "run.started",
+  "thinking",
   "delta",
   "tool",
   "approval",
@@ -24,6 +25,11 @@ export interface RunStartedEvent extends BaseHarnessEvent {
   type: "run.started";
   engine: HarnessEngine;
   worktreePath?: string;
+}
+
+export interface ThinkingEvent extends BaseHarnessEvent {
+  type: "thinking";
+  text: string;
 }
 
 export interface DeltaEvent extends BaseHarnessEvent {
@@ -64,7 +70,13 @@ export interface RunSettledEvent extends BaseHarnessEvent {
 }
 
 export type NormalizedHarnessEvent =
-  RunStartedEvent | DeltaEvent | ToolEvent | ApprovalEvent | UsageEvent | RunSettledEvent;
+  | RunStartedEvent
+  | ThinkingEvent
+  | DeltaEvent
+  | ToolEvent
+  | ApprovalEvent
+  | UsageEvent
+  | RunSettledEvent;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -97,6 +109,8 @@ export function isNormalizedHarnessEvent(value: unknown): value is NormalizedHar
   switch (obj.type) {
     case "run.started":
       return obj.engine === "pi";
+    case "thinking":
+      return typeof obj.text === "string";
     case "delta":
       return typeof obj.text === "string";
     case "tool":

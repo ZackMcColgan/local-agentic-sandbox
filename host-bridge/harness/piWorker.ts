@@ -31,6 +31,8 @@ export type PiWorkerCommand =
       prompt: string;
       worktreePath?: string;
       model?: string;
+      llmBaseUrl?: string;
+      messages?: Array<{ role: string; content: string }>;
       inMemory?: boolean;
       harnessSessionRef?: string;
     }
@@ -377,6 +379,8 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
 
       const abortController = new AbortController();
       activeSession.signal = abortController.signal;
+      (activeSession as WorkerRunState & { abortController?: AbortController }).abortController =
+        abortController;
 
       const emit = (event: NormalizedHarnessEvent): void => {
         emitWorkerEvent(event);
@@ -405,6 +409,8 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
           tools: piTools,
           worktreePath: cmd.worktreePath,
           model: cmd.model,
+          llmBaseUrl: cmd.llmBaseUrl,
+          messages: cmd.messages,
           inMemory: sessionOptions.inMemory,
           sessionRef: sessionOptions.sessionRef,
           signal: abortController.signal,
@@ -441,7 +447,9 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
       abortPiAgentSession(session);
       if (activeSession) {
         activeSession.aborted = true;
-        activeSession.signal?.addEventListener("abort", () => undefined);
+        (
+          activeSession as WorkerRunState & { abortController?: AbortController }
+        ).abortController?.abort();
       }
       return;
     }
@@ -449,6 +457,179 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
       settleApproval(cmd.approvalId, cmd.approved);
       return;
     }
+  }
+}
+
+/**
+ * In-process Pi worker driving `drivePiAgentSession` directly without
+ * spawning a child process. Used by bundled server runtimes (e.g. Next.js
+ * App Router) where `__filename` points at a webpack chunk instead of a
+ * standalone script.
+ */
+export class InProcessPiWorker {
+  private listeners: Array<(event: NormalizedHarnessEvent) => void> = [];
+  private running = false;
+  private abortController: AbortController | null = null;
+  private pending = new Map<string, PendingApproval>();
+  private activeRun: { runId: string; threadId: string } | null = null;
+
+  onEvent(listener: (event: NormalizedHarnessEvent) => void): void {
+    this.listeners.push(listener);
+  }
+
+  private emit(event: NormalizedHarnessEvent): void {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
+  async start(): Promise<number> {
+    this.running = true;
+    return process.pid;
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  send(cmd: PiWorkerCommand): boolean {
+    if (cmd.kind === "abort") {
+      this.abortController?.abort();
+      return true;
+    }
+    if (cmd.kind === "approval_response") {
+      const entry = this.pending.get(cmd.approvalId);
+      if (entry && this.activeRun) {
+        this.pending.delete(cmd.approvalId);
+        clearTimeout(entry.timer);
+        this.emit(
+          createHarnessEvent({
+            type: "approval",
+            runId: this.activeRun.runId,
+            threadId: this.activeRun.threadId,
+            approvalId: cmd.approvalId,
+            status: cmd.approved ? "approved" : "denied",
+          } as Parameters<typeof createHarnessEvent>[0])
+        );
+        entry.resolve(cmd.approved);
+      }
+      return true;
+    }
+    if (cmd.kind === "shutdown") {
+      this.running = false;
+      this.abortController?.abort();
+      return true;
+    }
+    if (cmd.kind !== "start") {
+      return true;
+    }
+
+    const abortController = new AbortController();
+    this.abortController = abortController;
+    this.activeRun = { runId: cmd.runId, threadId: cmd.threadId };
+
+    const sessionOptions = resolveWorkerStartOptions(cmd);
+    const emit = (event: NormalizedHarnessEvent): void => {
+      this.emit(event);
+    };
+
+    const requestApproval = (req: PiSessionApprovalRequest): Promise<boolean> => {
+      const run = this.activeRun;
+      if (!run) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(
+          () => {
+            const p = this.pending.get(req.approvalId);
+            if (p) {
+              this.pending.delete(req.approvalId);
+              p.resolve(false);
+            }
+          },
+          15 * 60 * 1000
+        );
+        timer.unref?.();
+        this.pending.set(req.approvalId, { approvalId: req.approvalId, resolve, timer });
+        emit(
+          createHarnessEvent({
+            type: "approval",
+            runId: run.runId,
+            threadId: run.threadId,
+            approvalId: req.approvalId,
+            status: "requested",
+            summary: req.summary,
+          } as Parameters<typeof createHarnessEvent>[0])
+        );
+      });
+    };
+
+    const piTools = createPiTools({
+      inMemory: sessionOptions.inMemory,
+      executors: resolveWorkerToolExecutors(cmd),
+    });
+
+    emit(
+      createHarnessEvent({
+        type: "run.started",
+        runId: cmd.runId,
+        threadId: cmd.threadId,
+        engine: "pi",
+        ...(cmd.worktreePath !== undefined ? { worktreePath: cmd.worktreePath } : {}),
+      })
+    );
+
+    void (async () => {
+      try {
+        await drivePiAgentSession({
+          runId: cmd.runId,
+          threadId: cmd.threadId,
+          prompt: cmd.prompt,
+          tools: piTools,
+          worktreePath: cmd.worktreePath,
+          model: cmd.model,
+          llmBaseUrl: cmd.llmBaseUrl,
+          messages: cmd.messages,
+          inMemory: sessionOptions.inMemory,
+          sessionRef: sessionOptions.sessionRef,
+          signal: abortController.signal,
+          emit,
+          requestApproval,
+        });
+        emit(
+          createHarnessEvent({
+            type: "run.settled",
+            runId: cmd.runId,
+            threadId: cmd.threadId,
+            status: abortController.signal.aborted ? "aborted" : "completed",
+          })
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        emit(
+          createHarnessEvent({
+            type: "run.settled",
+            runId: cmd.runId,
+            threadId: cmd.threadId,
+            status: abortController.signal.aborted ? "aborted" : "failed",
+            error: message,
+          })
+        );
+      } finally {
+        this.activeRun = null;
+        this.abortController = null;
+        for (const p of this.pending.values()) {
+          clearTimeout(p.timer);
+          p.resolve(false);
+        }
+        this.pending.clear();
+      }
+    })();
+
+    return true;
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.abortController?.abort();
   }
 }
 

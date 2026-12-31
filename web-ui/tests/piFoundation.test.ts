@@ -43,13 +43,14 @@ describe("Normalized harness events", () => {
   it("defines all required event types", () => {
     assert.deepEqual(
       [...HARNESS_EVENT_TYPES],
-      ["run.started", "delta", "tool", "approval", "usage", "run.settled"]
+      ["run.started", "thinking", "delta", "tool", "approval", "usage", "run.settled"]
     );
   });
 
   it("constructs and validates every normalized event variant", () => {
     const events: NormalizedHarnessEvent[] = [
       createHarnessEvent({ type: "run.started", runId: "r1", threadId: "t1", engine: "pi" }),
+      createHarnessEvent({ type: "thinking", runId: "r1", threadId: "t1", text: "reasoning..." }),
       createHarnessEvent({ type: "delta", runId: "r1", threadId: "t1", text: "hello" }),
       createHarnessEvent({
         type: "tool",

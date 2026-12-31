@@ -11,6 +11,7 @@ import type { NormalizedHarnessEvent } from "./events";
 export interface ShellStreamEvent {
   type:
     | "run_started"
+    | "thinking"
     | "token"
     | "tool_start"
     | "tool_end"
@@ -41,6 +42,12 @@ export function toShellStreamEvent(event: NormalizedHarnessEvent): ShellStreamEv
           engine: event.engine,
           ...(event.worktreePath !== undefined ? { worktreePath: event.worktreePath } : {}),
         },
+      };
+    case "thinking":
+      return {
+        ...base,
+        type: "thinking",
+        payload: { text: event.text },
       };
     case "delta":
       return {

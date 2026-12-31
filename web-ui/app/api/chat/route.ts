@@ -576,66 +576,209 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
         runTurn: async (job, worktree, _lease) => {
           runTurnStarted = true;
           let accumulatedText = "";
-          const accumulatedThinking = "";
+          let accumulatedThinking = "";
+          const thinkingSegments: Array<{ round: number; text: string }> = [];
+          let thinkingStartMs: number | null = null;
+          let firstThinkingPersisted = false;
+          let currentRound = 1;
+          let latestUsage: Record<string, unknown> | undefined;
+          let finalRunId = job.id;
+          let finalResultStatus: "finished" | "blocked" | "budget_exhausted" = "finished";
+
+          const piMessages: Array<{ role: string; content: string }> = [
+            { role: "system", content: SYSTEM_PROMPT + effortDirective },
+            ...typedMessages
+              .filter(
+                (m) =>
+                  typeof m.content === "string" && (m.role === "user" || m.role === "assistant")
+              )
+              .map((m) => ({ role: m.role, content: m.content as string })),
+          ];
+          if (docContexts.length > 0) {
+            const lastIdx = piMessages.length - 1;
+            if (lastIdx >= 0 && piMessages[lastIdx].role === "user") {
+              piMessages[lastIdx] = {
+                role: "user",
+                content: piMessages[lastIdx].content + docContexts.join(""),
+              };
+            }
+          }
+
+          const buildSnapshotSegments = (roundNum: number, roundThought: string) => {
+            if (!roundThought.trim()) {
+              return thinkingSegments.length > 0 ? [...thinkingSegments] : undefined;
+            }
+            const next = [...thinkingSegments];
+            const existingIdx = next.findIndex((s) => s.round === roundNum);
+            if (existingIdx >= 0) {
+              next[existingIdx] = { round: roundNum, text: roundThought };
+            } else {
+              next.push({ round: roundNum, text: roundThought });
+            }
+            return next;
+          };
+
           try {
-            const result = await runPiChatTurn({
-              runId: job.id,
-              threadId: job.threadId,
-              prompt: job.prompt,
-              model: requestedModel,
-              worktreePath: worktree?.path,
-              signal: turnAbortController.signal,
-              onShellEvent: (event) => {
-                if (event.type === "token" && typeof event.payload.text === "string") {
-                  accumulatedText += event.payload.text;
-                  streamSnapshot.maybeWrite(accumulatedText, accumulatedThinking || undefined);
-                  sendEvent({ type: "token", content: event.payload.text });
-                } else if (
-                  event.type === "approval" ||
-                  event.type === "tool_start" ||
-                  event.type === "tool_end" ||
-                  event.type === "tool_error" ||
-                  event.type === "usage" ||
-                  event.type === "error"
-                ) {
-                  sendEvent(event as unknown as Record<string, unknown>);
+            let keepRunning = true;
+            while (keepRunning && !turnAbortController.signal.aborted) {
+              keepRunning = false;
+              const roundAbortController = new AbortController();
+              const onTurnAbort = () => roundAbortController.abort();
+              turnAbortController.signal.addEventListener("abort", onTurnAbort, { once: true });
+
+              let roundText = "";
+              let roundThinking = "";
+              let steeredTexts: string[] = [];
+
+              // Poll for mid-turn steers (UI-A2 / CHAT-13) while the Pi round streams.
+              const steerPoll =
+                persistThreadId !== null
+                  ? setInterval(() => {
+                      if (roundAbortController.signal.aborted) return;
+                      const pending = threadStore.consumeSteers(persistThreadId);
+                      if (pending.length > 0) {
+                        steeredTexts = pending;
+                        roundAbortController.abort();
+                      }
+                    }, 100)
+                  : null;
+              steerPoll?.unref?.();
+
+              try {
+                const roundPrompt =
+                  steeredTexts.length > 0
+                    ? steeredTexts.map((s) => `[Steer from user, mid-turn] ${s}`).join("\n")
+                    : job.prompt;
+
+                const result = await runPiChatTurn({
+                  runId: currentRound === 1 ? job.id : `${job.id}-r${currentRound}`,
+                  threadId: job.threadId,
+                  prompt: roundPrompt,
+                  model: activeModel,
+                  llmBaseUrl: getLlmBaseUrl(),
+                  messages: piMessages,
+                  inProcess: true,
+                  worktreePath: worktree?.path,
+                  signal: roundAbortController.signal,
+                  onShellEvent: (event) => {
+                    if (event.type === "thinking" && typeof event.payload.text === "string") {
+                      if (thinkingStartMs === null) thinkingStartMs = Date.now();
+                      roundThinking += event.payload.text;
+                      accumulatedThinking += event.payload.text;
+                      const forceSnap = !firstThinkingPersisted;
+                      if (forceSnap) firstThinkingPersisted = true;
+                      streamSnapshot.maybeWrite(accumulatedText, accumulatedThinking, undefined, {
+                        force: forceSnap,
+                        thinkingSegments: buildSnapshotSegments(currentRound, roundThinking),
+                      });
+                      void sendEvent({ type: "thinking", content: event.payload.text });
+                    } else if (event.type === "token" && typeof event.payload.text === "string") {
+                      roundText += event.payload.text;
+                      accumulatedText += event.payload.text;
+                      streamSnapshot.maybeWrite(
+                        accumulatedText,
+                        accumulatedThinking || undefined,
+                        undefined,
+                        {
+                          thinkingSegments: buildSnapshotSegments(currentRound, roundThinking),
+                        }
+                      );
+                      void sendEvent({ type: "token", content: event.payload.text });
+                    } else if (
+                      event.type === "approval" ||
+                      event.type === "tool_start" ||
+                      event.type === "tool_end" ||
+                      event.type === "tool_error" ||
+                      event.type === "usage" ||
+                      (event.type === "error" && !roundAbortController.signal.aborted)
+                    ) {
+                      void sendEvent(event as unknown as Record<string, unknown>);
+                    }
+                  },
+                });
+                finalRunId = result.runId;
+                finalResultStatus = result.status;
+                latestUsage = result.usage as unknown as Record<string, unknown>;
+              } finally {
+                if (steerPoll) clearInterval(steerPoll);
+                turnAbortController.signal.removeEventListener("abort", onTurnAbort);
+              }
+
+              if (roundThinking.trim()) {
+                thinkingSegments.push({ round: currentRound, text: roundThinking });
+              }
+
+              // Also catch any steer that arrived right as the round completed.
+              if (steeredTexts.length === 0 && persistThreadId) {
+                const trailing = threadStore.consumeSteers(persistThreadId);
+                if (trailing.length > 0) steeredTexts = trailing;
+              }
+
+              if (
+                steeredTexts.length > 0 &&
+                !turnAbortController.signal.aborted &&
+                currentRound < 5
+              ) {
+                void sendEvent({ type: "steer", texts: steeredTexts });
+                if (roundText) {
+                  piMessages.push({ role: "assistant", content: roundText });
                 }
-              },
-            });
-            const finalContent = (result.finalMessage || accumulatedText).trim();
+                for (const s of steeredTexts) {
+                  piMessages.push({
+                    role: "user",
+                    content: `[Steer from user, mid-turn] ${s}`,
+                  });
+                }
+                if (accumulatedText && !accumulatedText.endsWith("\n")) {
+                  accumulatedText += "\n\n";
+                  void sendEvent({ type: "token", content: "\n\n" });
+                }
+                currentRound += 1;
+                keepRunning = true;
+              }
+            }
+
+            const finalContent = accumulatedText.trim();
+            const thinkingDurationMs =
+              thinkingStartMs !== null ? Math.max(0, Date.now() - thinkingStartMs) : undefined;
+            const finalStatus =
+              finalResultStatus === "finished" || turnAbortController.signal.aborted === false
+                ? undefined
+                : ("incomplete" as const);
             const assistantMsg = {
               id: assistantMessageId,
               role: "assistant" as const,
               content: finalContent,
               ...(accumulatedThinking ? { thought: accumulatedThinking } : {}),
+              ...(thinkingSegments.length > 0 ? { thinkingSegments } : {}),
+              ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+              ...(finalStatus ? { status: finalStatus } : {}),
               timestamp: new Date().toISOString(),
-              model: result.usage?.model || requestedModel,
+              modelUsed: activeModel,
+              selectedModel: requestedModel || activeModel,
             };
             if (persistThreadId) {
               try {
-                streamSnapshot.maybeWrite(
-                  finalContent,
-                  accumulatedThinking || undefined,
-                  undefined,
-                  {
-                    force: true,
-                  }
-                );
                 threadStore.addMessage(persistThreadId, assistantMsg);
               } catch (persistErr) {
                 console.warn("[ChatRoute] Failed to persist Pi assistant message:", persistErr);
               }
             }
-            sendEvent({
+            await sendEvent({
               type: "done",
-              runId: result.runId,
-              status: result.status,
+              runId: finalRunId,
+              status: finalStatus,
+              content: finalContent,
+              ...(accumulatedThinking ? { thought: accumulatedThinking } : {}),
+              ...(thinkingSegments.length > 0 ? { thinkingSegments } : {}),
+              ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
+              model: activeModel,
               message: assistantMsg,
-              usage: result.usage,
+              usage: latestUsage,
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            sendEvent({ type: "error", error: msg });
+            await sendEvent({ type: "error", error: msg });
           } finally {
             runTurnFinallyRan = true;
             sseWriter.stopHeartbeat();

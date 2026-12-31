@@ -71,7 +71,7 @@ import {
   createAgentStreamEmitter,
   type AgentLoopOptions,
   type AgentRunResult,
-} from "../agent/loop";
+} from "../agent/streamEmitter";
 import { runPiHostTurn } from "../agent/piTurnRunner";
 import type { AgentModelClient } from "../agent/modelClient";
 import {

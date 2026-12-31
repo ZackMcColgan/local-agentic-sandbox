@@ -14,6 +14,7 @@
  */
 
 import {
+  InProcessPiWorker,
   PiWorkerSupervisor,
   type PiWorkerCommand,
   type PiWorkerSupervisorOptions,
@@ -23,7 +24,12 @@ import {
   type ShellStreamEvent,
 } from "../../../host-bridge/harness/eventBridge";
 import type { NormalizedHarnessEvent } from "../../../host-bridge/harness/events";
-import type { AgentLoopEvent, AgentRunResult, AgentRunStatus, AgentRunUsage } from "./loop";
+import type {
+  AgentLoopEvent,
+  AgentRunResult,
+  AgentRunStatus,
+  AgentRunUsage,
+} from "./streamEmitter";
 
 export type PiApprovalPolicy = "auto-approve" | "auto-deny" | "manual";
 
@@ -33,6 +39,12 @@ export interface PiHostTurnOptions {
   prompt: string;
   worktreePath?: string;
   model?: string;
+  /** Optional LLM endpoint URL forwarded to the Pi session. */
+  llmBaseUrl?: string;
+  /** Optional conversation history forwarded to the Pi session. */
+  messages?: Array<{ role: string; content: string }>;
+  /** Run Pi session in-process instead of spawning a child worker (recommended for Next.js routes). */
+  inProcess?: boolean;
   /** Default true: temporary in-memory sessions, no durable state. */
   inMemory?: boolean;
   harnessSessionRef?: string;
@@ -77,6 +89,7 @@ export interface PiHostTurnResult extends AgentRunResult {
   status: AgentRunStatus;
   approvalDecisions: Array<{ approvalId: string; approved: boolean }>;
   shellEvents: ShellStreamEvent[];
+  thinkingText?: string;
 }
 
 function emptyUsage(model?: string): AgentRunUsage {
@@ -113,6 +126,8 @@ export function harnessEventToAgentLoopEvent(
   switch (event.type) {
     case "run.started":
       return { type: "turn_start", turn, message: `Pi session started (engine=${event.engine})` };
+    case "thinking":
+      return { type: "assistant", turn, message: event.text };
     case "delta":
       return { type: "assistant", turn, message: event.text };
     case "tool": {
@@ -190,16 +205,19 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
 
   const worker: PiHostTurnWorker =
     options.worker ??
-    new PiWorkerSupervisor({
-      ...(options.env ? { env: options.env } : {}),
-      ...(options.worktreePath ? { cwd: options.worktreePath } : {}),
-    });
+    (options.inProcess
+      ? new InProcessPiWorker()
+      : new PiWorkerSupervisor({
+          ...(options.env ? { env: options.env } : {}),
+          ...(options.worktreePath ? { cwd: options.worktreePath } : {}),
+        }));
 
   const shellEvents: ShellStreamEvent[] = [];
   const approvalDecisions: Array<{ approvalId: string; approved: boolean }> = [];
   let usage = emptyUsage(options.model);
   const turn = 0;
-  let finalMessage: string | undefined;
+  let finalMessage = "";
+  let thinkingText = "";
   let settledStatus: "completed" | "failed" | "aborted" | "crashed" | null = null;
   let settleError: string | undefined;
   let queuedEvents: NormalizedHarnessEvent[] = [];
@@ -224,8 +242,11 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       });
       return;
     }
-    if (event.type === "delta" && event.text.trim().length > 0) {
-      finalMessage = event.text;
+    if (event.type === "thinking" && event.text.length > 0) {
+      thinkingText += event.text;
+    }
+    if (event.type === "delta" && event.text.length > 0) {
+      finalMessage += event.text;
     }
     if (event.type === "run.settled") {
       settledStatus = event.status;
@@ -267,6 +288,8 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       inMemory,
       ...(options.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options.model ? { model: options.model } : {}),
+      ...(options.llmBaseUrl ? { llmBaseUrl: options.llmBaseUrl } : {}),
+      ...(options.messages ? { messages: options.messages } : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
 
@@ -346,7 +369,8 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     changedFiles: [],
     turns: shellEvents.filter((shell) => shell.type === "tool_end").length || 1,
     usage: usageWithDuration,
-    ...(finalMessage ? { finalMessage } : {}),
+    ...(finalMessage.trim().length > 0 ? { finalMessage } : {}),
+    ...(thinkingText.length > 0 ? { thinkingText } : {}),
     approvalDecisions,
     shellEvents,
   };
