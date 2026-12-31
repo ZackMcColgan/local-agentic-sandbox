@@ -22,17 +22,18 @@ test.describe("Real User Interaction Flows @chaos", () => {
       const drawer = page.locator('div.rounded-r-3xl, [data-testid="navigation-drawer"]').first();
       await expect(drawer).toBeVisible();
 
-      // 2. Verify all destinations render
-      const destinations = [
-        "Sessions",
-        "Builds",
-        "Projects & Folders",
-        "Skills",
-        "Morning report",
-        "Settings",
-      ];
+      // 2. Verify top-level destinations render (Skills / Morning report sit
+      //    inside the collapsed "More" group in the flat design and are checked
+      //    after expanding it below).
+      const destinations = ["Sessions", "Builds", "Projects", "Settings"];
 
       for (const dest of destinations) {
+        await expect(drawer.locator(`button:has-text("${dest}")`)).toBeVisible();
+      }
+      // Skills + Morning report live inside the collapsed "More" group in the
+      // flat design; open it so the destination rows are visible.
+      await drawer.locator('[data-testid="drawer-more-toggle"]').first().click();
+      for (const dest of ["Skills", "Morning report"]) {
         await expect(drawer.locator(`button:has-text("${dest}")`)).toBeVisible();
       }
 
@@ -118,7 +119,7 @@ test.describe("Real User Interaction Flows @chaos", () => {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
       await page
         .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Projects & Folders"), div.rounded-r-3xl button:has-text("Projects & Folders")'
+          '[data-testid="navigation-drawer"] button[title="Projects & Folders"], div.rounded-r-3xl button[title="Projects & Folders"]'
         )
         .click();
     } else {

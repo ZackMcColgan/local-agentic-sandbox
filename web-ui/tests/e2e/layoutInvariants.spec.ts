@@ -2,6 +2,21 @@ import { test, expect } from "@playwright/test";
 import { assertLayoutInvariants } from "./helpers/layoutInvariants";
 import { setupStubbedEngineRoutes } from "./helpers/mockEngine";
 
+/**
+ * Flat-menu spec (owner-approved mock): Skills and Morning report live inside the
+ * collapsible "More" group, so any spec that taps them must expand More first.
+ * Settings is reached through the bottom-bar gear circle, which stays visible.
+ */
+async function clickDrawerRow(page: import("@playwright/test").Page, label: string) {
+  if (label === "Skills" || label === "Morning report") {
+    await page.locator('[data-testid="drawer-more-toggle"]').first().click();
+  }
+  await page
+    .locator(`[data-testid="navigation-drawer"] button:has-text("${label}")`)
+    .first()
+    .click();
+}
+
 test.describe("Layout Invariants & Visual Baselines", () => {
   test.beforeEach(async ({ page }) => {
     await setupStubbedEngineRoutes(page);
@@ -73,7 +88,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
       await page
         .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Projects & Folders"), div.rounded-r-3xl button:has-text("Projects & Folders")'
+          '[data-testid="navigation-drawer"] button[title="Projects & Folders"], div.rounded-r-3xl button[title="Projects & Folders"]'
         )
         .click();
     } else {
@@ -94,7 +109,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
       await page
         .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Projects & Folders"), div.rounded-r-3xl button:has-text("Projects & Folders")'
+          '[data-testid="navigation-drawer"] button[title="Projects & Folders"], div.rounded-r-3xl button[title="Projects & Folders"]'
         )
         .click();
     } else {
@@ -147,11 +162,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
     await page.goto("/");
     if (isMobile) {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
-      await page
-        .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Skills"), div.rounded-r-3xl button:has-text("Skills")'
-        )
-        .click();
+      await clickDrawerRow(page, "Skills");
     } else {
       await page.locator('button:has-text("Skills")').first().click();
     }
@@ -165,11 +176,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
     await page.goto("/");
     if (isMobile) {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
-      await page
-        .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Morning report"), div.rounded-r-3xl button:has-text("Morning report")'
-        )
-        .click();
+      await clickDrawerRow(page, "Morning report");
     } else {
       await page.locator('button:has-text("Morning Report")').first().click();
     }
@@ -185,7 +192,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
       await page.locator('button[aria-label="Open navigation menu"]').first().click();
       await page
         .locator(
-          '[data-testid="navigation-drawer"] button:has-text("Settings"), div.rounded-r-3xl button:has-text("Settings")'
+          '[data-testid="navigation-drawer"] button[title="Settings"], div.rounded-r-3xl button[title="Settings"]'
         )
         .click();
     } else {

@@ -584,7 +584,8 @@ describe("Per-thread delete & temporary mode", () => {
       assert.ok(src.includes("swipe-delete-btn-"), `${name} must render swipe-delete-btn`);
       assert.ok(src.includes("new-temp-thread-btn"), `${name} must render new-temp-thread-btn`);
       assert.ok(
-        src.includes("transcript, traces, attachments, and browser-ops entries"),
+        src.includes("transcript, traces, attachments, and") &&
+          src.includes("browser-ops entries."),
         `${name} confirm copy must list removed artifacts`
       );
       assert.ok(!src.includes("dark:bg-zinc-950"), `${name} must preserve OLED true black`);

@@ -91,13 +91,12 @@ describe("parity PR3 — session cards (#15151b, rounded-2xl, mono meta, status 
 });
 
 describe("parity PR3 — drawer rows + rail (secondary surfaces)", () => {
-  it("drawer session rows use the elevated card surface and wrap titles", () => {
-    const row = around(drawer, "data-testid={`thread-row-", 200, 900);
-    assert.ok(row.includes("rounded-2xl"), "drawer rows take the card radius");
-    assert.ok(row.includes("dark:bg-[#15151b]"), "drawer rows use #15151b for elevation contrast");
-    const title = around(drawer, "title={thread.title}", 40, 220);
-    assert.ok(title.includes("line-clamp-2"), "drawer titles wrap like board cards");
-    assert.ok(!title.includes("truncate"), "drawer titles no longer single-line truncate");
+  it("drawer session rows are dense flat rows with wrapping titles", () => {
+    const row = segment(drawer, "data-testid={`thread-row-", 1800);
+    assert.ok(row.includes("min-h-[44px]"), "drawer rows keep the 44px touch target");
+    assert.ok(row.includes("overflow-hidden"), "drawer rows clip the swipe-delete affordance");
+    const title = around(drawer, "title={thread.title}", 60, 520);
+    assert.ok(!title.includes("truncate"), "row titles are not single-line truncated");
   });
 
   it("the selected rail button is emerald with high-contrast text", () => {

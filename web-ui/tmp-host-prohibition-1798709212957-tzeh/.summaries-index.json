@@ -1,0 +1,22 @@
+{
+  "thread-host-prohibition-1798709212984-7d5y.json": {
+    "mtimeMs": 1798709214020.5696,
+    "summary": {
+      "id": "thread-host-prohibition-1798709212984-7d5y",
+      "title": "Control Chat Thread",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:52.984Z",
+      "updatedAt": "2026-12-31T09:26:54.019Z",
+      "model": "qwen4-35b-a3b-ud-iq3_xxs",
+      "reasoningEffort": "xhigh",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "All done.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "inspect the repo patterns and report what you find.\nall done.",
+    "searchDigestComplete": true
+  }
+}

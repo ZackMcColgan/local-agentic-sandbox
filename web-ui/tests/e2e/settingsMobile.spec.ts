@@ -60,11 +60,18 @@ async function openDark412(
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/?drawer=open");
   await expect(page.locator('[data-testid="navigation-drawer"]')).toBeVisible();
-  const label = view === "sessions" ? "New session" : view === "board" ? "Board" : "Settings";
-  await page
-    .locator(`[data-testid="navigation-drawer"] button:has-text("${label}")`)
-    .first()
-    .click();
+  // The nav label and the Settings gear share the same text, so scope to the
+  // drawer and pick by accessible name (the gear is icon-only, aria-label "Settings").
+  const drawer = page.locator('[data-testid="navigation-drawer"]');
+  if (view === "settings") {
+    await drawer.locator('button[title="Settings"]').first().click();
+    return;
+  }
+  if (view === "board") {
+    await drawer.locator('button[title="Board"]').first().click();
+    return;
+  }
+  await page.locator('[data-testid="drawer-new-session-btn"]').first().click();
   await expect(page.locator("body")).toBeVisible();
 }
 

@@ -1,0 +1,22 @@
+{
+  "thread-1798709245043-puos.json": {
+    "mtimeMs": 1798709245045.6267,
+    "summary": {
+      "id": "thread-1798709245043-puos",
+      "title": "How does the critic handle crashes in workerPool when model is unreachable",
+      "status": "active",
+      "createdAt": "2026-12-31T09:27:25.044Z",
+      "updatedAt": "2026-12-31T09:27:25.044Z",
+      "model": "qwen4-35b-a3b-ud-iq3_xxs",
+      "reasoningEffort": "xhigh",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 1,
+      "lastMessagePreview": "How does the critic handle crashes in workerPool when model is unreachable during startup?",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "how does the critic handle crashes in workerpool when model is unreachable during startup?",
+    "searchDigestComplete": true
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "thread-chunk-gate-1798709192828-dsr8.json": {
+    "mtimeMs": 1798709193299.6614,
+    "summary": {
+      "id": "thread-chunk-gate-1798709192828-dsr8",
+      "title": "Chunk Gate Test Thread",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:32.839Z",
+      "updatedAt": "2026-12-31T09:26:33.298Z",
+      "model": "qwen4-35b-a3b-ud-iq3_xxs",
+      "reasoningEffort": "xhigh",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Completed without chunking.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "run a multi-round task.\ncompleted without chunking.",
+    "searchDigestComplete": true
+  }
+}
