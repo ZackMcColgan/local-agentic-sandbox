@@ -106,10 +106,10 @@
   --brand-soft-border: rgba(16, 185, 129, 0.34);
   --brand-soft-text: #6ee7b7; /* emerald-300 */
 
-  /* 5. User Message Bubble Accent (Emerald-Tinted Glass) */
-  --user-bubble-bg: rgba(16, 185, 129, 0.12);
-  --user-bubble-border: rgba(16, 185, 129, 0.28);
-  --user-bubble-text: #d1fae5;
+  /* 5. User Message Bubble Accent (#101f17 deep emerald tint) */
+  --user-bubble-bg: #101f17;
+  --user-bubble-border: rgba(16, 185, 129, 0.24);
+  --user-bubble-text: #e5e7eb;
 
   /* 6. Semantic Status Tokens */
   --status-success-bg: rgba(52, 211, 153, 0.12);
@@ -127,10 +127,10 @@
   --status-warning-text: #fcd34d;
   --status-warning-dot: #f59e0b;
 
-  --status-danger-bg: rgba(251, 113, 133, 0.12);
-  --status-danger-border: rgba(251, 113, 133, 0.28);
-  --status-danger-text: #fda4af;
-  --status-danger-dot: #fb7185;
+  --status-danger-bg: rgba(248, 113, 113, 0.12);
+  --status-danger-border: rgba(248, 113, 113, 0.35);
+  --status-danger-text: #fca5a5;
+  --status-danger-dot: #f87171;
 
   /* 7. Code & Diff Surfaces */
   --code-bg: #000000;

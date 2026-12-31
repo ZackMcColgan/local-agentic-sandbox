@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronRight, Clock, Loader2, X } from "lucide-react";
+import { AlertCircle, Check, ChevronRight, Clock, Loader2, ShieldBan, X } from "lucide-react";
 import type { UiHostApproval } from "../ChatStream";
 import { formatApprovalPresentation } from "@/lib/browserLiveView";
+import { EXCLUSIVE_STATUS_DOT_CLASSES, resolveExclusiveStatusTone } from "@/lib/chatStatus";
 
 export interface HostApprovalsPanelProps {
   approvals: UiHostApproval[];
@@ -33,6 +34,14 @@ function summarizeApprovalTarget(approval: UiHostApproval): string {
       approval.targetUrl ||
       approval.args?.url ||
       approval.tool
+  );
+}
+
+function isHardBlockedApproval(approval: UiHostApproval): boolean {
+  return (
+    approval.hardBlocked === true ||
+    approval.status === "blocked" ||
+    approval.category === "hard_block"
   );
 }
 
@@ -103,7 +112,12 @@ export function HostApprovalsPanel({
   const [isResolvedExpanded, setIsResolvedExpanded] = useState(false);
 
   const hasLiveCountdown = approvals.some(
-    (a) => a.status === "pending" && typeof a.expiresAt === "number" && a.expiresAt > nowMs
+    (a) =>
+      !isHardBlockedApproval(a) &&
+      a.status === "pending" &&
+      !a.timerPaused &&
+      typeof a.expiresAt === "number" &&
+      a.expiresAt > nowMs
   );
 
   useEffect(() => {
@@ -112,6 +126,7 @@ export function HostApprovalsPanel({
     return () => clearInterval(timer);
   }, [hasLiveCountdown]);
 
+  const hardBlockedItems: UiHostApproval[] = [];
   const pendingItems: UiHostApproval[] = [];
   const failedItems: UiHostApproval[] = [];
   const resolvedItems: Array<{
@@ -120,8 +135,14 @@ export function HostApprovalsPanel({
   }> = [];
 
   for (const approval of approvals) {
+    if (isHardBlockedApproval(approval)) {
+      hardBlockedItems.push(approval);
+      continue;
+    }
+
     const isExpiredPending =
       approval.status === "pending" &&
+      !approval.timerPaused &&
       typeof approval.expiresAt === "number" &&
       approval.expiresAt <= nowMs;
     const isPending = approval.status === "pending" && !isExpiredPending;
@@ -161,18 +182,26 @@ export function HostApprovalsPanel({
     prevResolvedCountRef.current = resolvedItems.length;
   }, [resolvedItems.length]);
 
-  if (pendingItems.length === 0 && failedItems.length === 0 && resolvedItems.length === 0) {
+  if (
+    hardBlockedItems.length === 0 &&
+    pendingItems.length === 0 &&
+    failedItems.length === 0 &&
+    resolvedItems.length === 0
+  ) {
     return null;
   }
 
   const resolvedSummary =
     resolvedItems.length > 0 ? formatResolvedApprovalsSummary(resolvedItems) : null;
+  const resolvedTone = resolvedSummary
+    ? resolveExclusiveStatusTone({ isApproved: resolvedSummary.isAllApproved })
+    : "neutral";
 
   return (
     <div className="w-full max-w-[840px] space-y-2.5">
       {/* Collapsed single quiet summary line for resolved non-browser approvals */}
       {resolvedSummary && (
-        <div className="w-full" data-testid="host-approval-summary">
+        <div className="w-full" data-testid="host-approval-summary" data-status-tone={resolvedTone}>
           <button
             type="button"
             data-testid="host-approval-summary-toggle"
@@ -182,7 +211,7 @@ export function HostApprovalsPanel({
           >
             {resolvedSummary.isAllApproved ? (
               <Check
-                className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-[#10b981]"
                 aria-hidden="true"
               />
             ) : resolvedSummary.expiredCount > 0 && resolvedSummary.approvedCount === 0 ? (
@@ -208,7 +237,7 @@ export function HostApprovalsPanel({
           {isResolvedExpanded && (
             <div
               data-testid="host-approval-summary-details"
-              className="mt-1 ml-2 pl-3 border-l border-stone-200 dark:border-zinc-800 space-y-1"
+              className="mt-1 ml-2 pl-3 border-l border-stone-200 dark:border-[#262626] space-y-1"
             >
               {resolvedItems.map(({ approval, effectiveStatus }) => {
                 const summaryTarget = summarizeApprovalTarget(approval);
@@ -227,7 +256,7 @@ export function HostApprovalsPanel({
                   >
                     {effectiveStatus === "executed" ? (
                       <Check
-                        className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-[#10b981]"
                         aria-hidden="true"
                       />
                     ) : effectiveStatus === "expired" ? (
@@ -253,23 +282,103 @@ export function HostApprovalsPanel({
         </div>
       )}
 
-      {/* Failed actions stay immediately visible with reason */}
+      {/* Hard-blocked actions — exclusive coral (#f87171), ZERO Approve affordance */}
+      {hardBlockedItems.map((approval) => {
+        const copy = formatApprovalPresentation(approval);
+        const blockTone = resolveExclusiveStatusTone({ hardBlocked: true });
+        const hardBlockTitle =
+          approval.blockCode === "CREDENTIAL_FIELD_BLOCKED"
+            ? "Credential field blocked"
+            : copy.title.endsWith("?")
+              ? "Action blocked by safety policy"
+              : copy.title;
+        return (
+          <section
+            key={approval.id}
+            data-testid="host-hard-block-card"
+            data-status-tone={blockTone}
+            aria-label={`Hard-blocked: ${hardBlockTitle}`}
+            className={`w-full rounded-2xl border border-red-300 dark:border-[#f87171]/50 bg-red-50/70 dark:bg-[#111111] shadow-sm ${
+              compact ? "p-3.5 space-y-2.5" : "p-4 sm:p-5 space-y-3"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-red-800 dark:text-[#fca5a5]"
+                    data-testid="host-hard-block-badge"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 rounded-full ${EXCLUSIVE_STATUS_DOT_CLASSES[blockTone]}`}
+                    />
+                    <span>Hard-blocked</span>
+                  </span>
+                  {approval.blockCode && (
+                    <span className="px-2 py-0.5 rounded-full border border-red-300/70 dark:border-[#f87171]/35 bg-white/80 dark:bg-black text-[10px] font-mono text-red-800 dark:text-[#fca5a5]">
+                      {approval.blockCode}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-[15px] leading-snug font-semibold text-stone-900 dark:text-[#e5e7eb] flex items-center gap-1.5">
+                  <ShieldBan
+                    className="h-4 w-4 shrink-0 text-red-700 dark:text-[#f87171]"
+                    aria-hidden="true"
+                  />
+                  <span>{hardBlockTitle}</span>
+                </h3>
+                <p className="text-[13px] leading-relaxed text-red-900 dark:text-[#fca5a5]">
+                  {approval.error || copy.body}
+                </p>
+              </div>
+              {onDismiss && (
+                <button
+                  type="button"
+                  data-testid="host-dismiss-btn"
+                  onClick={() => onDismiss(approval.id)}
+                  aria-label="Dismiss blocked action notice"
+                  className="min-h-[44px] min-w-[44px] -mt-1 -mr-1.5 inline-flex items-center justify-center rounded-xl text-red-700 dark:text-[#fca5a5] hover:bg-red-100 dark:hover:bg-red-950/60 transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {copy.detailsText && (
+              <div className="rounded-lg bg-white/80 dark:bg-black border border-red-200 dark:border-[#f87171]/30 p-2.5 overflow-x-auto text-[11px] text-stone-800 dark:text-zinc-200 font-mono">
+                <pre className="whitespace-pre-wrap break-all m-0">
+                  <code>{copy.detailsText}</code>
+                </pre>
+              </div>
+            )}
+
+            <p className="text-xs text-red-800 dark:text-[#fca5a5]">
+              Blocked by safety policy — cannot be approved here.
+            </p>
+          </section>
+        );
+      })}
+
+      {/* Failed actions stay immediately visible with reason — exclusive coral tone */}
       {failedItems.map((approval) => {
         const summaryTarget = summarizeApprovalTarget(approval);
+        const failTone = resolveExclusiveStatusTone({ isFailed: true });
         return (
           <div
             key={approval.id}
             data-testid="host-approval-receipt"
+            data-status-tone={failTone}
             role="status"
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-red-300 dark:border-[#f87171]/45 bg-red-50 dark:bg-[#111111] text-xs text-red-800 dark:text-[#fca5a5]"
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertCircle
-                className="h-3.5 w-3.5 shrink-0 text-rose-700 dark:text-rose-300"
+                className="h-3.5 w-3.5 shrink-0 text-red-700 dark:text-[#f87171]"
                 aria-hidden="true"
               />
               <span className="font-semibold shrink-0">Failed</span>
-              <span className="truncate text-rose-700 dark:text-rose-300">
+              <span className="truncate text-red-800 dark:text-[#fca5a5]">
                 {approval.error || summaryTarget}
               </span>
             </div>
@@ -278,7 +387,7 @@ export function HostApprovalsPanel({
                 type="button"
                 onClick={() => onDismiss(approval.id)}
                 aria-label="Dismiss failure notice"
-                className="min-h-[44px] min-w-[44px] -my-2 -mr-1.5 inline-flex items-center justify-center rounded-lg text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+                className="min-h-[44px] min-w-[44px] -my-2 -mr-1.5 inline-flex items-center justify-center rounded-lg text-red-700 dark:text-[#fca5a5] hover:bg-red-100 dark:hover:bg-red-950/60 shrink-0 cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -287,13 +396,19 @@ export function HostApprovalsPanel({
         );
       })}
 
-      {/* Plain approval card(s) only when paused for decision */}
+      {/* Pending ApprovalCard(s) — exclusive amber (#f59e0b), approve once / deny, calm paused timer */}
       {pendingItems.map((approval) => {
         const isBrowserTool = String(approval.tool || "").startsWith("browser_");
         const copy = formatApprovalPresentation(approval);
+        const approvalTone = resolveExclusiveStatusTone({ isPendingApproval: true });
+        const isTimerPaused =
+          Boolean(approval.timerPaused) || typeof approval.expiresAt !== "number";
         const remainingMs =
-          typeof approval.expiresAt === "number" ? Math.max(0, approval.expiresAt - nowMs) : null;
-        const isExpiringSoon = remainingMs !== null && remainingMs <= 60_000;
+          !isTimerPaused && typeof approval.expiresAt === "number"
+            ? Math.max(0, approval.expiresAt - nowMs)
+            : null;
+        const primaryActionLabel =
+          copy.primaryLabel === "Approve" ? "Approve once" : copy.primaryLabel;
         const hasDetails = Boolean(
           copy.detailsText ||
           approval.targetDomain ||
@@ -306,45 +421,49 @@ export function HostApprovalsPanel({
           <section
             key={approval.id}
             data-testid="host-approval-card"
+            data-status-tone={approvalTone}
             aria-label={copy.title}
-            className={`w-full rounded-2xl border border-stone-200 dark:border-white/[0.11] bg-stone-50 dark:bg-[#0e0e12] shadow-sm ${
+            className={`w-full rounded-2xl border border-amber-400/70 dark:border-amber-500/45 bg-amber-50/40 dark:bg-[#111111] shadow-sm ${
               compact ? "p-3.5 space-y-3" : "p-4 sm:p-5 space-y-3.5"
             }`}
           >
-            {/* Title + subtle countdown / coalesced pill */}
+            {/* Status header: exclusive amber dot + calm paused timer (never red/coral!) */}
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-[15px] leading-snug font-semibold text-stone-900 dark:text-zinc-50">
-                    {copy.title}
-                  </h3>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-900 dark:text-amber-300">
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 rounded-full ${EXCLUSIVE_STATUS_DOT_CLASSES[approvalTone]}`}
+                    />
+                    <span>Paused for approval</span>
+                  </span>
                   {approval.coalescedCount && approval.coalescedCount > 1 && (
                     <span
                       data-testid="host-approval-coalesced-badge"
-                      className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-semibold"
+                      className="px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-500/35 text-[11px] font-semibold"
                     >
                       {approval.coalescedCount} actions
                     </span>
                   )}
                 </div>
+                <h3 className="text-[15px] leading-snug font-semibold text-stone-900 dark:text-[#e5e7eb]">
+                  {copy.title}
+                </h3>
                 <p className="text-[13px] leading-relaxed text-stone-700 dark:text-zinc-300">
                   {copy.body}
                 </p>
               </div>
 
-              {remainingMs !== null && (
-                <span
-                  data-testid="host-approval-countdown"
-                  className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0 pt-0.5 ${
-                    isExpiringSoon
-                      ? "text-rose-700 dark:text-rose-300 font-semibold"
-                      : "text-stone-600 dark:text-zinc-400"
-                  }`}
-                >
-                  <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{formatCountdown(remainingMs)}</span>
+              <span
+                data-testid="host-approval-countdown"
+                className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums shrink-0 pt-0.5 text-amber-900 dark:text-amber-300"
+              >
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {isTimerPaused ? "Timer paused" : `Paused · ${formatCountdown(remainingMs ?? 0)}`}
                 </span>
-              )}
+              </span>
             </div>
 
             {/* Nothing-sent-yet reassurance (quiet single line when body doesn't already state it) */}
@@ -366,12 +485,12 @@ export function HostApprovalsPanel({
                 {approval.formSummary.map((field, idx) => (
                   <span
                     key={`${field.label}-${idx}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-zinc-800 border border-stone-200 dark:border-zinc-700 text-stone-700 dark:text-zinc-300 font-mono"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#181818] border border-stone-200 dark:border-[#262626] text-stone-700 dark:text-zinc-300 font-mono"
                   >
                     <span>{field.label}</span>
                     {field.filled ? (
                       <Check
-                        className="h-3 w-3 text-emerald-700 dark:text-emerald-400"
+                        className="h-3 w-3 text-stone-700 dark:text-zinc-300"
                         aria-hidden="true"
                       />
                     ) : null}
@@ -387,11 +506,11 @@ export function HostApprovalsPanel({
                 className={
                   isBrowserTool
                     ? "group text-xs"
-                    : "group rounded-xl border border-stone-200/80 dark:border-white/[0.08] bg-white/80 dark:bg-black text-xs"
+                    : "group rounded-xl border border-stone-200/80 dark:border-[#262626] bg-white/80 dark:bg-black text-xs"
                 }
               >
                 <summary
-                  className={`list-none cursor-pointer select-none min-h-[44px] flex items-center gap-1.5 text-[12px] font-medium text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 rounded-xl focus-visible:outline-2 focus-visible:outline-emerald-500 ${
+                  className={`list-none cursor-pointer select-none min-h-[44px] flex items-center gap-1.5 text-[12px] font-medium text-stone-600 dark:text-zinc-400 hover:text-stone-900 dark:hover:text-zinc-100 rounded-xl focus-visible:outline-2 focus-visible:outline-amber-500 ${
                     isBrowserTool ? "px-0.5 py-1" : "px-3 py-2"
                   }`}
                 >
@@ -403,7 +522,7 @@ export function HostApprovalsPanel({
                 </summary>
                 <div className={isBrowserTool ? "pt-1.5 space-y-2" : "px-3 pb-3 pt-0.5 space-y-2"}>
                   {copy.detailsText && (
-                    <div className="rounded-lg bg-stone-100 dark:bg-black border border-stone-200 dark:border-zinc-800 p-2.5 overflow-x-auto text-[11px] text-stone-800 dark:text-zinc-200 font-mono">
+                    <div className="rounded-lg bg-stone-100 dark:bg-black border border-stone-200 dark:border-[#262626] p-2.5 overflow-x-auto text-[11px] text-stone-800 dark:text-zinc-200 font-mono">
                       <pre className="whitespace-pre-wrap break-all m-0">
                         <code>{copy.detailsText}</code>
                       </pre>
@@ -411,12 +530,12 @@ export function HostApprovalsPanel({
                   )}
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
                     {approval.targetDomain && (
-                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300">
+                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-[#181818] text-stone-700 dark:text-zinc-300">
                         {approval.targetDomain}
                       </span>
                     )}
                     {approval.elementRef && (
-                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-zinc-800 text-stone-700 dark:text-zinc-300">
+                      <span className="px-2 py-0.5 rounded-md bg-stone-100 dark:bg-[#181818] text-stone-700 dark:text-zinc-300">
                         {approval.elementRef}
                         {approval.elementName ? ` "${approval.elementName}"` : ""}
                       </span>
@@ -427,7 +546,7 @@ export function HostApprovalsPanel({
                       </span>
                     )}
                     {approval.args?.recursive && (
-                      <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-500/15 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-500/35 font-semibold">
                         recursive
                       </span>
                     )}
@@ -436,7 +555,7 @@ export function HostApprovalsPanel({
               </details>
             )}
 
-            {/* Two-button thumb-zone action row (min 44px touch targets) */}
+            {/* Two-button thumb-zone action row (exclusive amber primary + neutral deny, min 44px touch targets) */}
             {copy.allowSessionLabel ? (
               <div className="space-y-2 pt-0.5">
                 <div className="grid grid-cols-2 gap-2.5">
@@ -445,7 +564,7 @@ export function HostApprovalsPanel({
                     data-testid="host-deny-btn"
                     disabled={approval.isSubmitting}
                     onClick={() => onDecision(approval.id, "rejected")}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-[#262626] bg-white dark:bg-[#181818] hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-800 dark:text-[#e5e7eb] text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-amber-500 cursor-pointer"
                   >
                     {approval.isSubmitting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
@@ -454,24 +573,27 @@ export function HostApprovalsPanel({
                   </button>
                   <button
                     type="button"
-                    data-testid="host-allow-domain-btn"
+                    data-testid="host-approve-btn"
                     disabled={approval.isSubmitting}
-                    onClick={() =>
-                      onDecision(approval.id, "approved", { allowDomainForSession: true })
-                    }
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500 truncate"
+                    onClick={() => onDecision(approval.id, "approved")}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-amber-600 dark:border-amber-500 bg-amber-500 hover:bg-amber-400 text-black text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-amber-500 cursor-pointer"
                   >
-                    {copy.allowSessionLabel}
+                    {approval.isSubmitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
+                    ) : null}
+                    {primaryActionLabel}
                   </button>
                 </div>
                 <button
                   type="button"
-                  data-testid="host-approve-btn"
+                  data-testid="host-allow-domain-btn"
                   disabled={approval.isSubmitting}
-                  onClick={() => onDecision(approval.id, "approved")}
-                  className="w-full min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                  onClick={() =>
+                    onDecision(approval.id, "approved", { allowDomainForSession: true })
+                  }
+                  className="w-full min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-medium text-amber-900 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/10 transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-amber-500 cursor-pointer truncate"
                 >
-                  {copy.primaryLabel}
+                  {copy.allowSessionLabel}
                 </button>
               </div>
             ) : (
@@ -481,7 +603,7 @@ export function HostApprovalsPanel({
                   data-testid="host-deny-btn"
                   disabled={approval.isSubmitting}
                   onClick={() => onDecision(approval.id, "rejected")}
-                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 hover:bg-stone-100 dark:hover:bg-zinc-700 text-stone-800 dark:text-zinc-100 text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-300 dark:border-[#262626] bg-white dark:bg-[#181818] hover:bg-stone-100 dark:hover:bg-zinc-800 text-stone-800 dark:text-[#e5e7eb] text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-amber-500 cursor-pointer"
                 >
                   {approval.isSubmitting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
@@ -493,16 +615,12 @@ export function HostApprovalsPanel({
                   data-testid="host-approve-btn"
                   disabled={approval.isSubmitting}
                   onClick={() => onDecision(approval.id, "approved")}
-                  className={`min-h-[44px] px-3.5 py-2 rounded-xl text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-500 ${
-                    copy.isDestructive
-                      ? "border border-rose-600 bg-rose-600 hover:bg-rose-700 text-white"
-                      : "border border-emerald-600 dark:border-emerald-500 bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-black"
-                  }`}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl border border-amber-600 dark:border-amber-500 bg-amber-500 hover:bg-amber-400 text-black text-[13px] font-semibold transition-colors disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-amber-500 cursor-pointer"
                 >
                   {approval.isSubmitting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin inline mr-1.5" />
                   ) : null}
-                  {copy.primaryLabel}
+                  {primaryActionLabel}
                 </button>
               </div>
             )}

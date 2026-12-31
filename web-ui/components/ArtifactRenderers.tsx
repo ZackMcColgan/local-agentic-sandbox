@@ -326,19 +326,31 @@ export function CodeBlock({ language, code, filename }: CodeBlockProps) {
     </>
   ) : null;
 
+  const lastAnnouncedRef = React.useRef("");
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopy = async () => {
     const ok = await copyText(code);
-    if (ok) {
-      setCopied(true);
-      setCopyStatus("Copied");
-      setTimeout(() => {
-        setCopied(false);
-        setCopyStatus("");
-      }, 2000);
-    } else {
-      setCopyStatus("Copy failed");
-      setTimeout(() => setCopyStatus(""), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    let msg = ok ? "Copied" : "Copy failed";
+    // Ensure repeated identical messages remain announced by VoiceOver
+    if (msg === lastAnnouncedRef.current) {
+      msg += "\u00A0";
     }
+    lastAnnouncedRef.current = msg;
+    setCopied(ok);
+    setCopyStatus(msg);
+    copyTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      setCopyStatus("");
+      copyTimerRef.current = null;
+    }, 2000);
   };
 
   const handleDownload = () => {
@@ -394,22 +406,30 @@ export function CodeBlock({ language, code, filename }: CodeBlockProps) {
             )}
             <button
               type="button"
+              data-testid="code-copy-btn"
               onClick={handleCopy}
-              className="flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white transition-colors"
+              className="min-h-[28px] min-w-[28px] sm:min-h-[24px] sm:min-w-[24px] inline-flex items-center justify-center gap-1.5 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
               title="Copy code"
+              aria-label={copied ? "Copied" : "Copy HTML code"}
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <Check
+                    className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
                   <span className="text-emerald-600 dark:text-emerald-400 font-medium">Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Copy</span>
                 </>
               )}
             </button>
+            <span role="status" aria-live="polite" className="sr-only">
+              {copyStatus}
+            </span>
             <button
               type="button"
               onClick={handleDownload}

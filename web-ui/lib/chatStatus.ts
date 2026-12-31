@@ -223,3 +223,58 @@ export function mergeStreamedTokens(accumulatedRaw: string, eventContent?: strin
   // Otherwise, join them cleanly with a double newline
   return `${acc}\n\n${evt}`;
 }
+
+/**
+ * Mutually exclusive status tones for chat feed items, approval cards, and banners.
+ * A single surface must render at most ONE status tone — never stack emerald/amber/coral.
+ */
+export type ExclusiveStatusTone = "emerald" | "amber" | "coral" | "neutral";
+
+export interface ExclusiveStatusInput {
+  hardBlocked?: boolean;
+  isError?: boolean;
+  isFailed?: boolean;
+  isPaused?: boolean;
+  isPendingApproval?: boolean;
+  isDisconnected?: boolean;
+  isStreaming?: boolean;
+  isRunning?: boolean;
+  isRecovered?: boolean;
+  isApproved?: boolean;
+}
+
+/**
+ * Resolves exactly one exclusive status tone by safety-first precedence:
+ * coral (hard-blocked / error) > amber (paused / approval / disconnected) >
+ * emerald (live / running / recovered / approved) > neutral.
+ */
+export function resolveExclusiveStatusTone(input: ExclusiveStatusInput): ExclusiveStatusTone {
+  if (input.hardBlocked || input.isError || input.isFailed) {
+    return "coral";
+  }
+  if (input.isPaused || input.isPendingApproval || input.isDisconnected) {
+    return "amber";
+  }
+  if (input.isStreaming || input.isRunning || input.isRecovered || input.isApproved) {
+    return "emerald";
+  }
+  return "neutral";
+}
+
+export const EXCLUSIVE_STATUS_BADGE_CLASSES: Record<ExclusiveStatusTone, string> = {
+  emerald:
+    "bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-300",
+  amber:
+    "bg-amber-50 dark:bg-amber-950/50 border-amber-400 dark:border-amber-500/45 text-amber-900 dark:text-amber-300",
+  coral:
+    "bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-[#f87171]/45 text-red-800 dark:text-[#fca5a5]",
+  neutral:
+    "bg-zinc-50 dark:bg-zinc-900/60 border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-300",
+};
+
+export const EXCLUSIVE_STATUS_DOT_CLASSES: Record<ExclusiveStatusTone, string> = {
+  emerald: "bg-[#10b981]",
+  amber: "bg-[#f59e0b]",
+  coral: "bg-[#f87171]",
+  neutral: "bg-zinc-500 dark:bg-zinc-400",
+};
