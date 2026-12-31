@@ -221,7 +221,7 @@ local-agentic-sandbox/
 │   │   ├── fileParser.ts               # File ingestion & multimodal base64 extractor
 │   │   ├── ledger/runLedger.ts         # SQLite-backed durable run ledger & lifecycle tracking
 │   │   ├── subagents/supervisor.ts     # LangGraph supervisor, fail-closed recovery, and watchdog
-│   │   ├── agent/loop.ts             # Direct agent executor loop with verification triggers
+│   │   ├── agent/piTurnRunner.ts     # Pi harness turn runner across chat, host, browser, and board
 │   │   ├── subagents/llmClient.ts      # Scoped context scaling & <think> stream parser
 │   │   ├── telemetry.ts                # OpenTelemetry SDK span generation & Jaeger export
 │   │   ├── toolParser.ts               # XML/JSON tool call extractor & tag cleaner

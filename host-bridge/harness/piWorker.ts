@@ -9,6 +9,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import readline from "node:readline";
 import { createHarnessEvent, type NormalizedHarnessEvent } from "./events";
+import {
+  drivePiAgentSession,
+  abortPiAgentSession,
+  type PiAgentSession,
+  type PiSessionApprovalRequest,
+} from "./piSession";
+import {
+  createPiTools,
+  resolvePiSessionRef,
+  type PiToolContext,
+  type PiToolDefinition,
+  type PiToolExecutors,
+} from "./piTools";
 
 export type PiWorkerCommand =
   | {
@@ -18,6 +31,8 @@ export type PiWorkerCommand =
       prompt: string;
       worktreePath?: string;
       model?: string;
+      llmBaseUrl?: string;
+      messages?: Array<{ role: string; content: string }>;
       inMemory?: boolean;
       harnessSessionRef?: string;
     }
@@ -47,7 +62,7 @@ export class PiWorkerSupervisor {
   private activeRun: { runId: string; threadId: string } | null = null;
   private settled = false;
   private stopping = false;
-  private readonly onEvent: ((event: NormalizedHarnessEvent) => void) | undefined;
+  private eventListeners: Array<(event: NormalizedHarnessEvent) => void> = [];
   private readonly onExit:
     | ((info: { code: number | null; signal: NodeJS.Signals | null; crashed: boolean }) => void)
     | undefined;
@@ -57,12 +72,25 @@ export class PiWorkerSupervisor {
   private readonly cwd: string | undefined;
 
   constructor(options: PiWorkerSupervisorOptions = {}) {
-    this.onEvent = options.onEvent;
+    if (options.onEvent) {
+      this.eventListeners.push(options.onEvent);
+    }
     this.onExit = options.onExit;
     this.command = options.command ?? process.execPath;
     this.args = options.args ?? [__filename];
     this.env = { ...process.env, ...options.env };
     this.cwd = options.cwd;
+  }
+
+  /** Registers an additional normalized-event listener (workers push events here). */
+  onEvent(listener: (event: NormalizedHarnessEvent) => void): void {
+    this.eventListeners.push(listener);
+  }
+
+  private emitEvent(event: NormalizedHarnessEvent): void {
+    for (const listener of this.eventListeners) {
+      listener(event);
+    }
   }
 
   isRunning(): boolean {
@@ -106,7 +134,7 @@ export class PiWorkerSupervisor {
               this.settled = true;
               this.activeRun = null;
             }
-            this.onEvent?.(msg.event);
+            this.emitEvent(msg.event);
           }
         });
       }
@@ -125,7 +153,7 @@ export class PiWorkerSupervisor {
           this.settled = true;
           const run = this.activeRun;
           this.activeRun = null;
-          this.onEvent?.(
+          this.emitEvent(
             createHarnessEvent({
               type: "run.settled",
               runId: run.runId,
@@ -197,6 +225,119 @@ function emitWorkerEvent(event: NormalizedHarnessEvent): void {
   writeWorkerMessage({ kind: "event", event });
 }
 
+interface PendingApproval {
+  approvalId: string;
+  resolve: (approved: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface WorkerRunState {
+  runId: string;
+  threadId: string;
+  session: PiAgentSession | null;
+  pending: Map<string, PendingApproval>;
+  aborted: boolean;
+  signal?: AbortSignal;
+}
+
+let activeSession: WorkerRunState | null = null;
+
+function resolveWorkerStartOptions(cmd: Extract<PiWorkerCommand, { kind: "start" }>): {
+  inMemory: boolean;
+  sessionRef: string;
+} {
+  // PR-F: temp in-memory sessions by default (no durable session state on disk)
+  // unless the command explicitly pins a non-temp ref.
+  const inMemory = cmd.inMemory !== false;
+  const sessionRef = cmd.harnessSessionRef ?? resolvePiSessionRef(cmd.threadId, inMemory);
+  return { inMemory, sessionRef };
+}
+
+function resolveWorkerToolExecutors(
+  cmd: Extract<PiWorkerCommand, { kind: "start" }>
+): PiToolExecutors | undefined {
+  // Default host-bridge executors operate against the worker's own filesystem
+  // and the managed host runner; overrides are injectable for tests.
+  if (process.env.PI_WORKER_HOST_EXECUTORS !== "1") {
+    return undefined;
+  }
+  return {
+    hostShell: async (args) => {
+      const { execFileSync } = await import("node:child_process");
+      const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", args.command], {
+        cwd: args.cwd ?? cmd.worktreePath,
+        encoding: "utf8",
+        timeout: args.timeoutMs ?? 120_000,
+      });
+      return { exit: 0, stdout: out };
+    },
+    gitStatus: async (args) => {
+      const { execFileSync } = await import("node:child_process");
+      const out = execFileSync("git", ["status", "--porcelain", "-uall"], {
+        cwd: args.cwd ?? cmd.worktreePath,
+        encoding: "utf8",
+      });
+      return { status: out };
+    },
+  };
+}
+
+/** Amber pause/resume: emits a requested approval and awaits the response. */
+function resolveApproval(
+  req: PiSessionApprovalRequest,
+  _tools: PiToolDefinition[],
+  _ctx: PiToolContext
+): Promise<boolean> {
+  const session = activeSession;
+  if (!session) {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(
+      () => {
+        const pending = session.pending.get(req.approvalId);
+        if (pending) {
+          session.pending.delete(req.approvalId);
+          pending.resolve(false);
+        }
+      },
+      15 * 60 * 1000
+    );
+    timer.unref?.();
+    session.pending.set(req.approvalId, { approvalId: req.approvalId, resolve, timer });
+    emitWorkerEvent(
+      createHarnessEvent({
+        type: "approval",
+        runId: session.runId,
+        threadId: session.threadId,
+        approvalId: req.approvalId,
+        status: "requested",
+        summary: req.summary,
+      } as Parameters<typeof createHarnessEvent>[0])
+    );
+  });
+}
+
+function settleApproval(approvalId: string, approved: boolean): void {
+  const session = activeSession;
+  const pending = session?.pending.get(approvalId);
+  if (!session || !pending) {
+    return;
+  }
+  session.pending.delete(approvalId);
+  clearTimeout(pending.timer);
+  emitWorkerEvent(
+    createHarnessEvent({
+      type: "approval",
+      runId: session.runId,
+      threadId: session.threadId,
+      approvalId,
+      status: approved ? "approved" : "denied",
+    } as Parameters<typeof createHarnessEvent>[0])
+  );
+  pending.resolve(approved);
+}
+
 async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
   switch (cmd.kind) {
     case "ping": {
@@ -223,15 +364,59 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
           ...(cmd.worktreePath !== undefined ? { worktreePath: cmd.worktreePath } : {}),
         })
       );
+
+      // PR-F: full switch — every start command drives a Pi Agent Session with
+      // piTools, normalized events to shell, temp in-memory sessions, and
+      // amber approval pause/resume. No legacy loop path, no feature flag.
+      const sessionOptions = resolveWorkerStartOptions(cmd);
+      activeSession = {
+        runId: cmd.runId,
+        threadId: cmd.threadId,
+        session: null,
+        pending: new Map<string, PendingApproval>(),
+        aborted: false,
+      };
+
+      const abortController = new AbortController();
+      activeSession.signal = abortController.signal;
+      (activeSession as WorkerRunState & { abortController?: AbortController }).abortController =
+        abortController;
+
+      const emit = (event: NormalizedHarnessEvent): void => {
+        emitWorkerEvent(event);
+      };
+
+      const piTools = createPiTools({
+        inMemory: sessionOptions.inMemory,
+        executors: resolveWorkerToolExecutors(cmd),
+      });
+
+      const toolContext: PiToolContext = {
+        runId: cmd.runId,
+        threadId: cmd.threadId,
+        ...(cmd.worktreePath !== undefined ? { worktreePath: cmd.worktreePath } : {}),
+        inMemory: sessionOptions.inMemory,
+        harnessSessionRef: sessionOptions.sessionRef,
+        emit,
+        requestApproval: (req) => resolveApproval(req, piTools, toolContext),
+      };
+
       try {
-        // Optional SDK dependency loaded dynamically so host-bridge stays decoupled.
-        const pkgName = "@earendil-works/pi-coding-agent";
-        const mod = (await import(pkgName)) as {
-          createAgentSession?: (opts: Record<string, unknown>) => Promise<unknown>;
-        };
-        if (typeof mod.createAgentSession !== "function") {
-          throw new Error("pi_sdk_missing_createAgentSession");
-        }
+        await drivePiAgentSession({
+          runId: cmd.runId,
+          threadId: cmd.threadId,
+          prompt: cmd.prompt,
+          tools: piTools,
+          worktreePath: cmd.worktreePath,
+          model: cmd.model,
+          llmBaseUrl: cmd.llmBaseUrl,
+          messages: cmd.messages,
+          inMemory: sessionOptions.inMemory,
+          sessionRef: sessionOptions.sessionRef,
+          signal: abortController.signal,
+          emit,
+          requestApproval: (req) => resolveApproval(req, piTools, toolContext),
+        });
         emitWorkerEvent(
           createHarnessEvent({
             type: "run.settled",
@@ -242,22 +427,209 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
         );
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
+        const status = abortController.signal.aborted ? "aborted" : "failed";
         emitWorkerEvent(
           createHarnessEvent({
             type: "run.settled",
             runId: cmd.runId,
             threadId: cmd.threadId,
-            status: "failed",
-            error: `pi_sdk_unavailable: ${message}`,
+            status,
+            error: message,
           })
         );
+      } finally {
+        activeSession = null;
       }
       return;
     }
-    case "abort":
-    case "approval_response":
-      // Handled by active SDK session hooks once wired in subsequent PRs.
+    case "abort": {
+      const session = activeSession?.session;
+      abortPiAgentSession(session);
+      if (activeSession) {
+        activeSession.aborted = true;
+        (
+          activeSession as WorkerRunState & { abortController?: AbortController }
+        ).abortController?.abort();
+      }
       return;
+    }
+    case "approval_response": {
+      settleApproval(cmd.approvalId, cmd.approved);
+      return;
+    }
+  }
+}
+
+/**
+ * In-process Pi worker driving `drivePiAgentSession` directly without
+ * spawning a child process. Used by bundled server runtimes (e.g. Next.js
+ * App Router) where `__filename` points at a webpack chunk instead of a
+ * standalone script.
+ */
+export class InProcessPiWorker {
+  private listeners: Array<(event: NormalizedHarnessEvent) => void> = [];
+  private running = false;
+  private abortController: AbortController | null = null;
+  private pending = new Map<string, PendingApproval>();
+  private activeRun: { runId: string; threadId: string } | null = null;
+
+  onEvent(listener: (event: NormalizedHarnessEvent) => void): void {
+    this.listeners.push(listener);
+  }
+
+  private emit(event: NormalizedHarnessEvent): void {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
+  async start(): Promise<number> {
+    this.running = true;
+    return process.pid;
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  send(cmd: PiWorkerCommand): boolean {
+    if (cmd.kind === "abort") {
+      this.abortController?.abort();
+      return true;
+    }
+    if (cmd.kind === "approval_response") {
+      const entry = this.pending.get(cmd.approvalId);
+      if (entry && this.activeRun) {
+        this.pending.delete(cmd.approvalId);
+        clearTimeout(entry.timer);
+        this.emit(
+          createHarnessEvent({
+            type: "approval",
+            runId: this.activeRun.runId,
+            threadId: this.activeRun.threadId,
+            approvalId: cmd.approvalId,
+            status: cmd.approved ? "approved" : "denied",
+          } as Parameters<typeof createHarnessEvent>[0])
+        );
+        entry.resolve(cmd.approved);
+      }
+      return true;
+    }
+    if (cmd.kind === "shutdown") {
+      this.running = false;
+      this.abortController?.abort();
+      return true;
+    }
+    if (cmd.kind !== "start") {
+      return true;
+    }
+
+    const abortController = new AbortController();
+    this.abortController = abortController;
+    this.activeRun = { runId: cmd.runId, threadId: cmd.threadId };
+
+    const sessionOptions = resolveWorkerStartOptions(cmd);
+    const emit = (event: NormalizedHarnessEvent): void => {
+      this.emit(event);
+    };
+
+    const requestApproval = (req: PiSessionApprovalRequest): Promise<boolean> => {
+      const run = this.activeRun;
+      if (!run) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(
+          () => {
+            const p = this.pending.get(req.approvalId);
+            if (p) {
+              this.pending.delete(req.approvalId);
+              p.resolve(false);
+            }
+          },
+          15 * 60 * 1000
+        );
+        timer.unref?.();
+        this.pending.set(req.approvalId, { approvalId: req.approvalId, resolve, timer });
+        emit(
+          createHarnessEvent({
+            type: "approval",
+            runId: run.runId,
+            threadId: run.threadId,
+            approvalId: req.approvalId,
+            status: "requested",
+            summary: req.summary,
+          } as Parameters<typeof createHarnessEvent>[0])
+        );
+      });
+    };
+
+    const piTools = createPiTools({
+      inMemory: sessionOptions.inMemory,
+      executors: resolveWorkerToolExecutors(cmd),
+    });
+
+    emit(
+      createHarnessEvent({
+        type: "run.started",
+        runId: cmd.runId,
+        threadId: cmd.threadId,
+        engine: "pi",
+        ...(cmd.worktreePath !== undefined ? { worktreePath: cmd.worktreePath } : {}),
+      })
+    );
+
+    void (async () => {
+      try {
+        await drivePiAgentSession({
+          runId: cmd.runId,
+          threadId: cmd.threadId,
+          prompt: cmd.prompt,
+          tools: piTools,
+          worktreePath: cmd.worktreePath,
+          model: cmd.model,
+          llmBaseUrl: cmd.llmBaseUrl,
+          messages: cmd.messages,
+          inMemory: sessionOptions.inMemory,
+          sessionRef: sessionOptions.sessionRef,
+          signal: abortController.signal,
+          emit,
+          requestApproval,
+        });
+        emit(
+          createHarnessEvent({
+            type: "run.settled",
+            runId: cmd.runId,
+            threadId: cmd.threadId,
+            status: abortController.signal.aborted ? "aborted" : "completed",
+          })
+        );
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        emit(
+          createHarnessEvent({
+            type: "run.settled",
+            runId: cmd.runId,
+            threadId: cmd.threadId,
+            status: abortController.signal.aborted ? "aborted" : "failed",
+            error: message,
+          })
+        );
+      } finally {
+        this.activeRun = null;
+        this.abortController = null;
+        for (const p of this.pending.values()) {
+          clearTimeout(p.timer);
+          p.resolve(false);
+        }
+        this.pending.clear();
+      }
+    })();
+
+    return true;
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.abortController?.abort();
   }
 }
 

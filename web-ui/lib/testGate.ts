@@ -123,30 +123,38 @@ interface MappingRule {
 }
 
 const MAPPING_RULES: MappingRule[] = [
-  // Clean-sheet direct agent executor
+  // Clean-sheet Pi agent executor
   {
     match: (p) =>
       p.includes("lib/agent/") ||
-      p.includes("agentLoop.test.ts") ||
-      p.includes("agentProgressTokensCompaction.test.ts") ||
       p.includes("agentRecoveryWatchdog.test.ts") ||
-      p.includes("explorationBudgetEscalation.test.ts") ||
       p.includes("hostBridgeEncodingTimeout.test.ts") ||
-      p.includes("supervisorHostProgress.test.ts") ||
-      p.includes("unattendedSystemBehavior.test.ts"),
+      p.includes("supervisorHostProgress.test.ts"),
     tests: [
-      "tests/agentLoop.test.ts",
-      "tests/agentProgressTokensCompaction.test.ts",
       "tests/agentRecoveryWatchdog.test.ts",
-      "tests/explorationBudgetEscalation.test.ts",
       "tests/hostBridgeEncodingTimeout.test.ts",
       "tests/supervisorHostProgress.test.ts",
-      "tests/unattendedSystemBehavior.test.ts",
     ],
   },
   {
     match: (p) => p.includes("build-import-image.js") || p.includes("buildImportImage.test.js"),
     tests: ["scripts/tests/buildImportImage.test.js"],
+  },
+  // PR-F Pi cutover: host-bridge Pi worker + supervisor routing + chat/browser/board bridge.
+  {
+    match: (p) =>
+      p.includes("harness/piWorker") ||
+      p.includes("harness/piSession") ||
+      p.includes("lib/agent/piTurnRunner") ||
+      p.includes("lib/chat/piChatBridge") ||
+      p.includes("piCutoverSupervisor.test.ts") ||
+      p.includes("piFoundation.test.ts") ||
+      p.includes("piToolsShell.test.ts"),
+    tests: [
+      "tests/piCutoverSupervisor.test.ts",
+      "tests/piFoundation.test.ts",
+      "tests/piToolsShell.test.ts",
+    ],
   },
   // Loop fix: write-time gate, structured diagnostic verdicts, circuit breaker
   {

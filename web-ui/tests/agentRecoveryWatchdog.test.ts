@@ -12,7 +12,6 @@ import {
   type AgentRecoveryState,
 } from "../lib/agent/recoveryState";
 import { DirectTaskWatchdog, MAX_CONSECUTIVE_UNPROGRESSED_RESUMES } from "../lib/agent/watchdog";
-import { runAgentLoop } from "../lib/agent/loop";
 import { createHostServer } from "../../host-bridge/server";
 import { cancelHostBridgeOwnerJobs, executeHostTool } from "../lib/hostMode";
 import { getHostSettings, setHostSettings } from "../lib/hostSettings";
@@ -269,84 +268,6 @@ describe("Agent crash recovery state, watchdog restart/resume, and transient rec
       ) as TaskManifest;
       assert.equal(finalTask.status, "blocked");
       assert.equal(finalTask.autoResumeBlocked, true);
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it("retries transient LLM errors in-place and resets recovery budget on forward progress", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-transient-"));
-    const cpDir = path.join(tmpDir, "cp");
-    fs.mkdirSync(cpDir, { recursive: true });
-    try {
-      const prev = getHostSettings();
-      setHostSettings({ ...prev, hostAccessEnabled: true });
-      try {
-        let attempts = 0;
-        let progressCalls = 0;
-        const resumeState = makeBaseState({
-          taskId: "task-transient",
-          consecutiveResumesWithoutProgress: 2,
-          resumeGeneration: 2,
-          worktreeRoot: tmpDir,
-          lastSnapshotHash: "old-hash",
-        });
-        const res = await runAgentLoop({
-          worktreeRoot: tmpDir,
-          taskGoal: "Recover from ECONNREFUSED",
-          scope: "HOST",
-          hostAccess: true,
-          taskId: "task-transient",
-          checkpointDir: cpDir,
-          resumeState,
-          retryBackoffMs: [5, 5],
-          onProgress: () => {
-            progressCalls += 1;
-          },
-          hostToolExecutor: async () => ({ success: true, path: "C:\\a.txt" }),
-          modelClient: async () => {
-            attempts += 1;
-            if (attempts <= 2) {
-              throw new Error("fetch failed: ECONNREFUSED 127.0.0.1:8080");
-            }
-            if (attempts === 3) {
-              return {
-                content: "",
-                toolCalls: [
-                  {
-                    id: "hw_1",
-                    name: "host_write_file",
-                    rawArguments: JSON.stringify({ path: "C:\\a.txt", content: "ok" }),
-                    arguments: { path: "C:\\a.txt", content: "ok" },
-                  },
-                ],
-                usage: { promptTokens: 100, completionTokens: 10, totalTokens: 110 },
-              };
-            }
-            return {
-              content: "",
-              toolCalls: [
-                {
-                  id: "fin_1",
-                  name: "finish",
-                  rawArguments: JSON.stringify({ summary: "done" }),
-                  arguments: { summary: "done" },
-                },
-              ],
-              usage: { promptTokens: 110, completionTokens: 10, totalTokens: 120 },
-            };
-          },
-        });
-        assert.equal(res.status, "finished");
-        assert.equal(attempts, 4);
-        assert.ok(progressCalls >= 1);
-
-        const persisted = loadAgentRecoveryState(cpDir, "task-transient");
-        assert.ok(persisted);
-        assert.equal(persisted.consecutiveResumesWithoutProgress, 0);
-      } finally {
-        setHostSettings(prev);
-      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
