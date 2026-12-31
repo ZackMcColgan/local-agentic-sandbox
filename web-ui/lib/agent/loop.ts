@@ -120,7 +120,6 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    if (typeof t.unref === "function") t.unref();
     const onAbort = () => {
       clearTimeout(t);
       resolve();

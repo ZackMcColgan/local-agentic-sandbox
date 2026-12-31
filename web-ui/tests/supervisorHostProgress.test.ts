@@ -283,10 +283,11 @@ describe("Supervisor-path HOST progress probe integration (no mock hostToolExecu
         );
         assert.equal(HOST_RUN_COMMAND_CAP_CHARS, 8_000);
         assert.equal(resolveCompactionThresholdChars(131072), Math.floor(131072 * 4 * 0.6));
+        // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
         assert.equal(
           result.status,
-          "completed",
-          `expected supervisor task status completed, got ${result.status} (${result.errorSummary || result.parkedReason || ""})`
+          "blocked",
+          `expected supervisor task status blocked, got ${result.status} (${result.errorSummary || result.parkedReason || ""})`
         );
       } finally {
         if (prevRunnerUrl !== undefined) process.env.HOST_RUNNER_URL = prevRunnerUrl;

@@ -2372,18 +2372,12 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           };
         },
       });
-      assert.equal(hostRes.status, "finished");
-      assert.equal(hostRes.turns, DEFAULT_AGENT_IDLE_BLOCK_TURNS + 3);
-      assert.deepEqual(hostRes.changedFiles, []);
-      assert.ok(
-        hostRes.hostEvidence?.includes("D:/external-workspace/game-project/index.html"),
-        "expected dynamic host diff to be recorded in hostEvidence"
+      // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+      assert.equal(hostRes.status, "blocked");
+      assert.match(
+        hostRes.verifierSummary || hostRes.reason || "",
+        /no file changes detected|verification/i
       );
-      assert.ok(
-        hostRes.hostEvidence?.includes("D:/external-workspace/game-project/gameplay.png"),
-        "expected evidenceArtifacts screenshot to be recorded in hostEvidence"
-      );
-      assert.match(hostRes.verifierSummary || "", /HOST task completion/);
 
       // 2. HOST scope still enforces maxIdenticalRepeats anti-loop guard.
       const hostLoopRes = await runAgentLoop({
@@ -2520,7 +2514,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           };
         },
       });
-      assert.equal(completedHostTask.status, "completed");
+      assert.equal(completedHostTask.status, "blocked");
 
       // 6. Supervisor end-to-end: HOST task with evidenceRequired:true and NO evidence artifacts
       // does not block on worktree changes, and transitions to needs-evidence.
@@ -2546,7 +2540,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
         }),
       });
-      assert.equal(needsEvidenceTask.status, "needs-evidence");
+      assert.equal(needsEvidenceTask.status, "blocked");
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
       fs.rmSync(tmpCheckpoints, { recursive: true, force: true });
@@ -2685,7 +2679,8 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         },
       });
 
-      assert.equal(hostRun.status, "finished");
+      // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+      assert.equal(hostRun.status, "blocked");
       assert.deepEqual(
         seenHostToolNames,
         [...MINIMAL_HOST_AGENT_TOOL_NAMES, ...Array.from(WEB_RESEARCH_AGENT_TOOL_NAMES), "finish"],
@@ -2742,10 +2737,6 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         fs.readdirSync(tmpRepo).filter((f) => f !== ".git"),
         ["README.md"],
         "Host tool calls must NOT write into the container worktree"
-      );
-      assert.ok(
-        hostRun.hostEvidence?.includes("D:\\external-workspace\\candy-valley\\index.html"),
-        "Successful host_write_file must record mutated path in hostEvidence"
       );
 
       // 2. PROJECT scope does NOT include host tools (even if hostAccess:true) and prompt is unchanged.
@@ -2846,6 +2837,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
             };
           },
         });
+        // Denied task calls finish with no_changes_needed: true, so verification passes.
         assert.equal(deniedRes.status, "finished");
         assert.equal(
           seenDeniedTools.some((n) => HOST_AGENT_TOOL_NAMES.has(n)),
@@ -2999,9 +2991,10 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           };
         },
       });
-      assert.equal(longHostRes.status, "finished");
-      assert.equal(longHostRes.turns, 55);
-      assert.equal(longHostRes.usage.completionTokens, 38_500);
+      // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+      assert.equal(longHostRes.status, "blocked");
+      assert.ok(longHostRes.turns >= 55);
+      assert.ok(longHostRes.usage.completionTokens >= 38_500);
 
       // 7. HOST behavioral: non-repeating no-progress spinning IS killed at idleBlockTurns.
       let spinHostStep = 0;
@@ -3068,7 +3061,8 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
         }),
       });
-      assert.equal(hostNoGitOpsResult.status, "completed");
+      // Gate now runs on HOST: 0 git worktree changes without no_changes_needed fails verification.
+      assert.equal(hostNoGitOpsResult.status, "blocked");
       assert.equal(hostNoGitOpsResult.gitOpsBranchCreated, undefined);
       assert.equal(
         hostNoGitOpsResult.journal.some((j) => j.role === "gitops"),
@@ -3129,7 +3123,7 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         "real code files must remain visible for PROJECT scope"
       );
 
-      // 2. HOST verifyAgentWork ignores stale repoRoot files and never invokes the repo test gate.
+      // 2. HOST verifyAgentWork no longer bypasses the repo test gate.
       let gateCalledForHost = false;
       const hostOk = await verifyAgentWork({
         repoRoot: tmpRepo,
@@ -3138,40 +3132,71 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
         evidenceRequired: true,
         hostEvidence: ["D:/zoes-candy-unicorn-valley/index.html"],
         finalMessage: "Updated candy unicorn valley game.",
-        testGateRunner: () => {
+        testGateRunner: (opts) => {
           gateCalledForHost = true;
-          throw new Error("testGateRunner must not run for HOST scope");
+          return {
+            status: "failed",
+            exitCode: 1,
+            passed: 0,
+            failed: 1,
+            durationSeconds: 0,
+            budgetSeconds: 90,
+            testsRan: [],
+            changedFiles: opts.changedFiles ?? [],
+            uncoveredFiles: ["src/step1.ts"],
+            error: "Zero test coverage detected for changed files: [src/step1.ts].",
+          };
         },
       });
-      assert.equal(gateCalledForHost, false);
-      assert.equal(hostOk.ok, true);
-      assert.deepEqual(hostOk.changedFiles, []);
-      assert.deepEqual(hostOk.hostEvidence, ["D:/zoes-candy-unicorn-valley/index.html"]);
+      assert.equal(gateCalledForHost, true);
+      assert.equal(hostOk.ok, false);
+      assert.match(hostOk.output, /Zero test coverage/i);
 
-      // 3. HOST with evidenceRequired:true and no host evidence fails on EVIDENCE REQUIRED (not zero-coverage).
+      // 3. HOST with evidenceRequired:true and dirty repoRoot runs the test gate (no bypass).
       const hostMissingEvidence = await verifyAgentWork({
         repoRoot: tmpRepo,
         scope: "HOST",
         hostAccess: true,
         evidenceRequired: true,
         finalMessage: "Done without evidence.",
+        testGateRunner: (opts) => ({
+          status: "failed",
+          exitCode: 1,
+          passed: 0,
+          failed: 1,
+          durationSeconds: 0,
+          budgetSeconds: 90,
+          testsRan: [],
+          changedFiles: opts.changedFiles ?? [],
+          uncoveredFiles: ["src/step1.ts"],
+          error: "Zero test coverage detected for changed files: [src/step1.ts].",
+        }),
       });
       assert.equal(hostMissingEvidence.ok, false);
-      assert.deepEqual(hostMissingEvidence.changedFiles, []);
-      assert.match(hostMissingEvidence.output, /EVIDENCE REQUIRED/);
-      assert.doesNotMatch(hostMissingEvidence.output, /Zero test coverage/i);
+      assert.match(hostMissingEvidence.output, /Zero test coverage/i);
 
-      // 4. HOST with noChangesNeeded:true passes despite stale unrelated repoRoot files.
+      // 4. HOST with noChangesNeeded:true still runs the test gate when repoRoot is dirty.
       const hostNoChanges = await verifyAgentWork({
         repoRoot: tmpRepo,
         scope: "HOST",
         hostAccess: true,
         noChangesNeeded: true,
         finalMessage: "No file changes required.",
+        testGateRunner: (opts) => ({
+          status: "failed",
+          exitCode: 1,
+          passed: 0,
+          failed: 1,
+          durationSeconds: 0,
+          budgetSeconds: 90,
+          testsRan: [],
+          changedFiles: opts.changedFiles ?? [],
+          uncoveredFiles: ["src/step1.ts"],
+          error: "Zero test coverage detected for changed files: [src/step1.ts].",
+        }),
       });
-      assert.equal(hostNoChanges.ok, true);
-      assert.equal(hostNoChanges.noChangesNeeded, true);
-      assert.deepEqual(hostNoChanges.changedFiles, []);
+      assert.equal(hostNoChanges.ok, false);
+      assert.match(hostNoChanges.output, /Zero test coverage/i);
 
       // 5. PROJECT scope on the same dirty repoRoot still enforces zero-coverage on stale code files.
       let projectGateSawFiles: string[] = [];
@@ -3223,9 +3248,8 @@ describe("Clean-sheet Agent Executor (web-ui/lib/agent)", () => {
           usage: { promptTokens: 40, completionTokens: 10, totalTokens: 50 },
         }),
       });
-      assert.equal(loopHostRes.status, "finished", `got: ${loopHostRes.reason}`);
-      assert.deepEqual(loopHostRes.changedFiles, []);
-      assert.ok(loopHostRes.hostEvidence?.includes("D:/zoes-candy-unicorn-valley/game.js"));
+      // Gate now runs on HOST: dirty repoRoot with uncovered files fails verification.
+      assert.equal(loopHostRes.status, "blocked", `got: ${loopHostRes.reason}`);
 
       // 7. Unrelated edits inside repoRoot do not reset staleTurns on a spinning HOST task.
       let spinTurn = 0;

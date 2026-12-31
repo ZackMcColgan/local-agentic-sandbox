@@ -85,10 +85,14 @@ jobs:
           npm test
 
   coverage-report:
-    name: Code Coverage Report
+    name: Code Coverage Report (Shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: test-and-typecheck
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     permissions:
       contents: read
       pull-requests: write
@@ -107,13 +111,18 @@ jobs:
         run: |
           npm ci --workspaces || npm install
 
-      - name: Run Coverage
+      - name: Run Coverage (Shard ${{ matrix.shard }}/3)
         working-directory: web-ui
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
           set -o pipefail
-          npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test 'tests/**/*.test.ts' 2>&1 | tee coverage-output.txt
+          SHARD_FILES=$(find tests -name '*.test.ts' -not -path 'tests/e2e/*' | sort | awk -v shard="${{ matrix.shard }}" 'NR % 3 == (shard % 3)')
+          if [ -z "$SHARD_FILES" ]; then
+            echo "No test files assigned to shard ${{ matrix.shard }}"
+            exit 0
+          fi
+          npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test --test-concurrency=4 --test-timeout=30000 --test-force-exit $SHARD_FILES 2>&1 | tee coverage-output.txt
 
       - name: Build Coverage Summary
         working-directory: web-ui
@@ -129,7 +138,7 @@ jobs:
               print(f'{key}: {pct}%')
             " > coverage-summary.txt
           else
-            echo "Coverage not generated - see coverage-output.txt for vitest errors" > coverage-summary.txt
+            echo "Coverage not generated - see coverage-output.txt for errors" > coverage-summary.txt
             echo "lines: n/a" >> coverage-summary.txt
             echo "statements: n/a" >> coverage-summary.txt
             echo "functions: n/a" >> coverage-summary.txt
@@ -140,22 +149,22 @@ jobs:
       - name: Upload HTML Report
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report
+          name: coverage-report-shard-${{ matrix.shard }}
           path: web-ui/coverage/
           retention-days: 30
 
       - name: Comment Coverage on PR
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.shard == 1
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SUMMARY=$(cat web-ui/coverage-summary.txt)
-          BODY="## Coverage Report
+          BODY="## Coverage Report (Shard ${{ matrix.shard }}/3)
           \`\`\`
           $SUMMARY
           \`\`\`
-          Full HTML report available in the \`coverage-report\` artifact.
-          _Visibility only â€” not a merge gate._"
+          Full HTML report available in the \`coverage-report-shard-${{ matrix.shard }}\` artifact.
+          _Visibility only — not a merge gate._"
           gh pr comment ${{ github.event.pull_request.number }} --body "$BODY"
 
   docker-build-and-scout:
