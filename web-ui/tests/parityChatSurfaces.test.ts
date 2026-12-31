@@ -7,7 +7,9 @@ const componentsDir = path.join(process.cwd(), "components");
 const chatStream =
   fs.readFileSync(path.join(componentsDir, "ChatStream.tsx"), "utf8") +
   "\n" +
-  fs.readFileSync(path.join(componentsDir, "chat/messageRender.tsx"), "utf8");
+  fs.readFileSync(path.join(componentsDir, "chat/messageRender.tsx"), "utf8") +
+  "\n" +
+  fs.readFileSync(path.join(componentsDir, "chat/StreamingMarkdownLeaf.tsx"), "utf8");
 const thinkingPanel = fs.readFileSync(path.join(componentsDir, "ThinkingPanel.tsx"), "utf8");
 const liveRunBlock = fs.readFileSync(path.join(componentsDir, "LiveRunBlock.tsx"), "utf8");
 
@@ -27,15 +29,8 @@ describe("parity PR2 — brief bubble (board: emerald tint, 16px radius, footer 
   it("bubble uses the locked emerald tokens and 16px radius", () => {
     const bubble = segment(chatStream, "User Bubble", 800);
     assert.ok(bubble.includes("rounded-2xl"), "board radius is 16px (rounded-2xl)");
-    assert.ok(
-      bubble.includes("dark:bg-[rgba(16,185,129,0.14)]"),
-      "board bubble bg rgba(16,185,129,.14)"
-    );
-    assert.ok(
-      bubble.includes("dark:border-[rgba(16,189,129,0.32)]") ||
-        bubble.includes("dark:border-[rgba(16,185,129,0.32)]"),
-      "board bubble border rgba(16,185,129,.32)"
-    );
+    assert.ok(bubble.includes("dark:bg-[#101f17]"), "PR3 locked dark bubble bg #101f17");
+    assert.ok(bubble.includes("dark:border-[#1f3b2c]"), "PR3 locked dark bubble border #1f3b2c");
     assert.ok(!bubble.includes("rounded-3xl"), "the old 24px radius is gone");
   });
 

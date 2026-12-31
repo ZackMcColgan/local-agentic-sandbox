@@ -855,6 +855,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                     <StreamingMarkdownLeaf
                       content={wrapRawSvgInMarkdown(renderedContent)}
                       isStreaming={Boolean(m.status === "streaming" || isStreamingThis)}
+                      coalesceRaf={false}
                     />
                   ) : null}
 

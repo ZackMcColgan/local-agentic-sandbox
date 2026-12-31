@@ -26,7 +26,9 @@ const diffViewer = fs.readFileSync(path.join(componentsDir, "DiffViewer.tsx"), "
 const chatStream =
   fs.readFileSync(path.join(componentsDir, "ChatStream.tsx"), "utf8") +
   "\n" +
-  fs.readFileSync(path.join(componentsDir, "chat/messageRender.tsx"), "utf8");
+  fs.readFileSync(path.join(componentsDir, "chat/messageRender.tsx"), "utf8") +
+  "\n" +
+  fs.readFileSync(path.join(componentsDir, "chat/StreamingMarkdownLeaf.tsx"), "utf8");
 
 describe("UI-052 — DiffViewer and inline code chips prevent mobile horizontal overflow", () => {
   it("DiffViewer header constrains path width with min-w-0/truncate and keeps +/- badges shrink-0", () => {
@@ -46,7 +48,7 @@ describe("UI-052 — DiffViewer and inline code chips prevent mobile horizontal 
 
   it("ChatStream inline code chips wrap long tokens without horizontal overflow", () => {
     const idx = chatStream.indexOf(
-      "bg-slate-100 dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 font-mono text-xs"
+      "bg-slate-100 dark:bg-[#181818] text-emerald-700 dark:text-emerald-300 font-mono text-xs"
     );
     assert.ok(idx >= 0, "inline code className found");
     const line = chatStream.slice(idx, idx + 200);
@@ -60,9 +62,9 @@ describe("UI-052 — DiffViewer and inline code chips prevent mobile horizontal 
 
 describe("UI-053 & UI-054 — Jump to bottom pill does not occlude content & thread padding is balanced", () => {
   it("Jump to bottom pill docks above composer without negative top margin (-mt-14)", () => {
-    const idx = chatStream.indexOf('Floating "Jump to bottom" button');
-    assert.ok(idx >= 0, "Jump to bottom comment found");
-    const slice = chatStream.slice(idx, idx + 300);
+    const idx = chatStream.indexOf('data-testid="live-follow-pill"');
+    assert.ok(idx >= 0, "Jump to bottom pill found");
+    const slice = chatStream.slice(Math.max(0, idx - 250), idx + 300);
     assert.ok(!slice.includes("-mt-14"), "Jump to bottom wrapper must not use -mt-14");
   });
 

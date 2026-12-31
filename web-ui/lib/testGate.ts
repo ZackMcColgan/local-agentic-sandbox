@@ -1291,6 +1291,8 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("components/ChatStream") ||
+      p.includes("components/chat/messageRender") ||
+      p.includes("components/chat/StreamingMarkdownLeaf") ||
       p.includes("components/ThinkingPanel") ||
       p.includes("components/LiveRunBlock"),
     tests: ["tests/parityChatSurfaces.test.ts"],
@@ -1916,6 +1918,9 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("components/DiffViewer") ||
       p.includes("components/ThinkingPanel") ||
+      p.includes("components/ChatStream") ||
+      p.includes("components/chat/messageRender") ||
+      p.includes("components/chat/StreamingMarkdownLeaf") ||
       p.includes("next.config"),
     tests: ["tests/uiPolishPass2.test.ts"],
   },
@@ -2289,6 +2294,7 @@ const MAPPING_RULES: MappingRule[] = [
   {
     match: (p) =>
       p.includes("components/chat/messageRender") ||
+      p.includes("components/chat/StreamingMarkdownLeaf") ||
       p.includes("components/ActivityTimeline") ||
       p.includes("components/StintCard") ||
       p.includes("components/ChatStream") ||
@@ -2296,6 +2302,29 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("lib/chatStatus") ||
       p.includes("renderMemoization.test.ts"),
     tests: ["tests/renderMemoization.test.ts"],
+  },
+  {
+    // AUD-06 (#61): control.drainBudget persisted by /api/board/control caps drains
+    match: (p) =>
+      p.includes("lib/board/boardOrchestrator") ||
+      p.includes("lib/board/boardControlStore") ||
+      p.includes("app/api/board/drain") ||
+      p.includes("app/api/board/control") ||
+      p.includes("boardDrainBudgetCap.test.ts"),
+    tests: ["tests/boardDrainBudgetCap.test.ts"],
+  },
+  {
+    // PR3: 3-slot assistant turn, #101f17 user bubble, rAF markdown leaf, amber/coral approvals
+    match: (p) =>
+      p.includes("components/chat/messageRender") ||
+      p.includes("components/chat/StreamingMarkdownLeaf") ||
+      p.includes("components/chat/approvals") ||
+      p.includes("components/ChatStream") ||
+      p.includes("components/ArtifactRenderers") ||
+      p.includes("lib/chatStatus") ||
+      p.includes("app/design-tokens.css") ||
+      p.includes("uiPr3ChatFeedSafety.test.ts"),
+    tests: ["tests/uiPr3ChatFeedSafety.test.ts"],
   },
   {
     match: (p) =>

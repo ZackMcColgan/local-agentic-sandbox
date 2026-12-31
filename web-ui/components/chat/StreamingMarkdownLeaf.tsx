@@ -16,6 +16,13 @@ import {
 export interface StreamingMarkdownLeafProps {
   content: string;
   isStreaming: boolean;
+  /**
+   * When true (default), rapid streaming content updates coalesce to one
+   * requestAnimationFrame flush inside this leaf. Set false when the parent
+   * (e.g. ChatStream) already batches streaming commits per animation frame
+   * to avoid double-rAF latency and redundant commits.
+   */
+  coalesceRaf?: boolean;
 }
 
 /**
@@ -27,27 +34,45 @@ export interface StreamingMarkdownLeafProps {
 export const StreamingMarkdownLeaf = React.memo(function StreamingMarkdownLeaf({
   content,
   isStreaming,
+  coalesceRaf = true,
 }: StreamingMarkdownLeafProps) {
   const [displayedContent, setDisplayedContent] = useState<string>(content);
+  const displayedContentRef = useRef<string>(content);
   const latestContentRef = useRef<string>(content);
   const rafIdRef = useRef<number | null>(null);
 
   latestContentRef.current = content;
 
   useEffect(() => {
-    if (!isStreaming) {
+    const cancelPending = () => {
       if (rafIdRef.current !== null) {
         if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
           window.cancelAnimationFrame(rafIdRef.current);
         }
         rafIdRef.current = null;
       }
-      setDisplayedContent(content);
+    };
+
+    if (!coalesceRaf) {
+      cancelPending();
+      displayedContentRef.current = content;
+      return;
+    }
+
+    if (!isStreaming) {
+      cancelPending();
+      if (displayedContentRef.current !== content) {
+        displayedContentRef.current = content;
+        setDisplayedContent(content);
+      }
       return;
     }
 
     if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-      setDisplayedContent(content);
+      if (displayedContentRef.current !== content) {
+        displayedContentRef.current = content;
+        setDisplayedContent(content);
+      }
       return;
     }
 
@@ -55,11 +80,19 @@ export const StreamingMarkdownLeaf = React.memo(function StreamingMarkdownLeaf({
       return;
     }
 
+    if (displayedContentRef.current === content) {
+      return;
+    }
+
     rafIdRef.current = window.requestAnimationFrame(() => {
       rafIdRef.current = null;
-      setDisplayedContent(latestContentRef.current);
+      const next = latestContentRef.current;
+      if (displayedContentRef.current !== next) {
+        displayedContentRef.current = next;
+        setDisplayedContent(next);
+      }
     });
-  }, [content, isStreaming]);
+  }, [content, isStreaming, coalesceRaf]);
 
   useEffect(() => {
     return () => {
@@ -72,7 +105,7 @@ export const StreamingMarkdownLeaf = React.memo(function StreamingMarkdownLeaf({
     };
   }, []);
 
-  const textToRender = isStreaming ? displayedContent : content;
+  const textToRender = !isStreaming || !coalesceRaf ? content : displayedContent;
 
   return (
     <div
