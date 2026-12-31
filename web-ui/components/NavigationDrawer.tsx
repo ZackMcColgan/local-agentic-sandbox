@@ -331,8 +331,8 @@ export function NavigationDrawer({
   const navRowClass = (isActive: boolean) =>
     `w-full min-h-[44px] flex items-center gap-3.5 px-3 py-2 rounded-full text-sm transition-colors text-left ${
       isActive
-        ? "bg-emerald-500/15 text-emerald-300 font-semibold"
-        : "text-zinc-100 font-medium hover:bg-white/[0.06]"
+        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
+        : "text-zinc-500 dark:text-zinc-400 font-medium hover:bg-white/[0.06]"
     }`;
 
   return (
@@ -354,7 +354,7 @@ export function NavigationDrawer({
       >
         {/* Header: title + search + close */}
         <div className="flex items-center gap-1 px-2 pb-3 shrink-0">
-          <span className="flex-1 text-base font-semibold tracking-tight text-zinc-100 dark:text-zinc-100">
+          <span className="flex-1 text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
             Menu
           </span>
 
@@ -519,7 +519,7 @@ export function NavigationDrawer({
 
         {/* Recents header: All + status filters */}
         <div className="pt-4 pb-1.5 px-2 flex items-center gap-2 shrink-0">
-          <span className="text-[11px] font-semibold text-zinc-100 dark:text-zinc-100 uppercase tracking-[0.1em]">
+          <span className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100 uppercase tracking-[0.1em]">
             Recents
           </span>
           {STATUS_FILTERS.map((filter) => (
