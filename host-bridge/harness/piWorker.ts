@@ -133,7 +133,7 @@ export class PiWorkerSupervisor {
               error: crashed
                 ? `piWorker exited unexpectedly (code=${code}, signal=${signal ?? "none"})`
                 : "piWorker stopped before settling",
-            }),
+            })
           );
         }
         this.onExit?.({ code, signal, crashed });
@@ -219,7 +219,7 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
           threadId: cmd.threadId,
           engine: "pi",
           ...(cmd.worktreePath !== undefined ? { worktreePath: cmd.worktreePath } : {}),
-        }),
+        })
       );
       try {
         // Optional SDK dependency loaded dynamically so host-bridge stays decoupled.
@@ -236,7 +236,7 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
             runId: cmd.runId,
             threadId: cmd.threadId,
             status: "completed",
-          }),
+          })
         );
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
@@ -247,7 +247,7 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
             threadId: cmd.threadId,
             status: "failed",
             error: `pi_sdk_unavailable: ${message}`,
-          }),
+          })
         );
       }
       return;

@@ -64,17 +64,12 @@ export interface RunSettledEvent extends BaseHarnessEvent {
 }
 
 export type NormalizedHarnessEvent =
-  | RunStartedEvent
-  | DeltaEvent
-  | ToolEvent
-  | ApprovalEvent
-  | UsageEvent
-  | RunSettledEvent;
+  RunStartedEvent | DeltaEvent | ToolEvent | ApprovalEvent | UsageEvent | RunSettledEvent;
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 export function createHarnessEvent<T extends NormalizedHarnessEvent>(
-  event: DistributiveOmit<T, "timestamp"> & { timestamp?: string },
+  event: DistributiveOmit<T, "timestamp"> & { timestamp?: string }
 ): T {
   return {
     ...event,

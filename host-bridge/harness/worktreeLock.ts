@@ -38,7 +38,7 @@ function isLockStale(
   lock: WorktreeLock,
   staleAfterMs: number,
   isPidAlive: (pid: number) => boolean,
-  nowMs: number,
+  nowMs: number
 ): boolean {
   if (!isPidAlive(lock.pid)) {
     return true;
@@ -52,7 +52,7 @@ function isLockStale(
 
 export function readWorktreeLock(
   worktreePath: string,
-  options: WorktreeLockOptions = {},
+  options: WorktreeLockOptions = {}
 ): WorktreeLock | null {
   const lockDir = options.lockDir ?? resolveDefaultWorktreeLockDir();
   const lockPath = getLockFilePath(worktreePath, lockDir);
@@ -77,8 +77,10 @@ export function readWorktreeLock(
 
 export function acquireWorktreeLock(
   req: { worktreePath: string; runId: string; threadId: string; pid?: number },
-  options: WorktreeLockOptions = {},
-): { acquired: true; lock: WorktreeLock } | { acquired: false; statusCode: 409; lock: WorktreeLock } {
+  options: WorktreeLockOptions = {}
+):
+  | { acquired: true; lock: WorktreeLock }
+  | { acquired: false; statusCode: 409; lock: WorktreeLock } {
   const lockDir = options.lockDir ?? resolveDefaultWorktreeLockDir();
   const staleAfterMs = options.staleAfterMs ?? DEFAULT_LEASE_STALE_AFTER_MS;
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
@@ -109,7 +111,11 @@ export function acquireWorktreeLock(
   }
 
   const existing = readWorktreeLock(resolvedWt, options);
-  if (existing && existing.runId !== req.runId && !isLockStale(existing, staleAfterMs, isPidAlive, nowMs)) {
+  if (
+    existing &&
+    existing.runId !== req.runId &&
+    !isLockStale(existing, staleAfterMs, isPidAlive, nowMs)
+  ) {
     return { acquired: false, statusCode: 409, lock: existing };
   }
 
@@ -122,7 +128,7 @@ export function acquireWorktreeLock(
 export function releaseWorktreeLock(
   worktreePath: string,
   runId: string,
-  options: WorktreeLockOptions = {},
+  options: WorktreeLockOptions = {}
 ): boolean {
   const existing = readWorktreeLock(worktreePath, options);
   if (!existing || existing.runId !== runId) {
@@ -141,12 +147,12 @@ export function releaseWorktreeLock(
 export async function withWorktreeLock<T>(
   req: { worktreePath: string; runId: string; threadId: string; pid?: number },
   fn: (lock: WorktreeLock) => Promise<T>,
-  options: WorktreeLockOptions = {},
+  options: WorktreeLockOptions = {}
 ): Promise<T> {
   const result = acquireWorktreeLock(req, options);
   if (!result.acquired) {
     throw new Error(
-      `Worktree locked by runId=${result.lock.runId} (pid=${result.lock.pid}, statusCode=409)`,
+      `Worktree locked by runId=${result.lock.runId} (pid=${result.lock.pid}, statusCode=409)`
     );
   }
   try {

@@ -22,7 +22,12 @@ export interface BuilderLeaseAcquireRequest {
 
 export type BuilderLeaseAcquireResult =
   | { acquired: true; statusCode: 200; lease: BuilderLease; tookOverStale?: boolean }
-  | { acquired: false; statusCode: 409; lease: BuilderLease | null; reason: "lease_held" | "queue_timeout" };
+  | {
+      acquired: false;
+      statusCode: 409;
+      lease: BuilderLease | null;
+      reason: "lease_held" | "queue_timeout";
+    };
 
 export interface BuilderLeaseOptions {
   leasePath?: string;
@@ -36,7 +41,9 @@ export const DEFAULT_LEASE_STALE_AFTER_MS = 30_000;
 const DEFAULT_QUEUE_TIMEOUT_MS = 10_000;
 const DEFAULT_POLL_INTERVAL_MS = 50;
 
-export function resolveDefaultBuilderLeasePath(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveDefaultBuilderLeasePath(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string {
   const localAppData = env.LOCALAPPDATA?.trim();
   if (process.platform === "win32" && localAppData) {
     return path.join(localAppData, "local-agentic-sandbox", "builder.lease.json");
@@ -110,7 +117,9 @@ export class BuilderLeaseManager {
     return this.now() - hbMs > this.staleAfterMs;
   }
 
-  tryAcquire(req: Omit<BuilderLeaseAcquireRequest, "mode" | "queueTimeoutMs">): BuilderLeaseAcquireResult {
+  tryAcquire(
+    req: Omit<BuilderLeaseAcquireRequest, "mode" | "queueTimeoutMs">
+  ): BuilderLeaseAcquireResult {
     const pid = req.pid ?? process.pid;
     const nowIso = new Date(this.now()).toISOString();
     const existing = this.read();

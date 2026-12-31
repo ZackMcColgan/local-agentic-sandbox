@@ -2,7 +2,9 @@ export type HarnessEngine = "legacy" | "pi";
 
 export const DEFAULT_HARNESS_ENGINE: HarnessEngine = "legacy";
 
-export function resolveHarnessEngine(env: NodeJS.ProcessEnv = process.env): HarnessEngine {
+export function resolveHarnessEngine(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): HarnessEngine {
   const raw = env.HARNESS_ENGINE?.trim().toLowerCase();
   if (!raw) {
     return DEFAULT_HARNESS_ENGINE;
@@ -11,10 +13,12 @@ export function resolveHarnessEngine(env: NodeJS.ProcessEnv = process.env): Harn
     return raw;
   }
   throw new Error(
-    `Invalid HARNESS_ENGINE value "${env.HARNESS_ENGINE}". Expected "legacy" or "pi".`,
+    `Invalid HARNESS_ENGINE value "${env.HARNESS_ENGINE}". Expected "legacy" or "pi".`
   );
 }
 
-export function isPiEngineEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isPiEngineEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
   return resolveHarnessEngine(env) === "pi";
 }

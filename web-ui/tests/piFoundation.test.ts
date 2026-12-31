@@ -47,21 +47,17 @@ describe("HARNESS_ENGINE config", () => {
   it("throws on invalid HARNESS_ENGINE values", () => {
     assert.throws(
       () => resolveHarnessEngine({ HARNESS_ENGINE: "invalid-engine" }),
-      /Invalid HARNESS_ENGINE/,
+      /Invalid HARNESS_ENGINE/
     );
   });
 });
 
 describe("Normalized harness events", () => {
   it("defines all required event types", () => {
-    assert.deepEqual([...HARNESS_EVENT_TYPES], [
-      "run.started",
-      "delta",
-      "tool",
-      "approval",
-      "usage",
-      "run.settled",
-    ]);
+    assert.deepEqual(
+      [...HARNESS_EVENT_TYPES],
+      ["run.started", "delta", "tool", "approval", "usage", "run.settled"]
+    );
   });
 
   it("constructs and validates every normalized event variant", () => {
@@ -115,7 +111,7 @@ describe("BuilderLeaseManager", () => {
     if (process.platform === "win32") {
       assert.equal(
         p,
-        path.join("C:\\Users\\test\\AppData\\Local", "local-agentic-sandbox", "builder.lease.json"),
+        path.join("C:\\Users\\test\\AppData\\Local", "local-agentic-sandbox", "builder.lease.json")
       );
     } else {
       assert.ok(p.endsWith("builder.lease.json"));
@@ -202,10 +198,7 @@ describe("worktreeLock", () => {
       const first = acquireWorktreeLock({ worktreePath: wt, runId: "r1", threadId: "t1" }, opts);
       assert.equal(first.acquired, true);
 
-      const conflict = acquireWorktreeLock(
-        { worktreePath: wt, runId: "r2", threadId: "t2" },
-        opts,
-      );
+      const conflict = acquireWorktreeLock({ worktreePath: wt, runId: "r2", threadId: "t2" }, opts);
       assert.equal(conflict.acquired, false);
       assert.equal(conflict.statusCode, 409);
 
@@ -220,9 +213,9 @@ describe("worktreeLock", () => {
             async () => {
               throw new Error("boom");
             },
-            opts,
+            opts
           ),
-        /boom/,
+        /boom/
       );
       assert.equal(readWorktreeLock(wt, opts), null);
     } finally {
@@ -235,20 +228,21 @@ describe("PiWorkerSupervisor crash isolation", () => {
   it("isolates worker crash and emits normalized run.settled(crashed)", async () => {
     const workerPath = path.resolve(__dirname, "../../host-bridge/harness/piWorker.ts");
     const events: NormalizedHarnessEvent[] = [];
-    let exitInfo: { code: number | null; signal: NodeJS.Signals | null; crashed: boolean } | null =
-      null;
 
-    const exited = new Promise<void>((resolve) => {
+    const exitInfo = await new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      crashed: boolean;
+    }>((resolve) => {
       const { pathToFileURL } = require("node:url") as typeof import("node:url");
       const tsxLoader = pathToFileURL(require.resolve("tsx")).href;
       const supervisor = new PiWorkerSupervisor({
         command: process.execPath,
         args: ["--import", tsxLoader, workerPath],
-        env: { PI_WORKER_ALLOW_TEST_HOOKS: "1" },
+        env: { ...process.env, PI_WORKER_ALLOW_TEST_HOOKS: "1" },
         onEvent: (ev) => events.push(ev),
         onExit: (info) => {
-          exitInfo = info;
-          resolve();
+          resolve(info);
         },
       });
 
@@ -266,8 +260,6 @@ describe("PiWorkerSupervisor crash isolation", () => {
       });
     });
 
-    await exited;
-    assert.ok(exitInfo);
     assert.equal(exitInfo.crashed, true);
     assert.equal(exitInfo.code, 42);
     const settled = events.find((e) => e.type === "run.settled");
