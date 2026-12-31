@@ -1,0 +1,22 @@
+{
+  "thread-1798711668000-ldt9.json": {
+    "mtimeMs": 1798711668010.483,
+    "summary": {
+      "id": "thread-1798711668000-ldt9",
+      "title": "Rebuild settings in Material 3",
+      "status": "stopped",
+      "createdAt": "2026-12-31T10:07:48.001Z",
+      "updatedAt": "2026-12-31T10:07:48.010Z",
+      "model": "qwen3.8:27b-q3_k_m",
+      "reasoningEffort": "medium",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 1,
+      "lastMessagePreview": "Rebuild settings in Material 3",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "rebuild settings in material 3",
+    "searchDigestComplete": true
+  }
+}

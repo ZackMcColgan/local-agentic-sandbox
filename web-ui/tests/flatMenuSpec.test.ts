@@ -26,8 +26,8 @@ test("Flat menu spec - header carries title, search icon and close", () => {
   assert.ok(header, "Expected header block with title/search/close");
   const block = header[0];
   assert.ok(
-    drawerSrc.includes(">Menu</span>") || />\s*Menu\s*<\/span>/.test(drawerSrc),
-    "Header keeps the Menu title"
+    drawerSrc.includes(">Agent</span>") || />\s*Agent\s*<\/span>/.test(drawerSrc),
+    "Header keeps the Agent title"
   );
   assert.match(block, /text-zinc-100/, "Header title uses the primary text tier");
   assert.ok(

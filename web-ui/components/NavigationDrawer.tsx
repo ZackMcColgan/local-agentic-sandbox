@@ -181,9 +181,29 @@ export function NavigationDrawer({
     }
   }, [actionSheetThread]);
 
-  // Close drawer, action sheet, or confirm dialog on Escape key
+  // Close drawer, action sheet, or confirm dialog on Escape; trap Tab inside dialogs.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && (confirmDeleteThread || actionSheetThread)) {
+        const rootEl = confirmDialogRef.current;
+        if (rootEl) {
+          const focusables = rootEl.querySelectorAll<HTMLElement>(
+            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+          );
+          if (focusables.length > 0) {
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (confirmDeleteThread) {
           e.preventDefault();
@@ -355,7 +375,7 @@ export function NavigationDrawer({
         {/* Header: title + search + close */}
         <div className="flex items-center gap-1 px-2 pb-3 shrink-0">
           <span className="flex-1 text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-            Menu
+            Agent
           </span>
 
           <button
@@ -643,12 +663,12 @@ export function NavigationDrawer({
                           >
                             {deriveThreadDisplayTitle(thread.title)}
                           </span>
-                          {thread.matchSnippet && (
+                          {(thread as Thread & { matchSnippet?: string }).matchSnippet && (
                             <span
                               data-testid={`thread-match-snippet-${thread.id}`}
                               className="break-words text-[11px] text-zinc-600 dark:text-zinc-400"
                             >
-                              {thread.matchSnippet}
+                              {(thread as Thread & { matchSnippet?: string }).matchSnippet}
                             </span>
                           )}
                           {isLiveThread(thread) && (
@@ -691,22 +711,20 @@ export function NavigationDrawer({
                             <path d="M9 3h6l-1 6 3 3v3H7v-3l3-3-1-6Z" />
                           </svg>
                         </button>
-                        {onDeleteThread && (
-                          <button
-                            type="button"
-                            data-testid={`thread-overflow-btn`}
-                            aria-label={`Session options for ${thread.title || "session"}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              lastActiveElementRef.current = e.currentTarget;
-                              setActionSheetThread(thread);
-                            }}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
-                            title="Session actions"
-                          >
-                            <MoreHorizontal className="h-4 w-4" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          data-testid="thread-overflow-btn"
+                          aria-label={`Session options for ${thread.title || "session"}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            lastActiveElementRef.current = e.currentTarget;
+                            setActionSheetThread(thread);
+                          }}
+                          className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                          title="Session actions"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -864,8 +882,14 @@ export function NavigationDrawer({
                   {deriveThreadDisplayTitle(confirmDeleteThread.title)}
                 </h3>
                 <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                  This action is permanent and cannot be undone. It removes this session&apos;s
-                  transcript, traces, attachments, and browser-ops entries.
+                  This action is permanent and cannot be undone.{" "}
+                  {confirmDeleteThread.taskId &&
+                  (confirmDeleteThread.id === `thread-${confirmDeleteThread.taskId}` ||
+                    confirmDeleteThread.id.startsWith("thread-task-"))
+                    ? "All messages and the task checkpoint for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."
+                    : confirmDeleteThread.taskId
+                      ? "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries. The task checkpoint is retained and the task will be marked cancelled."
+                      : "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."}
                 </p>
               </div>
             </div>
