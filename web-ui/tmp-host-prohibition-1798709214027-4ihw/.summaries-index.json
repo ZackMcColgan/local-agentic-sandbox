@@ -1,0 +1,23 @@
+{
+  "thread-host-prohibition-1798709214039-uyxo.json": {
+    "mtimeMs": 1798709214161.0627,
+    "summary": {
+      "id": "thread-host-prohibition-1798709214039-uyxo",
+      "title": "Task Thread",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:54.039Z",
+      "updatedAt": "2026-12-31T09:26:54.160Z",
+      "model": "qwen4-35b-a3b-ud-iq3_xxs",
+      "reasoningEffort": "xhigh",
+      "taskId": "task-prohibition-1798709214027",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "All done.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "inspect the repo patterns and report what you find.\nall done.",
+    "searchDigestComplete": true
+  }
+}

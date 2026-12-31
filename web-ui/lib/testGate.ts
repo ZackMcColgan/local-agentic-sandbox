@@ -605,7 +605,7 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("ChatStream.tsx") ||
       p.includes("BoardView.tsx") ||
       p.includes("NavigationDrawer.tsx"),
-    tests: ["tests/uiuxCheckthroughFixes2.test.ts"],
+    tests: ["tests/uiuxCheckthroughFixes2.test.ts", "tests/flatMenuSpec.test.ts"],
   },
   {
     match: (p) =>

@@ -1,0 +1,903 @@
+{
+  "thread-1798709269294-ompb.json": {
+    "mtimeMs": 1798709269314.9016,
+    "summary": {
+      "id": "thread-1798709269294-ompb",
+      "title": "Long running engineering task",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:49.295Z",
+      "updatedAt": "2026-12-31T09:27:49.314Z",
+      "model": "qwen4-35b-a3b-ud-iq3_xxs",
+      "reasoningEffort": "xhigh",
+      "taskId": "task-crash-test",
+      "hostAccess": true,
+      "traceCount": 0,
+      "messageCount": 1,
+      "lastMessagePreview": "Run complex refactor",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "run complex refactor",
+    "searchDigestComplete": true
+  },
+  "thread-test-weather-park-1798709260876.json": {
+    "mtimeMs": 1798709269330.3528,
+    "summary": {
+      "id": "thread-test-weather-park-1798709260876",
+      "title": "Create a svg of the weather tomorrow",
+      "status": "parked",
+      "createdAt": "2026-12-31T09:27:40.876Z",
+      "updatedAt": "2026-12-31T09:27:49.329Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "test-weather-park-1798709260876",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "create a svg of the weather tomorrow\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-scope-test-1798709260959.json": {
+    "mtimeMs": 1798709269332.3523,
+    "summary": {
+      "id": "thread-task-scope-test-1798709260959",
+      "title": "Test scope preservation",
+      "status": "paused",
+      "createdAt": "2026-12-31T09:27:40.960Z",
+      "updatedAt": "2026-12-31T09:27:49.332Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-scope-test-1798709260959",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test scope preservation\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-restart-test-1798709260310.json": {
+    "mtimeMs": 1798709269335.353,
+    "summary": {
+      "id": "thread-task-restart-test-1798709260310",
+      "title": "Test restart execution trigger",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:40.310Z",
+      "updatedAt": "2026-12-31T09:27:49.335Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-restart-test-1798709260310",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test restart execution trigger\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-test-weather-nostall-1798709260253.json": {
+    "mtimeMs": 1798709269338.2346,
+    "summary": {
+      "id": "thread-test-weather-nostall-1798709260253",
+      "title": "Create a svg of the weather tomorrow",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:40.253Z",
+      "updatedAt": "2026-12-31T09:27:49.337Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "test-weather-nostall-1798709260253",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "create a svg of the weather tomorrow\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-resume-test-1798709259694.json": {
+    "mtimeMs": 1798709269340.236,
+    "summary": {
+      "id": "thread-task-resume-test-1798709259694",
+      "title": "Test resume execution trigger",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:39.694Z",
+      "updatedAt": "2026-12-31T09:27:49.339Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-resume-test-1798709259694",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test resume execution trigger\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-test-weather-progress-1798709259585.json": {
+    "mtimeMs": 1798709269343.751,
+    "summary": {
+      "id": "thread-test-weather-progress-1798709259585",
+      "title": "Create a svg of the weather tomorrow",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:39.585Z",
+      "updatedAt": "2026-12-31T09:27:49.341Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "test-weather-progress-1798709259585",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "create a svg of the weather tomorrow\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709259536.json": {
+    "mtimeMs": 1798709269345.992,
+    "summary": {
+      "id": "thread-task-1798709259536",
+      "title": "Create a svg of the weather tomorrow",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:39.542Z",
+      "updatedAt": "2026-12-31T09:27:49.345Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709259536",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "create a svg of the weather tomorrow\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709259445.json": {
+    "mtimeMs": 1798709269347.226,
+    "summary": {
+      "id": "thread-task-1798709259445",
+      "title": "Test launch without chunkBudget",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:39.446Z",
+      "updatedAt": "2026-12-31T09:27:49.347Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709259445",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test launch without chunkbudget\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709259420.json": {
+    "mtimeMs": 1798709269349.0012,
+    "summary": {
+      "id": "thread-task-1798709259420",
+      "title": "Test flat maxRounds alias persistence",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:39.420Z",
+      "updatedAt": "2026-12-31T09:27:49.349Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709259420",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test flat maxrounds alias persistence\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709259362.json": {
+    "mtimeMs": 1798709269351.5417,
+    "summary": {
+      "id": "thread-task-1798709259362",
+      "title": "Test nested chunkBudget persistence",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:39.364Z",
+      "updatedAt": "2026-12-31T09:27:49.351Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709259362",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test nested chunkbudget persistence\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-resume-model-1798709254640.json": {
+    "mtimeMs": 1798709269354.5405,
+    "summary": {
+      "id": "thread-task-resume-model-1798709254640",
+      "title": "Resume model verification",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:34.641Z",
+      "updatedAt": "2026-12-31T09:27:49.354Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-resume-model-1798709254640",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "resume model verification\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-sidecar-5.json": {
+    "mtimeMs": 1798709269356.5417,
+    "summary": {
+      "id": "thread-task-sidecar-5",
+      "title": "Sidecar cleanup test",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:37.145Z",
+      "updatedAt": "2026-12-31T09:27:49.355Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-sidecar-5",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "sidecar cleanup test\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-real-worker-999.json": {
+    "mtimeMs": 1798709269358.54,
+    "summary": {
+      "id": "thread-task-real-worker-999",
+      "title": "Compile distribution",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:37.115Z",
+      "updatedAt": "2026-12-31T09:27:49.357Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-real-worker-999",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "compile distribution\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709249868.json": {
+    "mtimeMs": 1798709269360.541,
+    "summary": {
+      "id": "thread-task-1798709249868",
+      "title": "Create diag-hello.js",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:29.869Z",
+      "updatedAt": "2026-12-31T09:27:49.359Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709249868",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "create diag-hello.js\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-obs-1798709250390-kpsk.json": {
+    "mtimeMs": 1798709269361.5413,
+    "summary": {
+      "id": "thread-task-obs-1798709250390-kpsk",
+      "title": "Observability test goal",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:30.390Z",
+      "updatedAt": "2026-12-31T09:27:49.361Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-obs-1798709250390-kpsk",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "observability test goal\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-obs-1798709250127-mp0i.json": {
+    "mtimeMs": 1798709269364.5488,
+    "summary": {
+      "id": "thread-task-obs-1798709250127-mp0i",
+      "title": "Observability test goal",
+      "status": "failed",
+      "createdAt": "2026-12-31T09:27:30.127Z",
+      "updatedAt": "2026-12-31T09:27:49.364Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-obs-1798709250127-mp0i",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "observability test goal\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-obs-1798709249894-3gmd.json": {
+    "mtimeMs": 1798709269366.21,
+    "summary": {
+      "id": "thread-task-obs-1798709249894-3gmd",
+      "title": "Observability test goal",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:29.894Z",
+      "updatedAt": "2026-12-31T09:27:49.366Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-obs-1798709249894-3gmd",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "observability test goal\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-obs-1798709249866-22s8.json": {
+    "mtimeMs": 1798709269369.212,
+    "summary": {
+      "id": "thread-task-obs-1798709249866-22s8",
+      "title": "Observability test goal",
+      "status": "failed",
+      "createdAt": "2026-12-31T09:27:29.865Z",
+      "updatedAt": "2026-12-31T09:27:49.368Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-obs-1798709249866-22s8",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "observability test goal\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-e2e-complete-1798709248263.json": {
+    "mtimeMs": 1798709269371.2104,
+    "summary": {
+      "id": "thread-task-e2e-complete-1798709248263",
+      "title": "Build a robust CSV parsing and streaming utility",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:28.263Z",
+      "updatedAt": "2026-12-31T09:27:49.370Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-e2e-complete-1798709248263",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "build a robust csv parsing and streaming utility\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-test-recon-1798709248761.json": {
+    "mtimeMs": 1798709269373.2097,
+    "summary": {
+      "id": "thread-test-recon-1798709248761",
+      "title": "Long running builder task",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:28.761Z",
+      "updatedAt": "2026-12-31T09:27:49.372Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "test-recon-1798709248761",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "long running builder task\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-test-stop-1798709248704.json": {
+    "mtimeMs": 1798709269375.2097,
+    "summary": {
+      "id": "thread-test-stop-1798709248704",
+      "title": "Build feature with stop semantics",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:28.705Z",
+      "updatedAt": "2026-12-31T09:27:49.375Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "test-stop-1798709248704",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "build feature with stop semantics\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709247914.json": {
+    "mtimeMs": 1798709269377.2102,
+    "summary": {
+      "id": "thread-task-1798709247914",
+      "title": "Hands-free capstone run",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:27.915Z",
+      "updatedAt": "2026-12-31T09:27:49.377Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709247914",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "hands-free capstone run\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709247891.json": {
+    "mtimeMs": 1798709269379.258,
+    "summary": {
+      "id": "thread-task-1798709247891",
+      "title": "No git ops task",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:27.891Z",
+      "updatedAt": "2026-12-31T09:27:49.378Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709247891",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "no git ops task\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709247864.json": {
+    "mtimeMs": 1798709269381.7717,
+    "summary": {
+      "id": "thread-task-1798709247864",
+      "title": "Build test feature",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:27.864Z",
+      "updatedAt": "2026-12-31T09:27:49.381Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709247864",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "build test feature\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709235555.json": {
+    "mtimeMs": 1798709269384.7778,
+    "summary": {
+      "id": "thread-task-1798709235555",
+      "title": "Test feature for isolated branch",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:15.556Z",
+      "updatedAt": "2026-12-31T09:27:49.383Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709235555",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test feature for isolated branch\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-thread-pause-1798709233549.json": {
+    "mtimeMs": 1798709269385.777,
+    "summary": {
+      "id": "thread-task-thread-pause-1798709233549",
+      "title": "Test paused thread reconcile",
+      "status": "paused",
+      "createdAt": "2026-12-31T09:27:13.549Z",
+      "updatedAt": "2026-12-31T09:27:49.385Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-thread-pause-1798709233549",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test paused thread reconcile\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-cross-sup-pause-1798709233091.json": {
+    "mtimeMs": 1798709269389.0476,
+    "summary": {
+      "id": "thread-task-cross-sup-pause-1798709233091",
+      "title": "Test cross-supervisor in-flight pause",
+      "status": "paused",
+      "createdAt": "2026-12-31T09:27:49.387Z",
+      "updatedAt": "2026-12-31T09:27:49.387Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-cross-sup-pause-1798709233091",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test cross-supervisor in-flight pause\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-pause-in-flight-test.json": {
+    "mtimeMs": 1798709269390.9746,
+    "summary": {
+      "id": "thread-task-pause-in-flight-test",
+      "title": "Test in-flight pause stop semantics",
+      "status": "paused",
+      "createdAt": "2026-12-31T09:27:49.390Z",
+      "updatedAt": "2026-12-31T09:27:49.390Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-pause-in-flight-test",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test in-flight pause stop semantics\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-roundtrip-7am.json": {
+    "mtimeMs": 1798709269393.1892,
+    "summary": {
+      "id": "thread-task-roundtrip-7am",
+      "title": "Generate morning report roundtrip verification",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:07.770Z",
+      "updatedAt": "2026-12-31T09:27:49.392Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-roundtrip-7am",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "generate morning report roundtrip verification\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709213579.json": {
+    "mtimeMs": 1798709269395.1978,
+    "summary": {
+      "id": "thread-task-1798709213579",
+      "title": "Owner-launched host work",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:53.579Z",
+      "updatedAt": "2026-12-31T09:27:49.394Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709213579",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "owner-launched host work\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709213520.json": {
+    "mtimeMs": 1798709269397.1978,
+    "summary": {
+      "id": "thread-task-1798709213520",
+      "title": "Default sandboxed task",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:53.521Z",
+      "updatedAt": "2026-12-31T09:27:49.397Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709213520",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "default sandboxed task\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709203663.json": {
+    "mtimeMs": 1798709269399.712,
+    "summary": {
+      "id": "thread-task-1798709203663",
+      "title": "Task requiring evidence",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:43.663Z",
+      "updatedAt": "2026-12-31T09:27:49.399Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709203663",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "task requiring evidence\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709195836.json": {
+    "mtimeMs": 1798709269401.9185,
+    "summary": {
+      "id": "thread-task-1798709195836",
+      "title": "Long-running task to abort",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:35.836Z",
+      "updatedAt": "2026-12-31T09:27:49.401Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709195836",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "long-running task to abort\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709195808.json": {
+    "mtimeMs": 1798709269403.928,
+    "summary": {
+      "id": "thread-task-1798709195808",
+      "title": "Run a task whose gate fails",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:35.808Z",
+      "updatedAt": "2026-12-31T09:27:49.403Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709195808",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "run a task whose gate fails\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-dirty-boot.json": {
+    "mtimeMs": 1798709269405.928,
+    "summary": {
+      "id": "thread-task-dirty-boot",
+      "title": "Never proceed on dirty workspace",
+      "status": "failed",
+      "createdAt": "2026-12-31T09:26:17.775Z",
+      "updatedAt": "2026-12-31T09:27:49.405Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-dirty-boot",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "never proceed on dirty workspace\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-push-notconf-1.json": {
+    "mtimeMs": 1798709269409.927,
+    "summary": {
+      "id": "thread-task-push-notconf-1",
+      "title": "Test push not configured honesty",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:17.355Z",
+      "updatedAt": "2026-12-31T09:27:49.409Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-push-notconf-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test push not configured honesty\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-browser-fail-1798709177054.json": {
+    "mtimeMs": 1798709269418.8013,
+    "summary": {
+      "id": "thread-task-browser-fail-1798709177054",
+      "title": "Fetch external weather docs",
+      "status": "parked",
+      "createdAt": "2026-12-31T09:26:17.054Z",
+      "updatedAt": "2026-12-31T09:27:49.417Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-browser-fail-1798709177054",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "fetch external weather docs\ntask in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-push-succ-1.json": {
+    "mtimeMs": 1798709269421.3086,
+    "summary": {
+      "id": "thread-task-push-succ-1",
+      "title": "Test push success recording",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:17.052Z",
+      "updatedAt": "2026-12-31T09:27:49.420Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-push-succ-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test push success recording\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-browser-success-1798709176191.json": {
+    "mtimeMs": 1798709269422.843,
+    "summary": {
+      "id": "thread-task-browser-success-1798709176191",
+      "title": "Search web for SVG specification and render chart",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:16.191Z",
+      "updatedAt": "2026-12-31T09:27:49.422Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-browser-success-1798709176191",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "search web for svg specification and render chart\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-push-fail-1.json": {
+    "mtimeMs": 1798709269424.3604,
+    "summary": {
+      "id": "thread-task-push-fail-1",
+      "title": "Test push error honesty",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:26:16.742Z",
+      "updatedAt": "2026-12-31T09:27:49.424Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-push-fail-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test push error honesty\ntask completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-1798709174187.json": {
+    "mtimeMs": 1798709269436.6648,
+    "summary": {
+      "id": "thread-task-1798709174187",
+      "title": "Test default enableGitOps false",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:26:14.187Z",
+      "updatedAt": "2026-12-31T09:27:49.436Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-1798709174187",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "test default enablegitops false\ntask stopped.",
+    "searchDigestComplete": true
+  },
+  "thread-task-completed-1.json": {
+    "mtimeMs": 1798709269441.8318,
+    "summary": {
+      "id": "thread-task-completed-1",
+      "title": "New thread",
+      "status": "completed",
+      "createdAt": "2026-12-31T09:27:49.441Z",
+      "updatedAt": "2026-12-31T09:27:49.441Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-completed-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task completed successfully.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "task completed successfully.",
+    "searchDigestComplete": true
+  },
+  "thread-task-paused-1.json": {
+    "mtimeMs": 1798709269443.5154,
+    "summary": {
+      "id": "thread-task-paused-1",
+      "title": "New thread",
+      "status": "paused",
+      "createdAt": "2026-12-31T09:27:49.443Z",
+      "updatedAt": "2026-12-31T09:27:49.443Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-paused-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task in progress.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "task in progress.",
+    "searchDigestComplete": true
+  },
+  "thread-task-recoverable-direct-1.json": {
+    "mtimeMs": 1798709269445.256,
+    "summary": {
+      "id": "thread-task-recoverable-direct-1",
+      "title": "New thread",
+      "status": "stopped",
+      "createdAt": "2026-12-31T09:27:49.444Z",
+      "updatedAt": "2026-12-31T09:27:49.444Z",
+      "model": "swift-15-27b-mtp",
+      "reasoningEffort": "medium",
+      "taskId": "task-recoverable-direct-1",
+      "traceCount": 0,
+      "messageCount": 2,
+      "lastMessagePreview": "Task stopped.",
+      "hasDiffs": false,
+      "hasStreamingMessage": false
+    },
+    "searchDigest": "task stopped.",
+    "searchDigestComplete": true
+  }
+}

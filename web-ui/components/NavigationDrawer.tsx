@@ -332,7 +332,7 @@ export function NavigationDrawer({
     `w-full min-h-[44px] flex items-center gap-3.5 px-3 py-2 rounded-full text-sm transition-colors text-left ${
       isActive
         ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
-        : "text-zinc-500 dark:text-zinc-400 font-medium hover:bg-white/[0.06]"
+        : "text-stone-700 dark:text-stone-200 font-medium hover:bg-white/[0.06]"
     }`;
 
   return (
@@ -362,7 +362,7 @@ export function NavigationDrawer({
             type="button"
             data-testid="drawer-search-toggle"
             onClick={() => setSearchOpen((v) => !v)}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
             title="Search sessions"
             aria-label="Search sessions"
             aria-pressed={searchOpen}
@@ -373,7 +373,7 @@ export function NavigationDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
             title="Close drawer"
             aria-label="Close drawer"
           >
@@ -533,7 +533,7 @@ export function NavigationDrawer({
               className={`px-2 py-1 rounded-full text-[11px] transition-colors ${
                 statusFilter === filter.id
                   ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
-                  : "text-zinc-500 dark:text-zinc-400 hover:bg-white/[0.06]"
+                  : "text-stone-700 dark:text-stone-200 hover:bg-white/[0.06]"
               }`}
             >
               {filter.label}
@@ -553,13 +553,13 @@ export function NavigationDrawer({
               ))}
             </div>
           ) : visibleThreads.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="px-3 py-6 text-center text-xs text-zinc-600 dark:text-zinc-400">
               No recent sessions
             </div>
           ) : (
             dayGroups.map((group) => (
               <div key={group.key} className="pb-1">
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-500 dark:text-zinc-500">
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-600 dark:text-stone-400">
                   {group.label}
                 </div>
                 {group.threads.map((thread) => {
@@ -651,7 +651,7 @@ export function NavigationDrawer({
                             />
                           )}
                           {timeLabel && (
-                            <span className="ml-auto shrink-0 text-[10px] text-zinc-500 font-mono tabular-nums">
+                            <span className="ml-auto shrink-0 text-[10px] text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
                               {timeLabel}
                             </span>
                           )}
@@ -668,8 +668,8 @@ export function NavigationDrawer({
                           }}
                           className={`min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full border transition-colors ${
                             isPinned
-                              ? "border-emerald-500/60 text-emerald-400"
-                              : "border-white/[0.12] text-zinc-500 hover:text-zinc-100"
+                              ? "border-emerald-600 dark:text-emerald-400"
+                              : "border-white/[0.12] text-zinc-600 dark:text-zinc-400 hover:text-zinc-100"
                           }`}
                         >
                           <svg
@@ -693,7 +693,7 @@ export function NavigationDrawer({
                               lastActiveElementRef.current = e.currentTarget;
                               setActionSheetThread(thread);
                             }}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
                             title="Session actions"
                           >
                             <MoreHorizontal className="h-4 w-4" />
@@ -783,7 +783,7 @@ export function NavigationDrawer({
                 type="button"
                 data-testid="action-sheet-close-btn"
                 onClick={() => setActionSheetThread(null)}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08]"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1 rounded-full text-zinc-600 dark:text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.08]"
                 title="Close"
                 aria-label="Close session actions"
               >
@@ -855,7 +855,7 @@ export function NavigationDrawer({
                 <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100 line-clamp-2">
                   {deriveThreadDisplayTitle(confirmDeleteThread.title)}
                 </h3>
-                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
                   This action is permanent and cannot be undone. It removes this session&apos;s
                   transcript, traces, attachments, and browser-ops entries.
                 </p>
