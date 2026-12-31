@@ -643,6 +643,14 @@ export function NavigationDrawer({
                           >
                             {deriveThreadDisplayTitle(thread.title)}
                           </span>
+                          {thread.matchSnippet && (
+                            <span
+                              data-testid={`thread-match-snippet-${thread.id}`}
+                              className="break-words text-[11px] text-zinc-600 dark:text-zinc-400"
+                            >
+                              {thread.matchSnippet}
+                            </span>
+                          )}
                           {isLiveThread(thread) && (
                             <span
                               data-testid="drawer-thread-live-dot"
