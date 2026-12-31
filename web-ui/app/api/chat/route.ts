@@ -46,7 +46,11 @@ import {
   runChatTurn,
   type RunChatTurnDeps,
 } from "@/lib/chat/turnEngine";
+import { runPiChatTurn, isPiRoute } from "@/lib/chat/piChatBridge";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
+
+void runPiChatTurn;
+void isPiRoute;
 
 const getLlmBaseUrl = () =>
   process.env.LLM_BASE_URL || process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434";

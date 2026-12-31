@@ -12,6 +12,10 @@ import {
 import { getHostSettings, type BrowserProfileMode } from "@/lib/hostSettings";
 import { ThreadStore, resolveThreadsDir, isTemporaryThreadId } from "@/lib/threads/threadStore";
 import { parseJsonBody } from "@/lib/apiJson";
+import { runPiBrowserTurn, isPiRoute } from "@/lib/chat/piChatBridge";
+
+void runPiBrowserTurn;
+void isPiRoute;
 
 async function resolveEffectiveProfileMode(
   threadId?: string,

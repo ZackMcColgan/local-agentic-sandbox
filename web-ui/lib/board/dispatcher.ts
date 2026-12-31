@@ -1,5 +1,8 @@
 import { BoardStore, isItemEligible, type BoardHandoff, type BoardItem } from "./boardStore";
 import { loadOperatorMemory } from "../memory/operatorMemory";
+import { runPiBoardTurn, isPiRoute } from "../chat/piChatBridge";
+
+export { runPiBoardTurn, isPiRoute };
 
 export const DISPATCHER_AUTO_ISSUE_DEFAULT = false;
 
