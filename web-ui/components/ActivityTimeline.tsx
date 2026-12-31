@@ -33,6 +33,10 @@ import type { StreamEventItem } from "../lib/streamEvents";
 import { formatElapsedDuration, resolveFileOpenUrl } from "../lib/chatUtils";
 import { coalesceTurnDiffs, type TurnFileDiff } from "../lib/chatDiffs";
 import type { TimelineMilestoneItem } from "../lib/taskTimelineProjection";
+import type { StintTestsSummary } from "../lib/stintDerivation";
+import { PhasedBuildView } from "./PhasedBuildView";
+
+export const PHASED_VIEW_MIN_TRACES = 6;
 
 export interface ThinkingPreviewInput {
   isStreaming: boolean;
@@ -198,6 +202,12 @@ export interface ActivityTimelineProps {
   taskStatusLabel?: string;
   isStreaming?: boolean;
   hasContent?: boolean;
+  viewMode?: "auto" | "flat" | "phased";
+  prUrl?: string;
+  testSummary?: StintTestsSummary;
+  onPauseRun?: () => void;
+  onStopRun?: () => void;
+  isStopping?: boolean;
   onOpenCanvasDiff?: (diff: TimelineWriteDiff, allTurnDiffs: TimelineWriteDiff[]) => void;
 }
 
@@ -969,8 +979,18 @@ export const UnifiedStream = React.memo(function UnifiedStream({
   taskStatusLabel,
   isStreaming = false,
   hasContent = false,
+  viewMode = "auto",
+  prUrl,
+  testSummary,
+  onPauseRun,
+  onStopRun,
+  isStopping = false,
   onOpenCanvasDiff,
 }: ActivityTimelineProps) {
+  const safeTraceCount = Array.isArray(traces) ? traces.length : 0;
+  const usePhasedView =
+    viewMode === "phased" || (viewMode === "auto" && safeTraceCount >= PHASED_VIEW_MIN_TRACES);
+
   const hasLiveRunningTrace = useMemo(
     () =>
       Boolean(
@@ -1031,6 +1051,7 @@ export const UnifiedStream = React.memo(function UnifiedStream({
     <div
       data-testid="activity-timeline"
       data-stream-surface="unified"
+      data-view-mode={usePhasedView ? "phased" : "flat"}
       className="space-y-2.5 py-0.5"
     >
       {hasChecklist && (
@@ -1041,23 +1062,61 @@ export const UnifiedStream = React.memo(function UnifiedStream({
           statusLabel={taskStatusLabel}
         />
       )}
-      {rows.map((row) =>
-        row.kind === "thinking" ? (
-          <div key={row.id}>
-            <ThinkingPreviewBlock
-              thought={row.thinkingText}
-              isStreaming={row.status === "running"}
-              hasContent={row.status === "running" ? hasContent : true}
-              durationMs={row.durationMs}
-            />
-          </div>
-        ) : (
-          <StreamItemRowView
-            key={row.id}
-            row={row}
-            allTurnDiffs={allTurnDiffs}
+      {usePhasedView ? (
+        <>
+          {rows
+            .filter((row) => row.kind === "thinking" || row.kind === "event")
+            .map((row) =>
+              row.kind === "thinking" ? (
+                <div key={row.id}>
+                  <ThinkingPreviewBlock
+                    thought={row.thinkingText}
+                    isStreaming={row.status === "running"}
+                    hasContent={row.status === "running" ? hasContent : true}
+                    durationMs={row.durationMs}
+                  />
+                </div>
+              ) : (
+                <StreamItemRowView
+                  key={row.id}
+                  row={row}
+                  allTurnDiffs={allTurnDiffs}
+                  onOpenCanvasDiff={onOpenCanvasDiff}
+                />
+              )
+            )}
+          <PhasedBuildView
+            traces={Array.isArray(traces) ? traces : []}
+            milestones={milestones}
+            planProse={planProse}
+            prUrl={prUrl}
+            testSummary={testSummary}
+            isStreaming={isStreaming}
+            onPauseRun={onPauseRun}
+            onStopRun={onStopRun}
+            isStopping={isStopping}
             onOpenCanvasDiff={onOpenCanvasDiff}
           />
+        </>
+      ) : (
+        rows.map((row) =>
+          row.kind === "thinking" ? (
+            <div key={row.id}>
+              <ThinkingPreviewBlock
+                thought={row.thinkingText}
+                isStreaming={row.status === "running"}
+                hasContent={row.status === "running" ? hasContent : true}
+                durationMs={row.durationMs}
+              />
+            </div>
+          ) : (
+            <StreamItemRowView
+              key={row.id}
+              row={row}
+              allTurnDiffs={allTurnDiffs}
+              onOpenCanvasDiff={onOpenCanvasDiff}
+            />
+          )
         )
       )}
     </div>

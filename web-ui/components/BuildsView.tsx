@@ -230,6 +230,9 @@ export function BuildsView({
         {activeTask ? (
           (() => {
             const projection = projectTaskToTimeline({ task: activeTask });
+            const pauseStopInActivePhase = Boolean(
+              projection.isRunning && projection.traces.length > 0
+            );
             return (
               <div>
                 <h2 className="text-lg font-semibold text-emerald-700 dark:text-emerald-400 mb-3 px-1">
@@ -247,11 +250,16 @@ export function BuildsView({
                     taskStatusLabel={formatTaskStatusLabel(projection.statusInfo)}
                     isStreaming={projection.isRunning}
                     hasContent={false}
+                    viewMode="phased"
+                    prUrl={activeTask.prUrl}
+                    testSummary={activeTask.testSummary ?? projection.stintInput?.testSummary}
+                    onStopRun={pauseStopInActivePhase ? onStopTask : undefined}
                   />
                   <TaskTimelineControls
                     task={activeTask}
                     onStopRun={onStopTask}
                     onDeployRun={onDeployRun}
+                    hidePauseStop={pauseStopInActivePhase}
                   />
                   {!projection.isRunning && <StintCard {...projection.stintInput} />}
                 </div>
