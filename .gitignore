@@ -83,3 +83,6 @@ web-ui/sr-only.patch
 fail-summary.txt
 web-ui/.tmp-threads-test-*/
 
+
+# Visual review screenshot captures (not owner data)
+web-ui/shots-*/

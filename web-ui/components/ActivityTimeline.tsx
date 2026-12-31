@@ -806,8 +806,11 @@ function StreamPlanChecklist({
           )}
         </div>
 
-        {!planProse && goal && (
-          <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-snug break-words">
+        {goal && (
+          <p
+            data-testid="timeline-milestone-goal"
+            className="text-sm font-medium leading-snug text-zinc-900 dark:text-zinc-100 break-words"
+          >
             {goal}
           </p>
         )}
