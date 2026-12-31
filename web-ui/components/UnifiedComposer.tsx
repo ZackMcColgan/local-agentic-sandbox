@@ -285,7 +285,7 @@ export function UnifiedComposer({
           onKeyDown={onKeyDown}
           rows={1}
           placeholder={placeholder || "Describe the engineering task…"}
-          className="w-full bg-transparent border-0 focus:outline-none focus:ring-0 text-[15px] sm:text-sm text-stone-900 dark:text-[#e5e7eb] placeholder:text-stone-500 dark:placeholder:text-[#9ca3af] resize-none px-1.5 py-1 leading-relaxed min-h-[40px] sm:min-h-[56px] max-h-[140px]"
+          className="w-full bg-transparent border-0 focus:outline-none focus:ring-0 text-[15px] sm:text-sm text-stone-900 dark:text-[#e5e7eb] placeholder:text-stone-500 dark:placeholder:text-[#9ca3af] resize-none px-1.5 py-1 leading-relaxed min-h-[46px] sm:min-h-[56px] max-h-[140px]"
         />
 
         {/* Controls row: Paperclip + Idle Browser Globe on left | Queue/Steer/Send ALWAYS visible on right */}

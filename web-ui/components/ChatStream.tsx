@@ -2554,7 +2554,7 @@ export function ChatStream({
   handleSendRef.current = handleSend;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent?.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSend();
@@ -2920,7 +2920,7 @@ export function ChatStream({
                 <button
                   type="button"
                   onClick={onOpenModelSheet}
-                  className="min-h-[32px] max-w-[128px] sm:max-w-[200px] justify-center flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors whitespace-nowrap bg-white dark:bg-[#111111] border-stone-200 dark:border-[#262626] text-stone-900 dark:text-[#e5e7eb] hover:bg-stone-100 dark:hover:bg-[#181818]"
+                  className="min-h-[40px] md:min-h-[32px] max-w-[128px] sm:max-w-[200px] justify-center flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium transition-colors whitespace-nowrap bg-white dark:bg-[#111111] border-stone-200 dark:border-[#262626] text-stone-900 dark:text-[#f4f4f5] hover:bg-stone-100 dark:hover:bg-[#181818]"
                   title={`Active model: ${activeModel || "swift-15-27b-mtp"} · Tap to configure`}
                   aria-label={`Configure model: currently ${shortModelLabel}`}
                 >
@@ -3168,11 +3168,15 @@ export function ChatStream({
               liveTokPerSec,
               nowMs: now,
             });
+            const showSettledLiveNowLine = Boolean(
+              completedTurnMsgId && completedTurnMsgId === lastRunAssistant?.id
+            );
             const hasPhaseStrip = Boolean(
               nowLineDerived.visible &&
               (nowLineDerived.isStreaming ||
                 nowLineDerived.stallLabel ||
-                nowLineDerived.outcomeTone === "error")
+                nowLineDerived.outcomeTone === "error" ||
+                showSettledLiveNowLine)
             );
             const hasStripItems = Boolean(
               isTemporary ||
@@ -3324,7 +3328,7 @@ export function ChatStream({
                 {hasPhaseStrip && (
                   <NowLineBar
                     variant="strip"
-                    showWhenSettled={false}
+                    showWhenSettled={showSettledLiveNowLine}
                     hasRunTurn={hasRunTurn}
                     isStreaming={isTurnLive}
                     streamStatus={streamStatus}

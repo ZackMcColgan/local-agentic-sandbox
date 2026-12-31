@@ -75,7 +75,11 @@ describe("BOARD #139 — /compact slash command in the composer", () => {
       assert.ok(block.includes("tokensBefore"), "success notice must show tokensBefore");
       assert.ok(block.includes("tokensAfter"), "success notice must show tokensAfter");
       assert.ok(
-        chatStreamSource.includes('data-testid="compact-command-notice"'),
+        (
+          chatStreamSource +
+          "\n" +
+          fs.readFileSync(path.join(__dirname, "../components/UnifiedComposer.tsx"), "utf8")
+        ).includes('data-testid="compact-command-notice"'),
         "in-place composer notice must be rendered"
       );
     });

@@ -6,7 +6,10 @@ import { decideSendAction } from "../lib/chatQueue";
 
 describe("CHAT-STEER-SUBMIT UX — Mid-Turn Submit & Affordance Suite", () => {
   const chatStreamPath = path.join(__dirname, "../components/ChatStream.tsx");
+  const unifiedComposerPath = path.join(__dirname, "../components/UnifiedComposer.tsx");
   const chatStreamSource = fs.readFileSync(chatStreamPath, "utf8");
+  const composerSource = fs.readFileSync(unifiedComposerPath, "utf8");
+  const combinedSource = chatStreamSource + "\n" + composerSource;
 
   describe("decideSendAction behavioral contract", () => {
     it("preserves running + text -> enqueue action for queue/steer dispatch", () => {
@@ -33,7 +36,7 @@ describe("CHAT-STEER-SUBMIT UX — Mid-Turn Submit & Affordance Suite", () => {
       // Must not use ternary {isGeneratingOrRunning ? <Stop> : <Send>}
       const hasTernaryMorph =
         /\{isGeneratingOrRunning\s*\?\s*\(\s*<button[^>]*data-testid="stop-button"[\s\S]*?\)\s*:\s*\(\s*<button[^>]*data-testid="send-button"/m.test(
-          chatStreamSource
+          combinedSource
         );
       assert.equal(
         hasTernaryMorph,
@@ -42,25 +45,31 @@ describe("CHAT-STEER-SUBMIT UX — Mid-Turn Submit & Affordance Suite", () => {
       );
 
       // Both buttons must be rendered independently
-      assert.ok(chatStreamSource.includes('data-testid="stop-button"'), "Stop button must exist");
-      assert.ok(chatStreamSource.includes('data-testid="send-button"'), "Send button must exist");
+      assert.ok(combinedSource.includes('data-testid="stop-button"'), "Stop button must exist");
+      assert.ok(combinedSource.includes('data-testid="send-button"'), "Send button must exist");
     });
 
     it("Send button is visible during active runs when input has non-empty text", () => {
-      // Check condition: (!isGeneratingOrRunning || input.trim().length > 0)
+      // UnifiedComposer always renders the Send button (never gated behind !isGeneratingOrRunning)
+      // and enables it whenever input has non-empty text even during active runs.
+      const gatedSend = /\{!isGeneratingOrRunning\s*&&[\s\S]{0,160}data-testid="send-button"/m.test(
+        composerSource
+      );
+      assert.equal(gatedSend, false, "Send button must not be hidden during active runs");
       assert.ok(
-        chatStreamSource.includes("!isGeneratingOrRunning || input.trim().length > 0"),
+        composerSource.includes("input.trim().length > 0") &&
+          composerSource.includes("!isGeneratingOrRunning && attachedFiles.length > 0"),
         "Send button condition must allow rendering during active run when input has text"
       );
     });
 
     it("pending-steer visual feedback deck is rendered when pendingSteers exist", () => {
       assert.ok(
-        chatStreamSource.includes('data-testid="chat-steer-pending-deck"'),
+        combinedSource.includes('data-testid="chat-steer-pending-deck"'),
         "Pending steer deck must be rendered"
       );
       assert.ok(
-        chatStreamSource.includes('data-testid="chat-steer-pending-chip"'),
+        combinedSource.includes('data-testid="chat-steer-pending-chip"'),
         "Pending steer chip must be rendered"
       );
     });

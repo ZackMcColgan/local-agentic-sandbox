@@ -50,9 +50,14 @@ test("formatChatErrorMessage handles plain text, JSON errors, and prefixed engin
 
 test("ChatStream.tsx implements 390px mobile header, trace collapsing, error card, and composer styles", () => {
   const filePath = path.resolve(__dirname, "../components/ChatStream.tsx");
+  const composerPath = path.resolve(__dirname, "../components/UnifiedComposer.tsx");
   const messageRenderPath = path.resolve(__dirname, "../components/chat/messageRender.tsx");
   const content =
-    fs.readFileSync(filePath, "utf-8") + "\n" + fs.readFileSync(messageRenderPath, "utf-8");
+    fs.readFileSync(filePath, "utf-8") +
+    "\n" +
+    fs.readFileSync(composerPath, "utf-8") +
+    "\n" +
+    fs.readFileSync(messageRenderPath, "utf-8");
 
   // Top header: threadTitle is hidden on mobile & narrow viewports (<2xl:) to prevent squishing
   assert.ok(
