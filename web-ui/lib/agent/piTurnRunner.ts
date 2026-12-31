@@ -41,9 +41,19 @@ export interface PiHostTurnOptions {
   model?: string;
   /** Optional LLM endpoint URL forwarded to the Pi session. */
   llmBaseUrl?: string;
+  /** Optional LLM engine selector ("ollama" | "llamacpp" | "strata"). */
+  llmEngine?: string;
+  /** Optional system prompt forwarded to the Pi worker. */
+  systemPrompt?: string;
   /** Optional conversation history forwarded to the Pi session. */
   messages?: Array<{ role: string; content: string }>;
-  /** Run Pi session in-process instead of spawning a child worker (recommended for Next.js routes). */
+  /** When false, suppresses tool schemas and multi-round tool calls in the Pi worker. */
+  enableTools?: boolean;
+  /** Maximum LLM tool-calling rounds for the Pi worker. */
+  maxRounds?: number;
+  /** Optional host-runner URL forwarded to the Pi worker for HOST tool calls. */
+  hostRunnerUrl?: string;
+  /** Explicit opt-in for unit tests only. Production always spawns isolated child worker. */
   inProcess?: boolean;
   /** Default true: temporary in-memory sessions, no durable state. */
   inMemory?: boolean;
@@ -205,11 +215,10 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
 
   const worker: PiHostTurnWorker =
     options.worker ??
-    (options.inProcess
+    (options.inProcess === true
       ? new InProcessPiWorker()
       : new PiWorkerSupervisor({
           ...(options.env ? { env: options.env } : {}),
-          ...(options.worktreePath ? { cwd: options.worktreePath } : {}),
         }));
 
   const shellEvents: ShellStreamEvent[] = [];
@@ -251,6 +260,14 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     if (event.type === "run.settled") {
       settledStatus = event.status;
       settleError = event.error;
+      const loopEvent = harnessEventToAgentLoopEvent(event, turn + 1);
+      if (loopEvent) {
+        options.onEvent?.(
+          event.status === "completed" && finalMessage.trim().length > 0
+            ? { ...loopEvent, message: finalMessage.trim() }
+            : loopEvent
+        );
+      }
       return;
     }
     const loopEvent = harnessEventToAgentLoopEvent(event, turn + 1);
@@ -280,6 +297,10 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     });
     await worker.start();
 
+    const effectiveLlmBaseUrl =
+      options.llmBaseUrl ?? options.env?.LLM_BASE_URL ?? options.env?.OLLAMA_BASE_URL;
+    const effectiveLlmEngine = options.llmEngine ?? options.env?.LLM_ENGINE;
+    const effectiveHostRunnerUrl = options.hostRunnerUrl ?? options.env?.HOST_RUNNER_URL;
     const startCmd: PiWorkerCommand = {
       kind: "start",
       runId: options.runId,
@@ -288,8 +309,13 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       inMemory,
       ...(options.worktreePath ? { worktreePath: options.worktreePath } : {}),
       ...(options.model ? { model: options.model } : {}),
-      ...(options.llmBaseUrl ? { llmBaseUrl: options.llmBaseUrl } : {}),
+      ...(effectiveLlmBaseUrl ? { llmBaseUrl: effectiveLlmBaseUrl } : {}),
+      ...(effectiveLlmEngine ? { llmEngine: effectiveLlmEngine } : {}),
+      ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
       ...(options.messages ? { messages: options.messages } : {}),
+      ...(options.enableTools !== undefined ? { enableTools: options.enableTools } : {}),
+      ...(options.maxRounds !== undefined ? { maxRounds: options.maxRounds } : {}),
+      ...(effectiveHostRunnerUrl ? { hostRunnerUrl: effectiveHostRunnerUrl } : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
 
@@ -367,7 +393,11 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
           ? { reason: settleError ?? "Pi worker crashed" }
           : {}),
     changedFiles: [],
-    turns: shellEvents.filter((shell) => shell.type === "tool_end").length || 1,
+    turns:
+      Math.max(
+        shellEvents.filter((shell) => shell.type === "usage").length,
+        shellEvents.filter((shell) => shell.type === "tool_end").length
+      ) || 1,
     usage: usageWithDuration,
     ...(finalMessage.trim().length > 0 ? { finalMessage } : {}),
     ...(thinkingText.length > 0 ? { thinkingText } : {}),

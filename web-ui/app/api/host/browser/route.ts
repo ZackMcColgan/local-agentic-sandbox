@@ -257,6 +257,7 @@ export async function POST(req: Request) {
             runId: continuationId,
             threadId: resolvedThreadId,
             prompt: "Resume browser session",
+            enableTools: true,
           });
         } catch (err) {
           dispatchedBrowserContinuations.delete(continuationId);

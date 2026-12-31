@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { describe, it } from "node:test";
 import {
   runPiHostTurn,
@@ -9,8 +10,15 @@ import {
   type PiHostTurnWorker,
 } from "../lib/agent/piTurnRunner";
 import { runPiChatTurn, runPiBrowserTurn, runPiBoardTurn } from "../lib/chat/piChatBridge";
+import { dispatchTaskExecutor } from "../lib/subagents/supervisor";
+import type { TaskManifest } from "../lib/subagents/types";
 import { createHarnessEvent, type NormalizedHarnessEvent } from "../../host-bridge/harness/events";
 import { resolvePiSessionRef, PI_TOOL_NAMES } from "../../host-bridge/harness/piTools";
+import {
+  PiWorkerSupervisor,
+  isStandalonePiWorkerEntry,
+  canSpawnDefaultPiWorker,
+} from "../../host-bridge/harness/piWorker";
 import { toShellStreamEvent } from "../../host-bridge/harness/eventBridge";
 
 /** Fake worker that replays a scripted normalized-event stream. */
@@ -379,5 +387,262 @@ describe("PR-F Pi cutover supervisor", () => {
     assert.ok(PI_TOOL_NAMES.includes("host_write"));
     assert.ok(PI_TOOL_NAMES.includes("git_push_pr"));
     assert.ok(PI_TOOL_NAMES.includes("browser_screenshot"));
+  });
+
+  it("rejects Next.js webpack chunks and uncompiled TS files as standalone Pi worker entries", () => {
+    assert.equal(isStandalonePiWorkerEntry("/app/web-ui/.next/server/chunks/4198.js"), false);
+    assert.equal(
+      isStandalonePiWorkerEntry("C:\\repo\\web-ui\\.next\\server\\chunks\\4198.js"),
+      false
+    );
+    assert.equal(isStandalonePiWorkerEntry("/app/web-ui/.next/server/instrumentation.js"), false);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.ts"), false);
+    assert.equal(isStandalonePiWorkerEntry(""), false);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.js"), true);
+    assert.equal(isStandalonePiWorkerEntry("/app/host-bridge/harness/piWorker.cjs"), true);
+    assert.equal(
+      canSpawnDefaultPiWorker("/app/host-bridge/harness/piWorker.js", { NODE_ENV: "production" }),
+      true
+    );
+  });
+
+  it("spawns isolated child worker bundle (pid !== process.pid) for PiWorkerSupervisor, runPiHostTurn, and dispatchTaskExecutor", async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        res.write(JSON.stringify({ message: { thinking: "Checking state." } }) + "\n");
+        res.write(JSON.stringify({ message: { content: "Worker startup OK." } }) + "\n");
+        res.write(JSON.stringify({ done: true, prompt_eval_count: 10, eval_count: 5 }) + "\n");
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const stubUrl = `http://127.0.0.1:${addr.port}`;
+    const prevBaseUrl = process.env.LLM_BASE_URL;
+    const prevEngine = process.env.LLM_ENGINE;
+    process.env.LLM_BASE_URL = stubUrl;
+    process.env.LLM_ENGINE = "ollama";
+
+    try {
+      // 1. Direct PiWorkerSupervisor spawns the real standalone child bundle (isolated PID).
+      const events: NormalizedHarnessEvent[] = [];
+      const sup = new PiWorkerSupervisor({ onEvent: (ev) => events.push(ev) });
+      const pid = await sup.start();
+      assert.notEqual(pid, process.pid, "PiWorkerSupervisor must spawn an isolated child process");
+      assert.equal(
+        sup.send({
+          kind: "start",
+          runId: "r_sup_child",
+          threadId: "t_sup_child",
+          prompt: "hello",
+          llmBaseUrl: stubUrl,
+          llmEngine: "ollama",
+        }),
+        true
+      );
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("timed out waiting for run.settled")),
+          10_000
+        );
+        sup.onEvent((ev) => {
+          if (ev.type === "run.settled") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      await sup.stop();
+      assert.ok(events.some((e) => e.type === "run.started"));
+      assert.ok(events.some((e) => e.type === "thinking" && e.text.includes("Checking state.")));
+      assert.ok(events.some((e) => e.type === "delta" && e.text.includes("Worker startup OK.")));
+      const settled = events.find((e) => e.type === "run.settled");
+      assert.equal(settled?.status, "completed");
+
+      // 2. runPiHostTurn without inProcess spawns child worker and reports usage.
+      const hostRes = await runPiHostTurn({
+        runId: "r_host_child",
+        threadId: "t_host_child",
+        prompt: "run host check",
+        env: { ...process.env, LLM_BASE_URL: stubUrl, LLM_ENGINE: "ollama" },
+      });
+      assert.equal(hostRes.status, "finished");
+      assert.equal(hostRes.finalMessage, "Worker startup OK.");
+      assert.equal(hostRes.thinkingText, "Checking state.");
+      assert.equal(hostRes.usage.promptTokens, 10);
+      assert.equal(hostRes.usage.completionTokens, 5);
+
+      // 3. dispatchTaskExecutor (benchmark supervisor path) runs isolated child worker cleanly.
+      const task: TaskManifest = {
+        taskId: "task-bench-startup",
+        threadId: "thr-bench-startup",
+        goal: "Verify worker startup in deployed bundle",
+        toolchain: "node:22",
+        branchName: "task/bench-startup",
+        status: "active",
+        milestones: [],
+        currentMilestoneIndex: 0,
+        checkpoints: [],
+        ambiguityFlags: [],
+        journal: [],
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      const route = dispatchTaskExecutor(task, {
+        env: { ...process.env, LLM_BASE_URL: stubUrl, LLM_ENGINE: "ollama" },
+      });
+      const benchRes = await route.runDirect();
+      assert.equal(benchRes.status, "finished");
+      assert.equal(benchRes.finalMessage, "Worker startup OK.");
+    } finally {
+      if (prevBaseUrl === undefined) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = prevBaseUrl;
+      if (prevEngine === undefined) delete process.env.LLM_ENGINE;
+      else process.env.LLM_ENGINE = prevEngine;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("executes multi-round OpenAI/Strata tool calls with host-runner and reports usage rounds > 0", async () => {
+    let llmCall = 0;
+    const llmRequests: Array<Record<string, unknown>> = [];
+    const hostExecCalls: Array<Record<string, unknown>> = [];
+
+    const llmServer = http.createServer((req, res) => {
+      if (req.url === "/v1/chat/completions" && req.method === "POST") {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          llmRequests.push(JSON.parse(raw) as Record<string, unknown>);
+          llmCall += 1;
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          if (llmCall === 1) {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      reasoning_content: "Checking repo status first.",
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: "call_status_1",
+                          function: { name: "git_status", arguments: "{}" },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [],
+                usage: { prompt_tokens: 120, completion_tokens: 25 },
+              })}\n\n`
+            );
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [{ delta: { content: "Repo is clean and verified." } }],
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                choices: [],
+                usage: { prompt_tokens: 180, completion_tokens: 15 },
+              })}\n\n`
+            );
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const hostRunnerServer = http.createServer((req, res) => {
+      if (req.url === "/execute" && req.method === "POST") {
+        let raw = "";
+        req.on("data", (chunk) => {
+          raw += chunk;
+        });
+        req.on("end", () => {
+          hostExecCalls.push(JSON.parse(raw) as Record<string, unknown>);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ success: true, exitCode: 0, stdout: "" }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve) => llmServer.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => hostRunnerServer.listen(0, "127.0.0.1", resolve)),
+    ]);
+    const llmUrl = `http://127.0.0.1:${(llmServer.address() as { port: number }).port}`;
+    const hostUrl = `http://127.0.0.1:${(hostRunnerServer.address() as { port: number }).port}`;
+
+    try {
+      let usageRounds = 0;
+      const loopEvents: Array<{ type: string; message: string }> = [];
+      const result = await runPiHostTurn({
+        runId: "r_multi_round",
+        threadId: "t_multi_round",
+        prompt: "Check git status and report.",
+        enableTools: true,
+        maxRounds: 5,
+        llmBaseUrl: llmUrl,
+        llmEngine: "strata",
+        hostRunnerUrl: hostUrl,
+        env: {
+          ...process.env,
+          LLM_BASE_URL: llmUrl,
+          LLM_ENGINE: "strata",
+          HOST_RUNNER_URL: hostUrl,
+          HOST_RUNNER_SHARED_SECRET: "test-secret",
+        },
+        onEvent: (ev) => {
+          loopEvents.push({ type: ev.type, message: ev.message });
+        },
+        onUsage: () => {
+          usageRounds += 1;
+        },
+      });
+
+      assert.equal(result.status, "finished");
+      assert.equal(result.finalMessage, "Repo is clean and verified.");
+      assert.ok(
+        loopEvents.some(
+          (ev) => ev.type === "finished" && ev.message === "Repo is clean and verified."
+        ),
+        "run.settled must forward a finished AgentLoopEvent with finalMessage so streamEmitter completes"
+      );
+      assert.equal(llmRequests.length, 2);
+      assert.deepEqual(llmRequests[0].stream_options, { include_usage: true });
+      assert.ok(Array.isArray(llmRequests[0].tools) && llmRequests[0].tools.length > 0);
+      assert.equal(hostExecCalls.length, 1);
+      assert.equal(hostExecCalls[0].tool, "host_run_powershell");
+      assert.equal(usageRounds, 2);
+      assert.equal(result.turns, 2);
+      assert.equal(result.usage.promptTokens, 300);
+      assert.equal(result.usage.completionTokens, 40);
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => llmServer.close(() => resolve())),
+        new Promise<void>((resolve) => hostRunnerServer.close(() => resolve())),
+      ]);
+    }
   });
 });

@@ -189,6 +189,7 @@ export async function dispatchNextBoardItem(opts: DispatchOptions): Promise<Disp
         runId: `board-${item.id}-${Date.now()}`,
         threadId,
         prompt: brief,
+        enableTools: true,
       });
     } catch (err) {
       dispatchedBoardTurns.delete(dispatchKey);

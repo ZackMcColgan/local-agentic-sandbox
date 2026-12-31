@@ -38,6 +38,10 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
 
 RUN npm run build
 
+# Build standalone Pi worker child-process bundle for isolated worker execution.
+RUN node /build/host-bridge/scripts/build-pi-worker.js && \
+    test -f /build/host-bridge/dist/piWorker.cjs
+
 # Generate the incremental TypeScript build cache once so the runtime gate
 # (/opt/gate-toolchain/tsconfig.tsbuildinfo) is warm on fresh checkouts.
 # tsc exits 0 even when errors are reported; --noEmit suppresses emission,
@@ -197,6 +201,7 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     WORKSPACE_DIR=/workspace \
     DEPLOYED_COMMIT_SHA=${DEPLOYED_COMMIT_SHA} \
+    PI_WORKER_ENTRY="/app/host-bridge/dist/piWorker.cjs" \
     PATH="/opt/gate-toolchain/node_modules/.bin:${PATH}"
 
 RUN addgroup --system --gid 1001 nodejs && \
@@ -215,7 +220,10 @@ COPY --from=builder /build/web-ui/public ./web-ui/public
 COPY --from=builder --chown=nextjs:nodejs /build/web-ui/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /build/web-ui/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /build/web-ui/.next/static ./web-ui/.next/static
-RUN test -r /opt/gate-toolchain/node_modules/typescript/lib/typescript.js
+COPY --from=builder --chown=nextjs:nodejs /build/host-bridge/dist/piWorker.cjs ./host-bridge/dist/piWorker.cjs
+RUN test -r /opt/gate-toolchain/node_modules/typescript/lib/typescript.js && \
+    test -r /app/host-bridge/dist/piWorker.cjs && \
+    node -e 'const { spawn } = require("child_process"); const c = spawn(process.execPath, ["/app/host-bridge/dist/piWorker.cjs"], { stdio: ["pipe", "pipe", "inherit"] }); let out = ""; c.stdout.on("data", (d) => { out += d; if (out.includes("\"pong\"")) c.stdin.write("{\"kind\":\"shutdown\"}\n"); }); c.stdin.write("{\"kind\":\"ping\"}\n"); c.on("exit", (code) => { if (code !== 0 || !out.includes("\"ready\"") || !out.includes("\"pong\"")) { console.error("piWorker smoke failed", { code, out }); process.exit(1); } console.log("piWorker smoke ok"); });'
 
 USER nextjs
 

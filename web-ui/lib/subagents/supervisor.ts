@@ -296,8 +296,24 @@ export function dispatchTaskExecutor(
     ...(options?.agentOptions || {}),
   };
 
+  const effectiveHostCheckout = (
+    options?.env?.HOST_CHECKOUT_PATH ??
+    process.env.HOST_CHECKOUT_PATH ??
+    ""
+  ).trim();
+  const piWorktreePath =
+    task.scope === "HOST" && effectiveHostCheckout && cwd.startsWith("/")
+      ? effectiveHostCheckout
+      : cwd;
+  const taskChunkBudget = (task as TaskManifest & { chunkBudget?: { maxRounds?: number } })
+    .chunkBudget;
+  const maxRounds =
+    typeof taskChunkBudget?.maxRounds === "number" && taskChunkBudget.maxRounds > 0
+      ? taskChunkBudget.maxRounds
+      : 30;
+
   // PR-F: FULL CUTOVER — every task (HOST, WORKTREE, chat, browser, board, subagent)
-  // drives turns through the host-bridge Pi worker. No legacy loop, no flag.
+  // drives turns through the isolated host-bridge Pi worker child process. No legacy loop, no flag.
   return {
     mode: "direct",
     isDirect: true,
@@ -306,8 +322,10 @@ export function dispatchTaskExecutor(
         runId: task.taskId,
         threadId: task.threadId || task.taskId,
         prompt: goal,
-        worktreePath: cwd,
+        worktreePath: piWorktreePath,
         model: options?.model,
+        enableTools: true,
+        maxRounds,
         inMemory: true,
         approvalPolicy: "manual",
         signal: options?.signal,
