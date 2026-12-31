@@ -23,6 +23,7 @@ export async function GET() {
       browserEnabled: settings.browserEnabled,
       browserHeadedDefault: settings.browserHeadedDefault,
       browserProfileMode: settings.browserProfileMode,
+      localHostAllowlist: settings.localHostAllowlist,
       runnerAvailable: runnerStatus.runnerAvailable,
       runnerState: runnerStatus.runnerState,
       runnerReason: runnerStatus.reason,
@@ -50,6 +51,7 @@ export async function POST(req: Request) {
       browserEnabled?: boolean;
       browserHeadedDefault?: boolean;
       browserProfileMode?: BrowserProfileMode;
+      localHostAllowlist?: string[];
     } = {};
 
     if (typeof body.hostAccessEnabled === "boolean") {
@@ -78,6 +80,11 @@ export async function POST(req: Request) {
     if (body.browserProfileMode === "ephemeral" || body.browserProfileMode === "dedicated") {
       updates.browserProfileMode = body.browserProfileMode;
     }
+    if (Array.isArray(body.localHostAllowlist)) {
+      updates.localHostAllowlist = body.localHostAllowlist.filter(
+        (p: unknown): p is string => typeof p === "string"
+      );
+    }
 
     if (Object.keys(updates).length > 0) {
       const next = setHostSettings(updates);
@@ -91,13 +98,14 @@ export async function POST(req: Request) {
         browserEnabled: next.browserEnabled,
         browserHeadedDefault: next.browserHeadedDefault,
         browserProfileMode: next.browserProfileMode,
+        localHostAllowlist: next.localHostAllowlist,
       });
     }
 
     return NextResponse.json(
       {
         error:
-          "Invalid payload: expected a host or browser setting field (hostAccessEnabled, allowUnattendedHostGit, jobChunkingEnabled, fileRestrictionEnabled, allowedHostPaths, browserEnabled, browserHeadedDefault, or browserProfileMode)",
+          "Invalid payload: expected a host or browser setting field (hostAccessEnabled, allowUnattendedHostGit, jobChunkingEnabled, fileRestrictionEnabled, allowedHostPaths, browserEnabled, browserHeadedDefault, browserProfileMode, or localHostAllowlist)",
       },
       { status: 400 }
     );

@@ -113,6 +113,8 @@ export interface BrowserRequestPolicy {
   allowedDomains?: string[];
   enforceAllowlist?: boolean;
   allowDomainForSession?: boolean;
+  /** Owner-approved local host allowlist entries ("host" / "host:port"); server-owned, never model args. */
+  localHostAllowlist?: readonly string[];
   threadId?: string;
   profileMode?: BrowserProfileMode;
   headed?: boolean;
@@ -175,6 +177,11 @@ export interface BrowserManagerOptions {
   defaultProfileMode?: BrowserProfileMode;
   /** Default headed mode when not specified in browserPolicy (default false). */
   defaultHeaded?: boolean;
+  /**
+   * Owner-approved local host allowlist entries ("host" or "host:port"),
+   * loaded from host-settings.json by the server at startup.
+   */
+  localHostAllowlist?: readonly string[];
 }
 
 export interface BrowserProfileResetResult {
@@ -379,6 +386,7 @@ function sanitizeBrowserArgs(rawArgs: Record<string, unknown>): Record<string, u
 
 export class BrowserManager {
   private readonly allowLoopbackPorts: number[];
+  private localHostAllowlist: readonly string[] = [];
   private readonly idleTimeoutMs: number;
   private readonly handoffTimeoutMs: number;
   private readonly rpcTimeoutMs: number;
@@ -396,6 +404,11 @@ export class BrowserManager {
   private readonly reaperTimer: NodeJS.Timeout;
 
   constructor(options: BrowserManagerOptions = {}) {
+    if (Array.isArray(options.localHostAllowlist)) {
+      this.localHostAllowlist = options.localHostAllowlist
+        .map((e) => String(e).trim())
+        .filter(Boolean);
+    }
     this.allowLoopbackPorts =
       options.allowLoopbackPorts !== undefined
         ? parseAllowedLoopbackPorts(options.allowLoopbackPorts)
@@ -990,6 +1003,15 @@ export class BrowserManager {
     }
   }
 
+  /** Owner-approved local host allowlist (host-settings.json) handed to the worker. */
+  public setLocalHostAllowlist(entries: readonly string[]): void {
+    this.localHostAllowlist = entries.map((e) => String(e).trim()).filter(Boolean);
+  }
+
+  public getLocalHostAllowlist(): readonly string[] {
+    return Array.from(this.localHostAllowlist);
+  }
+
   public getClassificationContext(
     ownerKey?: string,
     policy?: BrowserRequestPolicy
@@ -1010,6 +1032,11 @@ export class BrowserManager {
     return {
       allowedDomains: mergedDomains,
       enforceAllowlist,
+      localHostAllowlist: Array.from(this.localHostAllowlist),
+      // Explicit loopback port allowlist (fixture/dev config) pre-approves those local
+      // host:port targets without an owner card. Model args can never add entries:
+      // sanitizeBrowserArgs strips allowLoopbackPorts from tool args.
+      preApprovedLocalHostPorts: Array.from(this.allowLoopbackPorts),
       refs: state.refs,
       currentUrl: state.currentUrl,
       currentDomain: state.currentDomain,
@@ -1508,6 +1535,11 @@ export class BrowserManager {
     const buildWorkerPolicy = (sessId: string, oneTimeUrl?: string): Record<string, unknown> => ({
       sessionId: sessId,
       ...(this.downloadBaseDir ? { downloadDir: this.downloadBaseDir } : {}),
+      localHostAllowlist: Array.from(this.localHostAllowlist),
+      // Fixture/dev loopback ports act as pre-approved local targets at the worker layer too.
+      ...(this.allowLoopbackPorts.length > 0
+        ? { allowLoopbackPorts: Array.from(this.allowLoopbackPorts) }
+        : {}),
       allowedDomains: Array.from(state.allowedDomains),
       enforceAllowlist:
         typeof policy?.enforceAllowlist === "boolean"

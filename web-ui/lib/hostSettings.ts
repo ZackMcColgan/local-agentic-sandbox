@@ -20,6 +20,8 @@ export interface HostSettings {
   browserHeadedDefault: boolean;
   /** Rung 3: Browser profile persistence mode ("dedicated" | "ephemeral"). Default "dedicated". */
   browserProfileMode: BrowserProfileMode;
+  /** Owner-approved local host allowlist entries: "host" (any port) or "host:port". */
+  localHostAllowlist: string[];
 }
 
 function sanitizeBrowserProfileMode(raw: unknown): BrowserProfileMode {
@@ -50,6 +52,7 @@ function defaultHostSettings(): HostSettings {
     browserEnabled: true,
     browserHeadedDefault: true,
     browserProfileMode: "dedicated",
+    localHostAllowlist: [],
   };
 }
 
@@ -57,6 +60,7 @@ function cloneHostSettings(settings: HostSettings): HostSettings {
   return {
     ...settings,
     allowedHostPaths: [...settings.allowedHostPaths],
+    localHostAllowlist: [...settings.localHostAllowlist],
   };
 }
 
@@ -103,6 +107,7 @@ export function getHostSettings(): HostSettings {
       browserHeadedDefault:
         typeof data?.browserHeadedDefault === "boolean" ? data.browserHeadedDefault : true,
       browserProfileMode: sanitizeBrowserProfileMode(data?.browserProfileMode),
+      localHostAllowlist: sanitizeAllowedHostPaths(data?.localHostAllowlist),
     };
     hostSettingsCache = {
       filePath: resolvedPath,
@@ -136,6 +141,9 @@ export function setHostSettings(updates: Partial<HostSettings>): HostSettings {
   }
   if (updates.browserProfileMode !== undefined) {
     next.browserProfileMode = sanitizeBrowserProfileMode(updates.browserProfileMode);
+  }
+  if (updates.localHostAllowlist !== undefined) {
+    next.localHostAllowlist = sanitizeAllowedHostPaths(updates.localHostAllowlist);
   }
 
   try {

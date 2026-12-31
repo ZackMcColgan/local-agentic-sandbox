@@ -15,6 +15,27 @@
  *   classified read-only by classifier.ts) auto-allow under taint.
  */
 
+import { isPrivateOrLoopbackHost, isLocalHostAllowed } from "./ssrfGuard";
+
+function extractExplicitPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.port) return parsed.port;
+    if (parsed.protocol === "http:") return "80";
+    if (parsed.protocol === "https:") return "443";
+  } catch {}
+  const match = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]*:(\d+)/.exec(rawUrl);
+  return match ? match[1] : "";
+}
+
+function isLocalHostAllowedEntries(entry: string, allowlist: readonly string[]): boolean {
+  try {
+    return isLocalHostAllowed(new URL(`http://${entry}`), allowlist);
+  } catch {
+    return false;
+  }
+}
+
 export const BROWSER_MUTATING_LABEL_PATTERN =
   /\b(?:submit|send|post|publish|reply|confirm|save|apply|book|reserve|order|checkout|pay|buy|purchase|transfer|delete|remove|cancel|unsubscribe|revoke|upload)\b/i;
 
@@ -158,6 +179,17 @@ export interface BrowserClassificationContext {
   allowedDomains?: ReadonlySet<string> | readonly string[];
   /** When true, any domain not in allowedDomains requires approval; when explicitly false, top-level read nav is auto-allowed. */
   enforceAllowlist?: boolean;
+  /**
+   * Owner-approved local host allowlist entries ("host" or "host:port"). Populated by the
+   * caller from host-settings.json; never from model args. Navigation to a loopback/RFC1918
+   * host not in this list returns a "local_host" approval request.
+   */
+  localHostAllowlist?: readonly string[];
+  /**
+   * Explicit loopback port allowlist (fixture/dev config) that pre-approves loopback
+   * host:port targets without an owner card. Never populated from model args.
+   */
+  preApprovedLocalHostPorts?: readonly number[];
   /** Latest snapshot element metadata indexed by @eN ref. */
   refs?: ReadonlyMap<string, BrowserElementMetadata>;
   /** Current page URL (if a page is open). */
@@ -177,6 +209,7 @@ export type BrowserActionRiskCategory =
   | "form_submit"
   | "file_upload"
   | "cross_domain_navigation"
+  | "local_host"
   | "credential_field";
 
 export interface BrowserClassificationResult {
@@ -517,6 +550,51 @@ export function classifyBrowserAction(
       typeof ctx?.enforceAllowlist === "boolean"
         ? ctx.enforceAllowlist
         : allowedSet !== null && allowedSet.size > 0;
+
+    // Owner-LAN hosts (loopback/RFC1918) are gated separately: an approval card names
+    // host:port, and approval persists a revocable allowlist entry in host-settings.json.
+    // Explicit loopback port allowlist (fixture/dev config) pre-approves those targets
+    // without a card; model args cannot add entries (sanitized upstream).
+    if (targetDomain && isPrivateOrLoopbackHost(targetDomain)) {
+      const port = extractExplicitPort(rawUrl) || "";
+      const allowlist = Array.isArray(ctx?.localHostAllowlist)
+        ? (ctx?.localHostAllowlist ?? [])
+        : [];
+      if (port && isLocalHostAllowedEntries(`${targetDomain}:${port}`, allowlist)) {
+        return {
+          requiresApproval: false,
+          category: "read_only",
+          targetDomain,
+          targetUrl: rawUrl,
+        };
+      }
+      const preApprovedPorts = Array.isArray(ctx?.preApprovedLocalHostPorts)
+        ? (ctx?.preApprovedLocalHostPorts ?? [])
+        : [];
+      const isStrictLoopback =
+        targetDomain === "127.0.0.1" || targetDomain === "localhost" || targetDomain === "::1";
+      const numericPort = port ? Number.parseInt(port, 10) : NaN;
+      if (
+        isStrictLoopback &&
+        Number.isInteger(numericPort) &&
+        preApprovedPorts.includes(numericPort)
+      ) {
+        return {
+          requiresApproval: false,
+          category: "read_only",
+          targetDomain,
+          targetUrl: rawUrl,
+        };
+      }
+      const displayHost = port ? `${targetDomain}:${port}` : targetDomain;
+      return {
+        requiresApproval: true,
+        category: "local_host",
+        targetDomain: displayHost,
+        targetUrl: rawUrl,
+        reason: `Open ${displayHost}? This host is on your local network — approve to allow it.`,
+      };
+    }
 
     if (shouldCheckAllowlist && targetDomain) {
       const allowed = allowedSet ? isDomainAllowed(targetDomain, allowedSet) : false;

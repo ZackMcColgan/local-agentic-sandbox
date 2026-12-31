@@ -372,18 +372,19 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         { url: "http://127.0.0.1:8765/health" },
         "ssrf-portable-owner"
       );
-      assert.equal(ssrfLoopback.status, 200);
-      assert.equal(ssrfLoopback.body.success, false);
-      assert.equal(ssrfLoopback.body.code, BLOCKED_SSRF_CODE);
+      assert.equal(ssrfLoopback.status, 403);
+      assert.equal(ssrfLoopback.body.approvalRequired, true);
+      assert.equal(ssrfLoopback.body.category, "local_host");
+      assert.equal(ssrfLoopback.body.targetDomain, "127.0.0.1:8765");
 
+      // file:// URLs have no host, so the classifier treats them as read_only and the
+      // worker-layer SSRF guard (validateUrlForSsrf) rejects the disallowed protocol.
       const ssrfFile = await postExecute(
         urlB,
         "browser_navigate",
         { url: "file:///C:/Windows/win.ini" },
         "ssrf-portable-owner"
       );
-      assert.equal(ssrfFile.status, 200);
-      assert.equal(ssrfFile.body.success, false);
       assert.equal(ssrfFile.body.code, BLOCKED_SSRF_CODE);
 
       const ssrfArgBypass = await postExecute(
@@ -392,8 +393,8 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         { url: "http://127.0.0.1:45678/", allowLoopbackPorts: [45678] },
         "ssrf-portable-owner"
       );
-      assert.equal(ssrfArgBypass.body.success, false);
-      assert.equal(ssrfArgBypass.body.code, BLOCKED_SSRF_CODE);
+      assert.equal(ssrfArgBypass.status, 403);
+      assert.equal(ssrfArgBypass.body.category, "local_host");
 
       const actAttempt = await postExecute(
         urlB,
@@ -471,16 +472,19 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         const portB = (hostB.server.address() as AddressInfo).port;
         const urlB = `http://127.0.0.1:${portB}`;
 
-        // --- Acceptance 3: Default SSRF policy blocks 127.0.0.1, file://, and model-supplied allowLoopbackPorts ---
+        // --- Acceptance 3: Local-host gate. Un-allowlisted loopback returns an owner
+        // approval card (403 local_host) instead of a hard BLOCKED_SSRF; file:// and
+        // model-supplied allowLoopbackPorts still hard-block. ---
         const ssrfLoopback = await postExecute(
           urlB,
           "browser_navigate",
           { url: "http://127.0.0.1:8765/health" },
           "ssrf-owner"
         );
-        assert.equal(ssrfLoopback.status, 200);
-        assert.equal(ssrfLoopback.body.success, false);
-        assert.equal(ssrfLoopback.body.code, BLOCKED_SSRF_CODE);
+        assert.equal(ssrfLoopback.status, 403);
+        assert.equal(ssrfLoopback.body.approvalRequired, true);
+        assert.equal(ssrfLoopback.body.category, "local_host");
+        assert.equal(ssrfLoopback.body.targetDomain, "127.0.0.1:8765");
 
         const ssrfFile = await postExecute(
           urlB,
@@ -492,15 +496,17 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
         assert.equal(ssrfFile.body.success, false);
         assert.equal(ssrfFile.body.code, BLOCKED_SSRF_CODE);
 
-        // Untrusted model attempting to inject allowLoopbackPorts in args must still be blocked
+        // Untrusted model attempting to inject allowLoopbackPorts in args gets no free pass:
+        // the port is stripped, so the RFC1918 fixture host still requires an owner card.
         const ssrfArgBypass = await postExecute(
           urlB,
           "browser_navigate",
           { url: `${fixture.baseUrl}/`, allowLoopbackPorts: [fixture.port] },
           "ssrf-owner"
         );
-        assert.equal(ssrfArgBypass.body.success, false);
-        assert.equal(ssrfArgBypass.body.code, BLOCKED_SSRF_CODE);
+        assert.equal(ssrfArgBypass.status, 403);
+        assert.equal(ssrfArgBypass.body.approvalRequired, true);
+        assert.equal(ssrfArgBypass.body.category, "local_host");
 
         // Calling browser_act before navigating must cleanly report no active page
         const actAttempt = await postExecute(
@@ -832,6 +838,10 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
 
         process.env.HOST_RUNNER_URL = `http://127.0.0.1:${bridgePort}`;
         process.env.HOST_RUNNER_SHARED_SECRET = TEST_SECRET;
+        const prevAllowLoopbackPorts = process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+        // Loopback fixture port is server/owner config (same channel as
+        // HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS used by BrowserManager), never model args.
+        process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = String(fixture.port);
         process.env.MCP_RUNNER_URL = "http://127.0.0.1:1"; // unreachable -> skip sandbox MCP cleanly
         process.env.BROWSER_MCP_URL = "http://127.0.0.1:1";
         cleanupFns.push(() => {
@@ -843,6 +853,9 @@ describe("Browser Lane Rung 1 — Read-Only Browse + Screenshot", () => {
           else process.env.MCP_RUNNER_URL = prevMcpUrl;
           if (prevBrowserMcpUrl === undefined) delete process.env.BROWSER_MCP_URL;
           else process.env.BROWSER_MCP_URL = prevBrowserMcpUrl;
+          if (prevAllowLoopbackPorts === undefined)
+            delete process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+          else process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = prevAllowLoopbackPorts;
         });
 
         const threadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-rung1-threads-"));

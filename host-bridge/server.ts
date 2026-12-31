@@ -64,6 +64,12 @@ export interface HostServerOptions {
   browserDefaultProfileMode?: BrowserProfileMode;
   /** Optional default headed mode for browser sessions. */
   browserDefaultHeaded?: boolean;
+  /**
+   * Owner-approved local host allowlist entries ("host" or "host:port").
+   * When omitted, read from HOST_RUNNER_LOCAL_HOST_ALLOWLIST_ENTRIES (comma-separated)
+   * or the localHostAllowlist field of the local host-settings.json.
+   */
+  browserLocalHostAllowlist?: readonly string[];
 }
 
 const MAX_OUTPUT_CHARS = 65536;
@@ -142,9 +148,43 @@ export function createHostServer(options: HostServerOptions = {}) {
     options.jobsDir || process.env.HOST_RUNNER_JOBS_DIR || path.resolve(__dirname, "jobs")
   );
 
+  // Owner-approved local host allowlist: options > env > host-settings.json localHostAllowlist.
+  let localHostAllowlist: readonly string[] = options.browserLocalHostAllowlist ?? [];
+  if (localHostAllowlist.length === 0) {
+    const envRaw = process.env.HOST_RUNNER_LOCAL_HOST_ALLOWLIST_ENTRIES;
+    if (typeof envRaw === "string" && envRaw.trim()) {
+      localHostAllowlist = envRaw
+        .split(",")
+        .map((e) => e.trim())
+        .filter(Boolean);
+    }
+  }
+  if (localHostAllowlist.length === 0) {
+    const settingsDir = process.env.STRATA_SETTINGS_DIR;
+    if (settingsDir) {
+      const settingsPath = path.join(settingsDir, "host-settings.json");
+      if (fs.existsSync(settingsPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+          if (Array.isArray(parsed.localHostAllowlist)) {
+            localHostAllowlist = parsed.localHostAllowlist
+              .map((e: unknown) => String(e).trim())
+              .filter(Boolean);
+          }
+        } catch {}
+      }
+    }
+  }
+  if (localHostAllowlist.length > 0) {
+    console.log(
+      `[HostRunner] Local host allowlist loaded (${localHostAllowlist.length} entries: ${localHostAllowlist.join(", ")})`
+    );
+  }
+
   // Supervised Chromium sessions bound to ownerKey (Rung 1-3 browser lane).
   const browserManager = new BrowserManager({
     allowLoopbackPorts: options.browserAllowLoopbackPorts,
+    localHostAllowlist,
     idleTimeoutMs: options.browserIdleTimeoutMs,
     workerScriptPath: options.browserWorkerScriptPath,
     playwrightPath: options.browserPlaywrightPath,
@@ -755,6 +795,14 @@ export function createHostServer(options: HostServerOptions = {}) {
           return;
         }
 
+        // Owner-approved local host allowlist is server-owned state: web-tainted turns and
+        // model args cannot add entries; the manager's settings-loaded list wins.
+        if (body.browserPolicy) {
+          body.browserPolicy.localHostAllowlist = Array.from(
+            browserManager.getLocalHostAllowlist()
+          );
+        }
+
         const tool = String(body.tool ?? "");
         const toolArgs = body.args || {};
         const ownerKey =
@@ -912,6 +960,7 @@ export function createHostServer(options: HostServerOptions = {}) {
                     ? "Web-tainted host action requires explicit approval header (X-Host-Approval-Id)"
                     : "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
                 reason: gateReason,
+                approvalRequired: true,
                 ...(browserClassification
                   ? {
                       category: browserClassification.category,
@@ -1090,6 +1139,14 @@ export function createHostServer(options: HostServerOptions = {}) {
           return;
         }
 
+        // Owner-approved local host allowlist is server-owned state: web-tainted turns and
+        // model args cannot add entries; the manager's settings-loaded list wins.
+        if (body.browserPolicy) {
+          body.browserPolicy.localHostAllowlist = Array.from(
+            browserManager.getLocalHostAllowlist()
+          );
+        }
+
         const tool = String(body.tool ?? "");
         const toolArgs = body.args || {};
         const ownerKey =
@@ -1188,6 +1245,14 @@ export function createHostServer(options: HostServerOptions = {}) {
                     ? "Web-tainted host action requires explicit approval header (X-Host-Approval-Id)"
                     : "Destructive host action requires explicit approval header (X-Host-Approval-Id)",
                 reason: gateReason,
+                approvalRequired: true,
+                ...(browserClassification
+                  ? {
+                      category: browserClassification.category,
+                      targetDomain: browserClassification.targetDomain,
+                      targetUrl: browserClassification.targetUrl,
+                    }
+                  : {}),
               })
             );
             return;

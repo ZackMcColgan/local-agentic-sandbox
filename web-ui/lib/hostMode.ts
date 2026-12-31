@@ -38,6 +38,8 @@ import { detectProtocolLeak, validateFilePayload } from "./subagents/fileMutatio
 export interface BrowserPolicyPayload {
   allowedDomains?: string[];
   enforceAllowlist?: boolean;
+  /** Owner-approved local host allowlist ("host" / "host:port") from host-settings.json. */
+  localHostAllowlist?: readonly string[];
   allowDomainForSession?: boolean;
   threadId?: string;
   profileMode?: BrowserProfileMode;
@@ -134,6 +136,36 @@ const continuationBuffer = new Map<string, HostContinuationEntry>();
 
 // Strictly in-memory per-thread browser domain allowlist. Zero disk persistence.
 const threadBrowserAllowedDomains = new Map<string, Set<string>>();
+
+/**
+ * Owner-approved local host allowlist entries ("host" or "host:port"), read from
+ * host-settings.json (the approval card persists here; Settings UI revokes here).
+ * Model args can never populate this list — it is server/owner-owned configuration.
+ */
+export function getLocalHostAllowlistEntries(): readonly string[] {
+  try {
+    const settings = getHostSettings();
+    return Array.isArray(settings.localHostAllowlist) ? settings.localHostAllowlist : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Explicit loopback port allowlist (fixture/dev config) that pre-approves loopback
+ * host:port targets without an owner card. Populated from
+ * HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS; never from model tool args.
+ */
+export function getPreApprovedLoopbackPorts(): readonly number[] {
+  const raw = process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  const ports = new Set<number>();
+  for (const item of raw.split(/[,\s]+/)) {
+    const n = Number.parseInt(item, 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535) ports.add(n);
+  }
+  return Array.from(ports);
+}
 
 // Strictly in-memory per-turn remembered taint approvals for safe same-class mutations.
 interface TurnTaintGrant {
@@ -390,6 +422,14 @@ function computeApprovalCoalesceKey(
     metadata.taintClass
   ) {
     return `${threadKey}::cross_lane_taint::${metadata.taintClass}`;
+  }
+  if (metadata?.category === "local_host") {
+    const rawTarget =
+      metadata.targetDomain ||
+      (typeof metadata.targetUrl === "string" ? metadata.targetUrl : "") ||
+      (typeof args?.url === "string" ? args.url : "");
+    const domainKey = normalizeDomainHost(rawTarget) || "unknown";
+    return `${threadKey}::local_host::${domainKey}`;
   }
   const categoryKey = metadata?.category || "tool";
   return `${threadKey}::${categoryKey}::${tool}::${argsHash}`;

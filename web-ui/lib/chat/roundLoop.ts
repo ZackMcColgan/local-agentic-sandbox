@@ -121,6 +121,8 @@ import {
   getTurnTaintGrant,
   recordTurnTaintGrant,
   normalizeDomainHost,
+  getLocalHostAllowlistEntries,
+  getPreApprovedLoopbackPorts,
   seedThreadBrowserDomains,
   getThreadBrowserDomains,
   createPendingApproval,
@@ -2877,6 +2879,8 @@ export async function runChatTurn(
                 const browserCheck = classifyBrowserAction(toolName, toolArgs, {
                   allowedDomains: browserPolicy.allowedDomains,
                   enforceAllowlist,
+                  localHostAllowlist: getLocalHostAllowlistEntries(),
+                  preApprovedLocalHostPorts: getPreApprovedLoopbackPorts(),
                   refs: browserRefMeta,
                   currentUrl: currentBrowserUrl,
                   currentDomain: currentBrowserDomain,

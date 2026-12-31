@@ -33,7 +33,13 @@ import {
   MAX_IMAGE_READ_BYTES,
   parseImageDimensions,
 } from "./imageRead";
-import { BLOCKED_SSRF_CODE, parseAllowedLoopbackPorts, validateUrlForSsrf } from "./ssrfGuard";
+import {
+  BLOCKED_SSRF_CODE,
+  isLocalHostAllowed,
+  isPrivateOrLoopbackHost,
+  parseAllowedLoopbackPorts,
+  validateUrlForSsrf,
+} from "./ssrfGuard";
 
 export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 export const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
@@ -740,10 +746,17 @@ export interface WorkerPolicyOverride {
   profileMode?: BrowserProfileMode;
   headed?: boolean;
   dedicatedProfileDir?: string;
+  /**
+   * Owner-approved local host allowlist entries ("host" or "host:port").
+   * Populated by the manager from host-settings.json ONLY — never from model args.
+   */
+  localHostAllowlist?: readonly string[];
 }
 
 export interface BrowserWorkerConfig {
   allowLoopbackPorts?: number[];
+  /** Owner-approved local host allowlist from host-settings.json (never model args). */
+  localHostAllowlist?: readonly string[];
   playwrightPath?: string;
   downloadBaseDir?: string;
   sessionId?: string;
@@ -778,6 +791,7 @@ const LOGIN_WALL_PATH_PATTERN = /(?:^|\/)(?:login|signin|sign-in|log-in|oauth|au
 
 class BrowserWorkerRuntime {
   private readonly allowLoopbackPorts: number[];
+  private localHostAllowlist: readonly string[] = [];
   private readonly playwrightPath?: string;
   private downloadBaseDir: string;
   private sessionId: string;
@@ -822,6 +836,11 @@ class BrowserWorkerRuntime {
 
   constructor(config: BrowserWorkerConfig = {}) {
     this.allowLoopbackPorts = parseAllowedLoopbackPorts(config.allowLoopbackPorts);
+    if (Array.isArray(config.localHostAllowlist)) {
+      this.localHostAllowlist = config.localHostAllowlist
+        .map((e) => String(e).trim())
+        .filter(Boolean);
+    }
     this.playwrightPath = config.playwrightPath;
     this.downloadBaseDir = config.downloadBaseDir || defaultDownloadBaseDir();
     this.sessionId = config.sessionId || `session-${crypto.randomUUID().slice(0, 8)}`;
@@ -1328,6 +1347,11 @@ class BrowserWorkerRuntime {
     if (typeof policy.downloadDir === "string" && policy.downloadDir.trim()) {
       this.downloadBaseDir = policy.downloadDir.trim();
     }
+    if (Array.isArray(policy.localHostAllowlist)) {
+      this.localHostAllowlist = policy.localHostAllowlist
+        .map((e) => String(e).trim())
+        .filter(Boolean);
+    }
     if (!this.context) {
       if (policy.profileMode === "dedicated" || policy.profileMode === "ephemeral") {
         this.profileMode = policy.profileMode;
@@ -1356,6 +1380,26 @@ class BrowserWorkerRuntime {
   }
 
   private isNavigationDomainAllowed(targetUrl: string): boolean {
+    // Private/local hosts (loopback/RFC1918) are NOT granted by the domain
+    // allowlist — they require an explicit owner-approved allowlist entry.
+    const host = normalizeDomainHost(targetUrl);
+    if (host && isPrivateOrLoopbackHost(host)) {
+      let parsed: URL | null = null;
+      try {
+        parsed = new URL(targetUrl);
+      } catch {
+        return false;
+      }
+      const allowedByEntry = isLocalHostAllowed(parsed, this.localHostAllowlist);
+      const numericPort = parsed.port
+        ? Number.parseInt(parsed.port, 10)
+        : parsed.protocol === "https:"
+          ? 443
+          : 80;
+      const allowedByFixturePort =
+        Number.isInteger(numericPort) && this.allowLoopbackPorts.includes(numericPort);
+      if (!allowedByEntry && !allowedByFixturePort) return false;
+    }
     if (!this.enforceAllowlist && this.allowedDomains.size === 0) {
       return true;
     }
@@ -1439,6 +1483,7 @@ class BrowserWorkerRuntime {
 
       const verdict = await validateUrlForSsrf(reqUrl, {
         allowLoopbackPorts: this.allowLoopbackPorts,
+        localHostAllowlist: this.localHostAllowlist,
       });
       if (!verdict.allowed) {
         if (isMainFrameNav) {
@@ -1495,6 +1540,7 @@ class BrowserWorkerRuntime {
               }
               const redirectVerdict = await validateUrlForSsrf(redirectTarget, {
                 allowLoopbackPorts: this.allowLoopbackPorts,
+                localHostAllowlist: this.localHostAllowlist,
               });
               if (!redirectVerdict.allowed) {
                 if (isMainFrameNav) {
@@ -2583,6 +2629,7 @@ class BrowserWorkerRuntime {
 
     const ssrf = await validateUrlForSsrf(rawUrl, {
       allowLoopbackPorts: this.allowLoopbackPorts,
+      localHostAllowlist: this.localHostAllowlist,
     });
     if (!ssrf.allowed) {
       return {
@@ -2709,6 +2756,7 @@ class BrowserWorkerRuntime {
       const finalUrl = tab.page.url();
       const finalVerdict = await validateUrlForSsrf(finalUrl, {
         allowLoopbackPorts: this.allowLoopbackPorts,
+        localHostAllowlist: this.localHostAllowlist,
       });
       if (!finalVerdict.allowed) {
         return {
