@@ -30,6 +30,7 @@ import {
   type BrowserElementMetadata,
   type BrowserFormFieldSummary,
 } from "../../host-bridge/browserClassifier";
+import { withDefaultLocalHostAllowlist } from "../../host-bridge/ssrfGuard";
 import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
 import { getHostSettings, type BrowserProfileMode } from "./hostSettings";
 import { evaluateFileRestriction } from "./hostPathRestriction";
@@ -145,7 +146,8 @@ const threadBrowserAllowedDomains = new Map<string, Set<string>>();
 export function getLocalHostAllowlistEntries(): readonly string[] {
   try {
     const settings = getHostSettings();
-    return Array.isArray(settings.localHostAllowlist) ? settings.localHostAllowlist : [];
+    // Host-level approval: configured entries + seeded local hosts (192.168.50.254, localhost).
+    return withDefaultLocalHostAllowlist(settings.localHostAllowlist);
   } catch {
     return [];
   }

@@ -39,6 +39,7 @@ import {
   isPrivateOrLoopbackHost,
   parseAllowedLoopbackPorts,
   validateUrlForSsrf,
+  withDefaultLocalHostAllowlist,
 } from "./ssrfGuard";
 
 export const MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -837,9 +838,10 @@ class BrowserWorkerRuntime {
   constructor(config: BrowserWorkerConfig = {}) {
     this.allowLoopbackPorts = parseAllowedLoopbackPorts(config.allowLoopbackPorts);
     if (Array.isArray(config.localHostAllowlist)) {
-      this.localHostAllowlist = config.localHostAllowlist
-        .map((e) => String(e).trim())
-        .filter(Boolean);
+      // Host-level approval: normalize configured entries and keep seeded local hosts.
+      this.localHostAllowlist = withDefaultLocalHostAllowlist(config.localHostAllowlist);
+    } else {
+      this.localHostAllowlist = withDefaultLocalHostAllowlist([]);
     }
     this.playwrightPath = config.playwrightPath;
     this.downloadBaseDir = config.downloadBaseDir || defaultDownloadBaseDir();
@@ -1348,9 +1350,8 @@ class BrowserWorkerRuntime {
       this.downloadBaseDir = policy.downloadDir.trim();
     }
     if (Array.isArray(policy.localHostAllowlist)) {
-      this.localHostAllowlist = policy.localHostAllowlist
-        .map((e) => String(e).trim())
-        .filter(Boolean);
+      // Host-level approval: server-owned entries only (never model args).
+      this.localHostAllowlist = withDefaultLocalHostAllowlist(policy.localHostAllowlist);
     }
     if (!this.context) {
       if (policy.profileMode === "dedicated" || policy.profileMode === "ephemeral") {
