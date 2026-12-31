@@ -684,13 +684,21 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                         }
                       );
                       void sendEvent({ type: "token", content: event.payload.text });
+                    } else if (event.type === "error" && !roundAbortController.signal.aborted) {
+                      const errText =
+                        typeof event.payload.error === "string"
+                          ? event.payload.error
+                          : "Pi worker error";
+                      void sendEvent({
+                        ...(event as unknown as Record<string, unknown>),
+                        error: errText,
+                      });
                     } else if (
                       event.type === "approval" ||
                       event.type === "tool_start" ||
                       event.type === "tool_end" ||
                       event.type === "tool_error" ||
-                      event.type === "usage" ||
-                      (event.type === "error" && !roundAbortController.signal.aborted)
+                      event.type === "usage"
                     ) {
                       void sendEvent(event as unknown as Record<string, unknown>);
                     }
@@ -742,9 +750,15 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
             const thinkingDurationMs =
               thinkingStartMs !== null ? Math.max(0, Date.now() - thinkingStartMs) : undefined;
             const finalStatus =
-              finalResultStatus === "finished" || turnAbortController.signal.aborted === false
+              finalResultStatus === "finished" && !turnAbortController.signal.aborted
                 ? undefined
                 : ("incomplete" as const);
+            if (accumulatedText || accumulatedThinking) {
+              streamSnapshot.maybeWrite(finalContent, accumulatedThinking || undefined, undefined, {
+                force: true,
+                ...(thinkingSegments.length > 0 ? { thinkingSegments } : {}),
+              });
+            }
             const assistantMsg = {
               id: assistantMessageId,
               role: "assistant" as const,

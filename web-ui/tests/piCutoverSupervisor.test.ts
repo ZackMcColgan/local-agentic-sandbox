@@ -596,6 +596,7 @@ describe("PR-F Pi cutover supervisor", () => {
 
     try {
       let usageRounds = 0;
+      const loopEvents: Array<{ type: string; message: string }> = [];
       const result = await runPiHostTurn({
         runId: "r_multi_round",
         threadId: "t_multi_round",
@@ -612,6 +613,9 @@ describe("PR-F Pi cutover supervisor", () => {
           HOST_RUNNER_URL: hostUrl,
           HOST_RUNNER_SHARED_SECRET: "test-secret",
         },
+        onEvent: (ev) => {
+          loopEvents.push({ type: ev.type, message: ev.message });
+        },
         onUsage: () => {
           usageRounds += 1;
         },
@@ -619,6 +623,12 @@ describe("PR-F Pi cutover supervisor", () => {
 
       assert.equal(result.status, "finished");
       assert.equal(result.finalMessage, "Repo is clean and verified.");
+      assert.ok(
+        loopEvents.some(
+          (ev) => ev.type === "finished" && ev.message === "Repo is clean and verified."
+        ),
+        "run.settled must forward a finished AgentLoopEvent with finalMessage so streamEmitter completes"
+      );
       assert.equal(llmRequests.length, 2);
       assert.deepEqual(llmRequests[0].stream_options, { include_usage: true });
       assert.ok(Array.isArray(llmRequests[0].tools) && llmRequests[0].tools.length > 0);

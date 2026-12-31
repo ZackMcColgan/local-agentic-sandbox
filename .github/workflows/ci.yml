@@ -248,6 +248,11 @@ jobs:
         run: |
           npx playwright install chromium
 
+      - name: Build Pi Worker Bundle
+        run: |
+          node host-bridge/scripts/build-pi-worker.js
+          test -f host-bridge/dist/piWorker.cjs
+
       - name: Build Web UI
         working-directory: web-ui
         run: |
@@ -292,6 +297,11 @@ jobs:
         working-directory: web-ui
         run: |
           npx playwright install chromium
+
+      - name: Build Pi Worker Bundle
+        run: |
+          node host-bridge/scripts/build-pi-worker.js
+          test -f host-bridge/dist/piWorker.cjs
 
       - name: Build Web UI
         working-directory: web-ui

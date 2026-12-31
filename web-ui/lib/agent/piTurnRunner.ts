@@ -260,6 +260,14 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
     if (event.type === "run.settled") {
       settledStatus = event.status;
       settleError = event.error;
+      const loopEvent = harnessEventToAgentLoopEvent(event, turn + 1);
+      if (loopEvent) {
+        options.onEvent?.(
+          event.status === "completed" && finalMessage.trim().length > 0
+            ? { ...loopEvent, message: finalMessage.trim() }
+            : loopEvent
+        );
+      }
       return;
     }
     const loopEvent = harnessEventToAgentLoopEvent(event, turn + 1);
