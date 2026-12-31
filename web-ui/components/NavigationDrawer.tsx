@@ -1,21 +1,22 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Plus,
-  List,
-  Hammer,
   Columns3,
-  Wrench,
+  EyeOff,
   FileText,
-  Settings,
   FolderGit2,
   FolderTree,
-  X,
-  MessageSquare,
+  Hammer,
+  Layers,
+  List,
   MoreHorizontal,
+  Plus,
+  Search,
+  Settings,
   Trash2,
-  EyeOff,
+  Wrench,
+  X,
 } from "lucide-react";
 import { Thread } from "@/lib/threads/threadStore";
 import { deriveThreadDisplayTitle } from "../lib/chatUtils";
@@ -31,6 +32,8 @@ export type NavView =
   | "security"
   | "projects";
 
+type StatusFilter = "all" | "running" | "completed" | "blocked";
+
 interface NavigationDrawerProps {
   isOpen: boolean;
   onClose: () => void;
@@ -45,6 +48,73 @@ interface NavigationDrawerProps {
   onDeleteThread?: (threadId: string) => void;
   isLoadingThreads?: boolean;
   onOpenExplorer?: () => void;
+}
+
+/** Status dot tier per the approved flat mock: running amber, completed green, blocked red. */
+const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "running", label: "Running" },
+  { id: "completed", label: "Completed" },
+  { id: "blocked", label: "Blocked" },
+];
+
+const DAY_LABELS = { today: "Today", yesterday: "Yesterday" } as const;
+
+function isLiveThread(thread: Thread): boolean {
+  return (
+    thread.status === "running" ||
+    thread.status === "active" ||
+    thread.status === "paused" ||
+    (thread as { hasStreamingMessage?: boolean }).hasStreamingMessage === true ||
+    thread.liveness === "alive"
+  );
+}
+
+function statusDotClass(thread: Thread): string {
+  if (
+    thread.status === "blocked" ||
+    thread.status === "failed" ||
+    thread.status === "needs_input"
+  ) {
+    return "bg-rose-500";
+  }
+  if (isLiveThread(thread)) return "bg-amber-500";
+  if (thread.status === "completed") return "bg-emerald-500";
+  return "bg-zinc-600";
+}
+
+function statusDotLabel(thread: Thread): string {
+  if (thread.status === "blocked") return "Blocked";
+  if (thread.status === "failed" || thread.status === "needs_input") return "Needs input";
+  if (isLiveThread(thread)) return "Running";
+  if (thread.status === "completed") return "Completed";
+  return thread.status;
+}
+
+function matchesFilter(thread: Thread, filter: StatusFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "running") return isLiveThread(thread);
+  if (filter === "completed") return thread.status === "completed";
+  return (
+    thread.status === "blocked" || thread.status === "failed" || thread.status === "needs_input"
+  );
+}
+
+function dayKeyOf(iso: string | undefined): string {
+  const d = new Date(iso || "");
+  if (Number.isNaN(d.getTime())) return "unknown";
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function dayLabelOf(iso: string | undefined): string {
+  const d = new Date(iso || "");
+  if (Number.isNaN(d.getTime())) return "Earlier";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 86400000;
+  if (d.getTime() >= startOfToday) return DAY_LABELS.today;
+  if (d.getTime() >= startOfToday - dayMs) return DAY_LABELS.yesterday;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export function NavigationDrawer({
@@ -65,6 +135,11 @@ export function NavigationDrawer({
   const [actionSheetThread, setActionSheetThread] = useState<Thread | null>(null);
   const [confirmDeleteThread, setConfirmDeleteThread] = useState<Thread | null>(null);
   const [swipedThreadId, setSwipedThreadId] = useState<string | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
 
   const lastActiveElementRef = useRef<HTMLElement | null>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -75,6 +150,7 @@ export function NavigationDrawer({
   const confirmDialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const closeConfirmDialog = () => {
     setConfirmDeleteThread(null);
@@ -131,36 +207,10 @@ export function NavigationDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose, confirmDeleteThread, actionSheetThread]);
 
-  // Focus trap for confirm dialog
+  // Focus the search field as soon as the search affordance is opened
   useEffect(() => {
-    if (!confirmDeleteThread) return;
-    cancelBtnRef.current?.focus();
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && confirmDialogRef.current) {
-        const focusableElements = confirmDialogRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusableElements.length === 0) return;
-        const first = focusableElements[0];
-        const last = focusableElements[focusableElements.length - 1];
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [confirmDeleteThread]);
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
 
   const handleTouchStart = (thread: Thread, e: React.TouchEvent) => {
     didLongPressRef.current = false;
@@ -217,6 +267,47 @@ export function NavigationDrawer({
     touchStartThreadIdRef.current = null;
   };
 
+  const togglePin = (threadId: string) => {
+    setPinnedIds((prev) =>
+      prev.includes(threadId) ? prev.filter((id) => id !== threadId) : [...prev, threadId]
+    );
+  };
+
+  const visibleThreads = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase();
+    const filtered = threads.filter(
+      (thread) =>
+        matchesFilter(thread, statusFilter) &&
+        (needle ? (thread.title || "").toLowerCase().includes(needle) : true)
+    );
+    const byRecency = [...filtered].sort((a, b) => {
+      const at = Date.parse(a.updatedAt || a.createdAt || "");
+      const bt = Date.parse(b.updatedAt || b.createdAt || "");
+      if (Number.isFinite(at) && Number.isFinite(bt) && at !== bt) return bt - at;
+      return 0;
+    });
+    return [
+      ...byRecency.filter((t) => pinnedIds.includes(t.id)),
+      ...byRecency.filter((t) => !pinnedIds.includes(t.id)),
+    ];
+  }, [threads, searchQuery, statusFilter, pinnedIds]);
+
+  const dayGroups = useMemo(() => {
+    const groups: { key: string; label: string; threads: Thread[] }[] = [];
+    for (const thread of visibleThreads) {
+      const key = dayKeyOf(thread.updatedAt || thread.createdAt);
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) last.threads.push(thread);
+      else
+        groups.push({
+          key,
+          label: dayLabelOf(thread.updatedAt || thread.createdAt),
+          threads: [thread],
+        });
+    }
+    return groups;
+  }, [visibleThreads]);
+
   if (!isOpen) return null;
 
   const formatThreadTimestamp = (dateStr?: string) => {
@@ -237,33 +328,52 @@ export function NavigationDrawer({
     }
   };
 
+  const navRowClass = (isActive: boolean) =>
+    `w-full min-h-[44px] flex items-center gap-3.5 px-3 py-2 rounded-full text-sm transition-colors text-left ${
+      isActive
+        ? "bg-emerald-500/15 text-emerald-300 font-semibold"
+        : "text-zinc-100 font-medium hover:bg-white/[0.06]"
+    }`;
+
   return (
     <div className="fixed inset-0 z-50 flex animate-in fade-in duration-150">
       {/* Dimmed backdrop */}
       <div
         onClick={onClose}
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-black/60 transition-opacity"
         aria-hidden="true"
       />
 
-      {/* Drawer Surface - Mobile Menu */}
+      {/* Drawer Surface - flat OLED sheet */}
       <div
         data-testid="navigation-drawer"
         role="dialog"
         aria-modal="true"
         aria-label="Navigation Drawer"
-        className="relative w-72 sm:w-80 max-w-[88vw] h-full bg-stone-50 dark:bg-[#0e0e12] shadow-2xl rounded-r-3xl flex flex-col py-5 px-3.5 z-50 border-r border-stone-200/90 dark:border-white/[0.10] transition-transform animate-in slide-in-from-left duration-200"
+        className="relative w-72 sm:w-80 max-w-[88vw] h-full bg-white dark:bg-black flex flex-col py-5 px-3 z-50 border-r border-zinc-200 dark:border-white/[0.08] transition-transform animate-in slide-in-from-left duration-200"
       >
-        {/* Top Header: Neutral Menu title + Close (X) button */}
-        <div className="flex items-center justify-between px-2 pb-4 shrink-0">
-          <span className="text-sm font-semibold tracking-tight text-stone-900 dark:text-stone-100">
+        {/* Header: title + search + close */}
+        <div className="flex items-center gap-1 px-2 pb-3 shrink-0">
+          <span className="flex-1 text-base font-semibold tracking-tight text-zinc-100 dark:text-zinc-100">
             Menu
           </span>
 
           <button
             type="button"
+            data-testid="drawer-search-toggle"
+            onClick={() => setSearchOpen((v) => !v)}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+            title="Search sessions"
+            aria-label="Search sessions"
+            aria-pressed={searchOpen}
+          >
+            <Search className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-600 hover:text-stone-900 dark:text-zinc-400 dark:hover:text-stone-100 hover:bg-stone-200/70 dark:hover:bg-white/[0.08] transition-colors"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center p-2 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
             title="Close drawer"
             aria-label="Close drawer"
           >
@@ -271,41 +381,23 @@ export function NavigationDrawer({
           </button>
         </div>
 
-        {/* 1. Prominent New Session Action */}
-        <div className="px-1 pb-3 shrink-0 space-y-2">
-          <button
-            type="button"
-            onClick={() => {
-              onNewSession();
-              onClose();
-            }}
-            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 active:scale-[0.98] text-white dark:text-black font-semibold text-sm shadow-sm transition-all"
-            title="New session"
-            aria-label="New session"
-          >
-            <Plus className="h-5 w-5 stroke-[2.5]" />
-            <span>New session</span>
-          </button>
-          {onNewTempSession && (
-            <button
-              type="button"
-              data-testid="new-temp-thread-btn"
-              onClick={() => {
-                onNewTempSession();
-                onClose();
-              }}
-              className="w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-2xl border border-dashed border-stone-400 dark:border-zinc-600 text-stone-800 dark:text-zinc-200 hover:bg-stone-200/60 dark:hover:bg-zinc-800 font-semibold text-xs transition-colors"
-              title="Start a temporary chat that is never saved"
-              aria-label="New temporary chat"
-            >
-              <EyeOff className="h-4 w-4 shrink-0" />
-              <span>Temporary chat</span>
-            </button>
-          )}
-        </div>
+        {searchOpen && (
+          <div className="px-2 pb-3 shrink-0">
+            <input
+              ref={searchInputRef}
+              type="search"
+              data-testid="drawer-search-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search all sessions"
+              aria-label="Search all sessions"
+              className="w-full min-h-[44px] px-3 rounded-full bg-black text-zinc-100 text-sm placeholder:text-zinc-600 border border-white/[0.10] focus:outline-none focus:border-emerald-500/60"
+            />
+          </div>
+        )}
 
-        {/* 2. Destinations Hub */}
-        <nav aria-label="Main Navigation" className="space-y-1 px-1 shrink-0">
+        {/* Nav rows - flat icon rows, no boxes */}
+        <nav aria-label="Main Navigation" className="space-y-0.5 px-1 shrink-0">
           {/* Destination: Sessions */}
           <button
             type="button"
@@ -313,31 +405,11 @@ export function NavigationDrawer({
               onNavigate("sessions");
               onClose();
             }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "sessions" || activeView === "thread"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
+            aria-current={activeView === "sessions" || activeView === "thread" ? "page" : undefined}
+            className={navRowClass(activeView === "sessions" || activeView === "thread")}
           >
             <List className="h-5 w-5 shrink-0" />
             <span>Sessions</span>
-          </button>
-
-          {/* Destination: Builds */}
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate("builds");
-              onClose();
-            }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "builds"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
-          >
-            <Hammer className="h-5 w-5 shrink-0 opacity-80" />
-            <span>Builds</span>
           </button>
 
           {/* Destination: Board */}
@@ -347,265 +419,343 @@ export function NavigationDrawer({
               onNavigate("board");
               onClose();
             }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "board"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
+            aria-current={activeView === "board" ? "page" : undefined}
+            className={navRowClass(activeView === "board")}
           >
-            <Columns3 className="h-5 w-5 shrink-0 opacity-80" />
+            <Columns3 className="h-5 w-5 shrink-0" />
             <span>Board</span>
+          </button>
+
+          {/* Destination: Builds */}
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate("builds");
+              onClose();
+            }}
+            aria-current={activeView === "builds" ? "page" : undefined}
+            className={navRowClass(activeView === "builds")}
+          >
+            <Hammer className="h-5 w-5 shrink-0" />
+            <span>Builds</span>
           </button>
 
           {/* Destination: Projects & Folders */}
           <button
             type="button"
+            title="Projects &amp; Folders"
+            aria-label="Projects &amp; Folders"
             onClick={() => {
               onNavigate("projects");
               onClose();
             }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "projects"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
+            aria-current={activeView === "projects" ? "page" : undefined}
+            className={navRowClass(activeView === "projects")}
           >
-            <FolderGit2 className="h-5 w-5 shrink-0 opacity-80" />
-            <span>Projects &amp; Folders</span>
+            <FolderGit2 className="h-5 w-5 shrink-0" />
+            <span>Projects</span>
           </button>
 
-          {/* Destination: File Explorer */}
-          {onOpenExplorer && (
+          {/* Destination: Files */}
+          <button
+            type="button"
+            data-testid="explorer-drawer-entry"
+            title="Files"
+            onClick={() => {
+              if (onOpenExplorer) onOpenExplorer();
+              else onNavigate("projects");
+              onClose();
+            }}
+            className={navRowClass(false)}
+          >
+            <FolderTree className="h-5 w-5 shrink-0" />
+            <span>Files</span>
+          </button>
+
+          {/* Destination group: More (Skills, Morning report) */}
+          <button
+            type="button"
+            data-testid="drawer-more-toggle"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            className={navRowClass(
+              activeView === "skills" || activeView === "morning-report" || moreOpen
+            )}
+          >
+            <Layers className="h-5 w-5 shrink-0" />
+            <span>More</span>
+          </button>
+
+          <div className={moreOpen ? "block space-y-0.5 pl-6" : "hidden space-y-0.5 pl-6"}>
             <button
               type="button"
-              data-testid="explorer-drawer-entry"
               onClick={() => {
-                onOpenExplorer();
+                onNavigate("skills");
                 onClose();
               }}
-              className="w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
+              className={navRowClass(activeView === "skills")}
             >
-              <FolderTree className="h-5 w-5 shrink-0 opacity-80" />
-              <span>File Explorer</span>
-            </button>
-          )}
-
-          {/* Destination: Skills with pending badge */}
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate("skills");
-              onClose();
-            }}
-            className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "skills"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
-          >
-            <div className="flex items-center gap-3.5 min-w-0">
-              <Wrench className="h-5 w-5 shrink-0 opacity-80" />
+              <Wrench className="h-4 w-4 shrink-0" />
               <span>Skills</span>
-            </div>
-            {pendingSkillsCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-900 dark:text-emerald-300 font-bold text-[11px] shrink-0 border border-emerald-300/60 dark:border-emerald-500/30 tabular-nums">
-                {`${pendingSkillsCount} pending`}
-              </span>
-            )}
-          </button>
-
-          {/* Destination: Morning report */}
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate("morning-report");
-              onClose();
-            }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "morning-report"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
-          >
-            <FileText className="h-5 w-5 shrink-0 opacity-80" />
-            <span>Morning report</span>
-          </button>
+              {pendingSkillsCount > 0 && (
+                <span className="ml-auto px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-bold text-[11px] tabular-nums">
+                  {`${pendingSkillsCount} pending`}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate("morning-report");
+                onClose();
+              }}
+              className={navRowClass(activeView === "morning-report")}
+            >
+              <FileText className="h-4 w-4 shrink-0" />
+              <span>Morning report</span>
+            </button>
+          </div>
         </nav>
 
-        {/* 3. Sessions List (Recents-style section) */}
-        <div className="pt-4 pb-1 px-3 flex items-center justify-between text-[10px] font-semibold text-zinc-600 dark:text-zinc-400 uppercase tracking-[0.1em] shrink-0">
-          <span>Recents</span>
-          {threads.length > 0 && (
-            <span className="text-[11px] font-mono tabular-nums text-zinc-600 dark:text-zinc-400 font-normal">
-              {threads.length}
-            </span>
-          )}
+        {/* Recents header: All + status filters */}
+        <div className="pt-4 pb-1.5 px-2 flex items-center gap-2 shrink-0">
+          <span className="text-[11px] font-semibold text-zinc-100 dark:text-zinc-100 uppercase tracking-[0.1em]">
+            Recents
+          </span>
+          {STATUS_FILTERS.map((filter) => (
+            <button
+              key={filter.id}
+              type="button"
+              data-testid={`drawer-filter-${filter.id}`}
+              onClick={() => setStatusFilter(filter.id)}
+              aria-pressed={statusFilter === filter.id}
+              className={`px-2 py-1 rounded-full text-[11px] transition-colors ${
+                statusFilter === filter.id
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
+                  : "text-zinc-500 dark:text-zinc-400 hover:bg-white/[0.06]"
+              }`}
+            >
+              {filter.label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 px-1 pt-1 pb-4">
+        {/* Sessions list - dense flat rows */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-1 pb-3">
           {isLoadingThreads && threads.length === 0 ? (
-            <div className="space-y-2 px-1 py-1" aria-label="Loading sessions">
+            <div className="space-y-1 px-2 py-1" aria-label="Loading sessions">
               {[0, 1, 2].map((i) => (
                 <div
                   key={i}
-                  className="h-12 rounded-2xl bg-stone-200/60 dark:bg-[#15151b] animate-pulse border border-stone-200 dark:border-white/[0.08]"
+                  className="h-10 rounded-full bg-zinc-200/60 dark:bg-white/[0.06] animate-pulse"
                 />
               ))}
             </div>
-          ) : threads.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-zinc-600 dark:text-zinc-400">
+          ) : visibleThreads.length === 0 ? (
+            <div className="px-3 py-6 text-center text-xs text-zinc-500 dark:text-zinc-400">
               No recent sessions
             </div>
           ) : (
-            threads.map((thread) => {
-              const isSelected = thread.id === selectedThreadId;
-              const timeLabel = formatThreadTimestamp(thread.updatedAt || thread.createdAt);
-              return (
-                <div
-                  key={thread.id}
-                  data-testid={`thread-row-${thread.id}`}
-                  aria-label={`Session: ${thread.title || "Untitled session"}`}
-                  onTouchStart={(e) => handleTouchStart(thread, e)}
-                  onTouchMove={handleTouchMove}
-                  onTouchEnd={handleTouchEnd}
-                  onTouchCancel={handleTouchEnd}
-                  className={`group relative overflow-hidden rounded-2xl text-xs transition-all min-h-[44px] bg-white dark:bg-[#15151b] surface-card border ${
-                    isSelected
-                      ? "text-emerald-900 dark:text-emerald-200 font-semibold border-emerald-500/60 dark:border-emerald-500/50"
-                      : "text-stone-700 dark:text-stone-200 border-stone-200/90 dark:border-white/[0.08] hover:border-stone-300 dark:hover:border-white/[0.16]"
-                  }`}
-                >
-                  {onDeleteThread && swipedThreadId === thread.id && (
-                    <button
-                      type="button"
-                      data-testid={`swipe-delete-btn-${thread.id}`}
-                      aria-label={`Delete session ${thread.title || "session"}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        lastActiveElementRef.current = e.currentTarget;
-                        setSwipedThreadId(null);
-                        setConfirmDeleteThread(thread);
-                      }}
-                      className="absolute inset-y-0 right-0 z-10 min-w-[76px] px-3 flex flex-col items-center justify-center gap-0.5 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
+            dayGroups.map((group) => (
+              <div key={group.key} className="pb-1">
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-500 dark:text-zinc-500">
+                  {group.label}
+                </div>
+                {group.threads.map((thread) => {
+                  const isSelected = thread.id === selectedThreadId;
+                  const isPinned = pinnedIds.includes(thread.id);
+                  const timeLabel = formatThreadTimestamp(thread.updatedAt || thread.createdAt);
+                  return (
+                    <div
+                      key={thread.id}
+                      data-testid={`thread-row-${thread.id}`}
+                      aria-label={`Session: ${thread.title || "Untitled session"}`}
+                      onTouchStart={(e) => handleTouchStart(thread, e)}
+                      onTouchMove={handleTouchMove}
+                      onTouchEnd={handleTouchEnd}
+                      onTouchCancel={handleTouchEnd}
+                      className="group relative overflow-hidden text-xs transition-colors"
                     >
-                      <Trash2 className="h-4 w-4" />
-                      <span>Delete</span>
-                    </button>
-                  )}
-                  <div
-                    className={`flex items-center justify-between px-3.5 py-3 transition-transform duration-150 ${
-                      onDeleteThread && swipedThreadId === thread.id ? "-translate-x-[76px]" : ""
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        if (didLongPressRef.current) {
-                          didLongPressRef.current = false;
-                          return;
-                        }
-                        if (didSwipeRef.current) {
-                          didSwipeRef.current = false;
-                          return;
-                        }
-                        if (swipedThreadId === thread.id) {
-                          setSwipedThreadId(null);
-                          return;
-                        }
-                        if (onSelectThread) onSelectThread(thread.id);
-                        onClose();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Delete" || e.key === "Backspace") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          lastActiveElementRef.current = e.currentTarget;
-                          setConfirmDeleteThread(thread);
-                        }
-                      }}
-                      className="flex-1 min-w-0 text-left flex flex-col gap-0.5 focus:outline-none"
-                      title={thread.title}
-                    >
-                      <span className="line-clamp-2 break-words text-[13.5px] font-semibold">
-                        {deriveThreadDisplayTitle(thread.title)}
-                      </span>
-                      {(thread as { matchSnippet?: string }).matchSnippet && (
-                        <span className="text-[11px] leading-snug truncate text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded">
-                          {(thread as { matchSnippet?: string }).matchSnippet}
-                        </span>
-                      )}
-                      {timeLabel && (
-                        <span className="text-[10px] text-zinc-600 dark:text-zinc-400 font-mono tabular-nums">
-                          {timeLabel}
-                        </span>
-                      )}
-                    </button>
-                    <div className="flex items-center gap-1 shrink-0 ml-1.5">
-                      {(thread.status === "running" ||
-                        thread.status === "active" ||
-                        (thread as { hasStreamingMessage?: boolean }).hasStreamingMessage ||
-                        thread.liveness === "alive") && (
-                        <span
-                          data-testid="drawer-thread-live-dot"
-                          className="h-2 w-2 rounded-full bg-emerald-500 shrink-0 animate-pulse"
-                          title="Live"
-                        />
-                      )}
                       {onDeleteThread && (
                         <button
                           type="button"
-                          data-testid="thread-overflow-btn"
-                          aria-label={`Session options for ${thread.title || "session"}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            lastActiveElementRef.current = e.currentTarget;
-                            setActionSheetThread(thread);
+                          data-testid={`swipe-delete-btn-${thread.id}`}
+                          onClick={() => {
+                            setSwipedThreadId(null);
+                            setConfirmDeleteThread(thread);
                           }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.stopPropagation();
-                              e.preventDefault();
-                              lastActiveElementRef.current = e.currentTarget;
-                              setActionSheetThread(thread);
-                            }
-                          }}
-                          className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-xl text-stone-600 dark:text-stone-400 hover:text-stone-900 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-white/[0.08] transition-colors"
-                          title="Session actions"
+                          className="absolute inset-y-0 right-0 z-10 min-w-[76px] px-3 flex items-center justify-center gap-1 bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
                         >
-                          <MoreHorizontal className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" />
+                          <span>Delete</span>
                         </button>
                       )}
+                      <div
+                        className={`flex items-center gap-2 min-h-[44px] px-2 rounded-full transition-transform duration-150 ${
+                          onDeleteThread && swipedThreadId === thread.id
+                            ? "-translate-x-[76px]"
+                            : ""
+                        } ${isSelected ? "bg-emerald-500/10" : "hover:bg-white/[0.05]"}`}
+                      >
+                        <span
+                          data-testid={`drawer-thread-status-dot-${thread.id}`}
+                          className={`h-2 w-2 rounded-full shrink-0 ${statusDotClass(thread)}`}
+                          title={statusDotLabel(thread)}
+                          aria-label={statusDotLabel(thread)}
+                        />
+                        <button
+                          type="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            if (didLongPressRef.current) {
+                              didLongPressRef.current = false;
+                              return;
+                            }
+                            if (didSwipeRef.current) {
+                              didSwipeRef.current = false;
+                              return;
+                            }
+                            if (swipedThreadId === thread.id) {
+                              setSwipedThreadId(null);
+                              return;
+                            }
+                            if (onSelectThread) onSelectThread(thread.id);
+                            onClose();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Delete" || e.key === "Backspace") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              lastActiveElementRef.current = e.currentTarget;
+                              setConfirmDeleteThread(thread);
+                            }
+                          }}
+                          className="flex-1 min-w-0 text-left flex items-center gap-2 py-2 focus:outline-none"
+                          title={thread.title}
+                        >
+                          <span
+                            className={`break-words text-[13px] ${
+                              isSelected
+                                ? "text-emerald-900 dark:text-emerald-300 font-semibold"
+                                : "text-zinc-100"
+                            }`}
+                          >
+                            {deriveThreadDisplayTitle(thread.title)}
+                          </span>
+                          {isLiveThread(thread) && (
+                            <span
+                              data-testid="drawer-thread-live-dot"
+                              className="h-2 w-2 rounded-full bg-amber-500 shrink-0 animate-pulse"
+                              title="Live"
+                            />
+                          )}
+                          {timeLabel && (
+                            <span className="ml-auto shrink-0 text-[10px] text-zinc-500 font-mono tabular-nums">
+                              {timeLabel}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`thread-pin-toggle-${thread.id}`}
+                          aria-pressed={isPinned}
+                          aria-label={`${isPinned ? "Unpin" : "Pin"} ${thread.title || "session"}`}
+                          title={isPinned ? "Unpin session" : "Pin session"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePin(thread.id);
+                          }}
+                          className={`min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full border transition-colors ${
+                            isPinned
+                              ? "border-emerald-500/60 text-emerald-400"
+                              : "border-white/[0.12] text-zinc-500 hover:text-zinc-100"
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            className="h-4 w-4"
+                          >
+                            <path d="M12 17v5" />
+                            <path d="M9 3h6l-1 6 3 3v3H7v-3l3-3-1-6Z" />
+                          </svg>
+                        </button>
+                        {onDeleteThread && (
+                          <button
+                            type="button"
+                            data-testid={`thread-overflow-btn`}
+                            aria-label={`Session options for ${thread.title || "session"}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              lastActiveElementRef.current = e.currentTarget;
+                              setActionSheetThread(thread);
+                            }}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1.5 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                            title="Session actions"
+                          >
+                            <MoreHorizontal className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })
+                  );
+                })}
+              </div>
+            ))
           )}
         </div>
 
-        {/* 4. Settings Pinned at Bottom */}
-        <div className="pt-2 border-t border-stone-200/80 dark:border-white/[0.08] px-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              onNavigate("settings");
-              onClose();
-            }}
-            className={`w-full min-h-[44px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm transition-all text-left ${
-              activeView === "settings"
-                ? "bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-900 dark:text-emerald-300 font-semibold border border-emerald-300/80 dark:border-emerald-500/35"
-                : "text-stone-700 dark:text-stone-200 hover:bg-stone-200/60 dark:hover:bg-white/[0.06] font-medium border border-transparent"
-            }`}
-          >
-            <Settings className="h-5 w-5 shrink-0 opacity-80" />
-            <span>Settings</span>
-          </button>
+        {/* Bottom: settings gear circle, New pill FAB, temporary chat icon */}
+        <div className="relative pt-2 border-t border-zinc-200 dark:border-white/[0.08] px-1 shrink-0">
+          <div className="flex items-center justify-between pt-2 pb-3">
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate("settings");
+                onClose();
+              }}
+              className="h-11 w-11 flex items-center justify-center rounded-full border border-white/[0.12] text-zinc-100 hover:text-emerald-300 hover:border-emerald-500/50 transition-colors"
+              title="Settings"
+              aria-label="Settings"
+            >
+              <Settings className="h-5 w-5" />
+              <span className="sr-only">Settings</span>
+            </button>
 
-          {/* Footer info */}
-          <div className="pt-2 pb-1 px-3 text-[11px] text-zinc-600 dark:text-zinc-400 font-mono">
-            Local Agentic Sandbox
+            <button
+              type="button"
+              onClick={() => {
+                onNewSession();
+                onClose();
+              }}
+              className="h-11 px-5 flex items-center gap-2 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-black font-semibold text-sm shadow-sm transition-all"
+              title="New session"
+              aria-label="New session"
+            >
+              <Plus className="h-4 w-4 stroke-[2.5]" />
+              <span>New</span>
+            </button>
           </div>
+
+          {onNewTempSession && (
+            <div className="flex justify-end pb-3">
+              <button
+                type="button"
+                data-testid="new-temp-thread-btn"
+                onClick={() => {
+                  onNewTempSession();
+                  onClose();
+                }}
+                className="h-11 w-11 flex items-center justify-center rounded-full border border-white/[0.12] text-zinc-100 hover:text-emerald-300 hover:border-emerald-500/50 transition-colors"
+                title="Start a temporary chat that is never saved"
+                aria-label="New temporary chat"
+              >
+                <EyeOff className="h-5 w-5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -613,73 +763,67 @@ export function NavigationDrawer({
       {actionSheetThread && (
         <div
           data-testid="thread-action-sheet"
-          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-[60] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
           onClick={() => {
             setActionSheetThread(null);
             lastActiveElementRef.current?.focus();
           }}
         >
           <div
-            className="w-full sm:max-w-md bg-white dark:bg-zinc-900 border-t sm:border border-slate-200 dark:border-zinc-800 rounded-t-3xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 space-y-4 animate-in slide-in-from-bottom duration-200"
+            className="w-full sm:max-w-md bg-white dark:bg-black border-t sm:border border-zinc-200 dark:border-white/[0.10] rounded-t-3xl sm:rounded-3xl shadow-2xl p-4 sm:p-6 space-y-4 animate-in slide-in-from-bottom duration-200"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words leading-snug pr-2">
-                {actionSheetThread.title || "Session Options"}
+              <h3 className="text-sm font-bold text-zinc-100 break-words leading-snug pr-2">
+                {actionSheetThread.title}
               </h3>
               <button
                 type="button"
                 data-testid="action-sheet-close-btn"
-                onClick={() => {
-                  setActionSheetThread(null);
-                  lastActiveElementRef.current?.focus();
-                }}
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1 rounded-full text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
-                aria-label="Close action sheet"
+                onClick={() => setActionSheetThread(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center p-1 rounded-full text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08]"
+                title="Close"
+                aria-label="Close session actions"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+
             <div className="space-y-2">
-              {onSelectThread && (
-                <button
-                  type="button"
-                  data-testid="action-sheet-open-btn"
-                  onClick={() => {
-                    const target = actionSheetThread;
-                    setActionSheetThread(null);
-                    onSelectThread(target.id);
-                    onClose();
-                  }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-semibold text-sm hover:bg-emerald-500/25 transition-colors"
-                >
-                  <MessageSquare className="h-4 w-4" />
-                  <span>Open session</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="action-sheet-open-btn"
+                onClick={() => {
+                  if (onSelectThread) onSelectThread(actionSheetThread.id);
+                  setActionSheetThread(null);
+                  onClose();
+                }}
+                className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-3 rounded-full bg-emerald-500/15 text-emerald-300 font-semibold text-sm hover:bg-emerald-500/25 transition-colors"
+              >
+                <List className="h-4 w-4" />
+                <span>Open session</span>
+              </button>
+
               {onDeleteThread && (
                 <button
                   type="button"
                   data-testid="action-sheet-delete-btn"
                   onClick={() => {
-                    const target = actionSheetThread;
+                    setConfirmDeleteThread(actionSheetThread);
                     setActionSheetThread(null);
-                    setConfirmDeleteThread(target);
                   }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 font-semibold text-sm hover:bg-rose-100 dark:hover:bg-rose-950/70 transition-colors"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-3 rounded-full bg-rose-500/10 text-rose-500 font-semibold text-sm hover:bg-rose-500/20 transition-colors"
                 >
                   <Trash2 className="h-4 w-4" />
                   <span>Delete session</span>
                 </button>
               )}
+
               <button
                 type="button"
                 data-testid="action-sheet-cancel-btn"
-                onClick={() => {
-                  setActionSheetThread(null);
-                  lastActiveElementRef.current?.focus();
-                }}
-                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-zinc-800 text-slate-700 dark:text-zinc-300 font-medium text-xs hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors"
+                onClick={() => setActionSheetThread(null)}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-full border border-zinc-200 dark:border-white/[0.10] text-zinc-100 font-medium text-xs hover:bg-white/[0.06] transition-colors"
               >
                 Cancel
               </button>
@@ -688,41 +832,30 @@ export function NavigationDrawer({
         </div>
       )}
 
-      {/* ONE Confirm Dialog for Permanent Deletion */}
       {confirmDeleteThread && (
         <div
           data-testid="thread-delete-dialog"
-          role="dialog"
+          role="alertdialog"
           aria-modal="true"
-          aria-labelledby="confirm-delete-drawer-title"
-          ref={confirmDialogRef}
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4 animate-in fade-in duration-150"
           onClick={() => closeConfirmDialog()}
         >
           <div
-            className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-3xl shadow-2xl p-6 space-y-4 animate-in zoom-in-95 duration-150"
+            ref={confirmDialogRef}
+            className="w-full max-w-md bg-white dark:bg-black border border-zinc-200 dark:border-white/[0.10] rounded-3xl shadow-2xl p-6 space-y-4 animate-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
+              <div className="p-2.5 rounded-full bg-rose-500/10 text-rose-500 shrink-0">
                 <Trash2 className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3
-                  id="confirm-delete-drawer-title"
-                  className="text-base font-bold text-slate-900 dark:text-zinc-100 line-clamp-2"
-                >
-                  Delete &ldquo;{confirmDeleteThread.title || "Untitled session"}&rdquo;?
+                <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100 line-clamp-2">
+                  {deriveThreadDisplayTitle(confirmDeleteThread.title)}
                 </h3>
-                <p className="mt-1.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-                  This action is permanent and cannot be undone.{" "}
-                  {confirmDeleteThread.taskId &&
-                  (confirmDeleteThread.id === `thread-${confirmDeleteThread.taskId}` ||
-                    confirmDeleteThread.id.startsWith("thread-task-"))
-                    ? "All messages and the task checkpoint for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."
-                    : confirmDeleteThread.taskId
-                      ? "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries. The task checkpoint is retained and the task will be marked cancelled."
-                      : "All messages for this session will be removed, along with its transcript, traces, attachments, and browser-ops entries."}
+                <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Deleting removes this session&apos;s transcript, traces, attachments, and
+                  browser-ops entries.
                 </p>
               </div>
             </div>
@@ -733,7 +866,7 @@ export function NavigationDrawer({
                 ref={cancelBtnRef}
                 data-testid="cancel-delete-btn"
                 onClick={() => closeConfirmDialog()}
-                className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-700 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-800 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors"
+                className="min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold text-zinc-100 bg-white/[0.06] hover:bg-white/[0.12] transition-colors"
               >
                 Cancel
               </button>
@@ -747,7 +880,7 @@ export function NavigationDrawer({
                   }
                   closeConfirmDialog();
                 }}
-                className="min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 shadow-sm transition-colors"
+                className="min-h-[44px] px-4 py-2 rounded-full text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 shadow-sm transition-colors"
               >
                 Delete
               </button>
