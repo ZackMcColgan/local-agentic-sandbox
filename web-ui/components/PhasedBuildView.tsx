@@ -662,7 +662,7 @@ export const PhasedBuildView = React.memo(function PhasedBuildView({
                 : chip.tone === "error"
                   ? "bg-rose-50 border-rose-300 text-rose-800 dark:bg-rose-950/40 dark:border-rose-500/40 dark:text-rose-300"
                   : chip.tone === "warning"
-                    ? "bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/40 dark:border-amber-500/40 dark:text-amber-300"
+                    ? "bg-zinc-100 border-zinc-400 text-zinc-900 dark:bg-[#0e0e12] dark:border-zinc-600 dark:text-zinc-200"
                     : "bg-stone-100 border-stone-300 text-stone-800 dark:bg-[#0e0e12] dark:border-zinc-700 dark:text-zinc-200";
 
             if (chip.href) {

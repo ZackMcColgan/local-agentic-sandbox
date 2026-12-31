@@ -7,7 +7,7 @@ import { setupStubbedEngineRoutes } from "./helpers/mockEngine";
 const SAMPLE_VISUAL_GATE_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAYAAAC9vt6cAAAAJ0lEQVR42mNgYGD4z0AEYBxVSF+FNAZGRkZGBhK1M9DVIaMb4QIAx9cC8f22f5gAAAAASUVORK5CYII=";
 
-const SHOTS_DIR = "C:/Users/zackm/briefs/sandbox-ui-pr4-20261231/shots";
+const SHOTS_DIR = path.resolve(__dirname, "..", "..", "test-results", "phased-build-view-shots");
 
 function build250CallTraces() {
   const baseMs = Date.now() - 180_000;
