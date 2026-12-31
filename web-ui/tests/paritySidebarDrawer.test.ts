@@ -93,7 +93,10 @@ describe("parity PR3 — session cards (#15151b, rounded-2xl, mono meta, status 
 describe("parity PR3 — drawer rows + rail (secondary surfaces)", () => {
   it("drawer session rows are dense flat rows with wrapping titles", () => {
     const row = segment(drawer, "data-testid={`thread-row-", 1800);
-    assert.ok(row.includes("min-h-[44px]"), "drawer rows keep the 44px touch target");
+    assert.ok(
+      row.includes("min-h-[48px]"),
+      "drawer rows use dense 48px height (>= 44px touch target)"
+    );
     assert.ok(row.includes("overflow-hidden"), "drawer rows clip the swipe-delete affordance");
     const title = around(drawer, "title={thread.title}", 60, 520);
     assert.ok(!title.includes("truncate"), "row titles are not single-line truncated");

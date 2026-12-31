@@ -610,10 +610,16 @@ const MAPPING_RULES: MappingRule[] = [
     match: (p) =>
       p.includes("uiuxCheckthroughFixes2.test.ts") ||
       p.includes("flatMenuSpec.test.ts") ||
+      p.includes("flatMenuDrawer.spec.ts") ||
+      p.includes("lib/threads/virtualList.ts") ||
       p.includes("ChatStream.tsx") ||
       p.includes("BoardView.tsx") ||
       p.includes("NavigationDrawer.tsx"),
-    tests: ["tests/uiuxCheckthroughFixes2.test.ts", "tests/flatMenuSpec.test.ts"],
+    tests: [
+      "tests/uiuxCheckthroughFixes2.test.ts",
+      "tests/flatMenuSpec.test.ts",
+      "tests/e2e/flatMenuDrawer.spec.ts",
+    ],
   },
   {
     match: (p) =>

@@ -25,17 +25,19 @@ test.describe("Real User Interaction Flows @chaos", () => {
       // 2. Verify top-level destinations render (Skills / Morning report sit
       //    inside the collapsed "More" group in the flat design and are checked
       //    after expanding it below).
-      const destinations = ["Sessions", "Builds", "Projects", "Settings"];
+      const destinations = ["Sessions", "Builds", "Projects"];
 
       for (const dest of destinations) {
         await expect(drawer.locator(`button:has-text("${dest}")`)).toBeVisible();
       }
-      // Skills + Morning report live inside the collapsed "More" group in the
-      // flat design; open it so the destination rows are visible.
+      await expect(drawer.locator('button[title="Settings"]')).toBeVisible();
+      // Skills, Morning report, and Settings live inside the collapsed "More"
+      // group in the flat design; open it so the destination rows are visible.
       await drawer.locator('[data-testid="drawer-more-toggle"]').first().click();
       for (const dest of ["Skills", "Morning report"]) {
         await expect(drawer.locator(`button:has-text("${dest}")`)).toBeVisible();
       }
+      await expect(drawer.getByTestId("drawer-more-settings-item")).toBeVisible();
 
       // 3. Navigate to Builds and back
       await drawer.locator('button:has-text("Builds")').click();
