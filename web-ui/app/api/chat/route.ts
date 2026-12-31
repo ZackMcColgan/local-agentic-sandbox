@@ -43,10 +43,9 @@ import {
   createSseEventWriter,
   buildAbortedAssistantMessage,
   registerTurnSettledPromise,
-  runChatTurn,
   type RunChatTurnDeps,
 } from "@/lib/chat/turnEngine";
-import { runPiChatTurn, isPiRoute } from "@/lib/chat/piChatBridge";
+import { runPiChatTurn } from "@/lib/chat/piChatBridge";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
 
 const getLlmBaseUrl = () =>
@@ -468,7 +467,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
     let runTurnStarted = false;
     let runTurnFinallyRan = false;
 
-    const deps: RunChatTurnDeps = {
+    const _deps: RunChatTurnDeps = {
       reqSignal: req.signal,
       messages: typedMessages,
       userPrompt,
@@ -574,27 +573,71 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
           req.signal.removeEventListener("abort", cleanupClientSignal);
           sseWriter.closeWriterPreStart(1000);
         },
-        runTurn: async (job, worktree, lease) => {
-          if (isPiRoute({ kind: "chat" })) {
-            void runPiChatTurn({
+        runTurn: async (job, worktree, _lease) => {
+          runTurnStarted = true;
+          let accumulatedText = "";
+          try {
+            const result = await runPiChatTurn({
               runId: job.id,
               threadId: job.threadId,
               prompt: job.prompt,
+              model: requestedModel,
               worktreePath: worktree?.path,
               signal: turnAbortController.signal,
               onShellEvent: (event) => {
-                if (event.type === "approval") {
+                if (event.type === "token" && typeof event.payload.text === "string") {
+                  accumulatedText += event.payload.text;
+                  sendEvent({ type: "token", text: event.payload.text });
+                } else if (
+                  event.type === "approval" ||
+                  event.type === "tool_start" ||
+                  event.type === "tool_end" ||
+                  event.type === "tool_error" ||
+                  event.type === "usage" ||
+                  event.type === "error"
+                ) {
                   sendEvent(event as unknown as Record<string, unknown>);
                 }
               },
-            }).catch((err) => {
-              console.warn(
-                "[Pi Chat Bridge Warning]:",
-                err instanceof Error ? err.message : String(err)
-              );
             });
+            const finalContent = (result.finalMessage || accumulatedText).trim();
+            const assistantMsg = {
+              id: assistantMessageId,
+              role: "assistant" as const,
+              content: finalContent,
+              timestamp: new Date().toISOString(),
+              model: result.usage?.model || requestedModel,
+            };
+            if (persistThreadId) {
+              try {
+                threadStore.addMessage(persistThreadId, assistantMsg);
+              } catch (persistErr) {
+                console.warn("[ChatRoute] Failed to persist Pi assistant message:", persistErr);
+              }
+            }
+            sendEvent({
+              type: "done",
+              runId: result.runId,
+              status: result.status,
+              message: assistantMsg,
+              usage: result.usage,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            sendEvent({ type: "error", error: msg });
+          } finally {
+            runTurnFinallyRan = true;
+            sseWriter.stopHeartbeat();
+            if (persistThreadId) {
+              activeExecutionSet.delete(persistThreadId);
+              clearTurnActive(persistThreadId);
+              clearTurnQueued(persistThreadId, threadsDir);
+              clearTurnAbortController(persistThreadId);
+              clearRoundAbortController(persistThreadId);
+            }
+            req.signal.removeEventListener("abort", cleanupClientSignal);
+            await sseWriter.closeWriterWithTimeout(1000);
           }
-          return runChatTurn(deps, job, worktree, lease);
         },
       }
     );
