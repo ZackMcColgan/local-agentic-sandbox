@@ -576,6 +576,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
         runTurn: async (job, worktree, _lease) => {
           runTurnStarted = true;
           let accumulatedText = "";
+          const accumulatedThinking = "";
           try {
             const result = await runPiChatTurn({
               runId: job.id,
@@ -587,7 +588,8 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
               onShellEvent: (event) => {
                 if (event.type === "token" && typeof event.payload.text === "string") {
                   accumulatedText += event.payload.text;
-                  sendEvent({ type: "token", text: event.payload.text });
+                  streamSnapshot.maybeWrite(accumulatedText, accumulatedThinking || undefined);
+                  sendEvent({ type: "token", content: event.payload.text });
                 } else if (
                   event.type === "approval" ||
                   event.type === "tool_start" ||
@@ -605,11 +607,20 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
               id: assistantMessageId,
               role: "assistant" as const,
               content: finalContent,
+              ...(accumulatedThinking ? { thought: accumulatedThinking } : {}),
               timestamp: new Date().toISOString(),
               model: result.usage?.model || requestedModel,
             };
             if (persistThreadId) {
               try {
+                streamSnapshot.maybeWrite(
+                  finalContent,
+                  accumulatedThinking || undefined,
+                  undefined,
+                  {
+                    force: true,
+                  }
+                );
                 threadStore.addMessage(persistThreadId, assistantMsg);
               } catch (persistErr) {
                 console.warn("[ChatRoute] Failed to persist Pi assistant message:", persistErr);
