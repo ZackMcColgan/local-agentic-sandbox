@@ -18,13 +18,49 @@ export interface SsrfValidationOptions {
    */
   allowLoopbackPorts?: readonly number[];
   /**
-   * Owner-approved local host allowlist. Entries are "host" (any port) or
-   * "host:port" (exact). Loopback and RFC1918 hosts are allowed ONLY when
-   * listed here; cloud metadata endpoints (169.254.0.0/16, 100.64.0.0/10,
+   * Owner-approved local host allowlist. Approval is HOST-LEVEL: an entry
+   * approves every port on that host (legacy "host:port" entries are normalized
+   * to their host). Loopback and RFC1918 hosts are allowed ONLY when listed
+   * here; cloud metadata endpoints (169.254.0.0/16, 100.64.0.0/10,
    * fd00:ec2::254) stay blocked even if allowlisted. Public hosts unaffected.
    * Never populated from untrusted model tool args or web-tainted turns.
    */
   localHostAllowlist?: readonly string[];
+}
+
+/**
+ * Owner-authorized local hosts that need no approval card: the LAN media host
+ * (Jellyfin) and local loopback. Host-level — every port on these hosts passes.
+ */
+export const DEFAULT_LOCAL_HOST_ALLOWLIST: readonly string[] = ["192.168.50.254", "localhost"];
+
+/**
+ * Normalize owner allowlist entries to bare hosts (host-level approval):
+ * "host:port" and "[host]:port" entries collapse to their host, duplicates are
+ * dropped, and case is folded. Never drops host-level entries.
+ */
+export function normalizeLocalHostAllowlist(entries: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const trimmed = typeof entry === "string" ? entry.trim().toLowerCase() : "";
+    if (!trimmed) continue;
+    const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(trimmed);
+    const host = bracketed ? bracketed[1] : trimmed.split(":")[0];
+    const cleaned = host.replace(/\.+$/, "");
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+/** Owner allowlist = configured entries plus the seeded local hosts (deduped). */
+export function withDefaultLocalHostAllowlist(entries: readonly unknown[]): string[] {
+  const normalized = normalizeLocalHostAllowlist(entries);
+  const merged = new Set(normalized);
+  for (const host of DEFAULT_LOCAL_HOST_ALLOWLIST) merged.add(host);
+  return Array.from(merged);
 }
 
 /** True when the IPv4 literal is loopback or RFC1918 private space. */
@@ -96,33 +132,23 @@ export function isPrivateOrLoopbackHost(host: string): boolean {
 }
 
 /**
- * Owner-approved local host allowlist match. "host" entries allow every port;
- * "host:port" entries require an exact port match (default http/https port
- * counted when the URL omits it). Case-insensitive.
+ * Owner-approved local host allowlist match. Approval is HOST-LEVEL: a listed
+ * host is allowed on every port (bare http://host counts as :80, https as :443).
+ * Legacy "host:port" entries normalize to their host, so they also approve all
+ * ports. Cloud metadata IPs are rejected separately by isMetadataIp() even when
+ * the host is listed. Case-insensitive.
  */
 export function isLocalHostAllowed(url: URL, allowlist: readonly string[]): boolean {
   const host = normalizeHostname(url.hostname);
   if (!host) return false;
-  const explicitPort = url.port
-    ? url.port
-    : url.protocol === "http:"
-      ? "80"
-      : url.protocol === "https:"
-        ? "443"
-        : "";
-  let hostMatch = false;
-  let hostPortMatch = false;
   for (const entry of allowlist) {
     const trimmed = entry.trim().toLowerCase();
     if (!trimmed) continue;
-    const sep = trimmed.lastIndexOf(":");
-    const entryHost = sep === -1 ? trimmed : trimmed.slice(0, sep);
-    const entryPort = sep === -1 ? "" : trimmed.slice(sep + 1);
-    if (entryHost !== host) continue;
-    if (entryPort === "") hostMatch = true;
-    else if (entryPort === explicitPort) hostPortMatch = true;
+    const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(trimmed);
+    const entryHost = (bracketed ? bracketed[1] : trimmed.split(":")[0]).replace(/\.+$/, "");
+    if (entryHost && entryHost === host) return true;
   }
-  return hostMatch || hostPortMatch;
+  return false;
 }
 
 export interface SsrfValidationResult {

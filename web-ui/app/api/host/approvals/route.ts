@@ -194,8 +194,9 @@ export async function POST(req: Request) {
     }
 
     // Owner-approved local host allowlist entry: approval of a gated local navigation
-    // records "host:port" in host-settings.json (revocable via Settings). Web-tainted
-    // turns may approve the one-time navigation, but may NOT persist the allowlist entry.
+    // records the HOST in host-settings.json (approval is host-level: every port on an
+    // approved host passes). Revocable via Settings. Web-tainted turns may approve the
+    // one-time navigation, but may NOT persist the allowlist entry.
     if (
       approval.category === "local_host" &&
       typeof approval.targetUrl === "string" &&
@@ -205,13 +206,10 @@ export async function POST(req: Request) {
       try {
         const target = new URL(approval.targetUrl);
         const host = target.hostname.toLowerCase();
-        const port =
-          target.port ||
-          (target.protocol === "http:" ? "80" : target.protocol === "https:" ? "443" : "");
-        if (host && port) {
-          const entry = `${host}:${port}`;
+        if (host) {
+          const entry = host.replace(/^\[|\]$/g, "");
           const current = getHostSettings().localHostAllowlist;
-          if (!current.some((e) => e.toLowerCase() === entry)) {
+          if (!current.some((e) => e.toLowerCase().split(":")[0] === entry)) {
             setHostSettings({ localHostAllowlist: [...current, entry] });
           }
         }

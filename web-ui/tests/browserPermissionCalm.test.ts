@@ -479,8 +479,12 @@ describe("Browser Permission Calm — Rung 1 & Rung 2 Acceptance Suite", () => {
 
         const prevSettingsPath = process.env.HOST_SETTINGS_PATH;
         const prevThreadsDir = process.env.THREADS_DIR;
+        const prevAllowLoopbackPorts = process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
         process.env.HOST_SETTINGS_PATH = settingsPath;
         process.env.THREADS_DIR = threadsDir;
+        // Fixture ports are server/owner config (HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS),
+        // the same channel BrowserManager and roundLoop read for pre-approved local targets.
+        process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = `${primaryPort},${secondaryPort}`;
         resetHostSettingsCache();
         setHostSettings({
           hostAccessEnabled: true,
@@ -523,6 +527,9 @@ describe("Browser Permission Calm — Rung 1 & Rung 2 Acceptance Suite", () => {
           else process.env.HOST_SETTINGS_PATH = prevSettingsPath;
           if (prevThreadsDir === undefined) delete process.env.THREADS_DIR;
           else process.env.THREADS_DIR = prevThreadsDir;
+          if (prevAllowLoopbackPorts === undefined)
+            delete process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+          else process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = prevAllowLoopbackPorts;
           resetHostSettingsCache();
           fs.rmSync(tmpDir, { recursive: true, force: true });
         });
@@ -673,6 +680,16 @@ describe("Browser Permission Calm — Rung 1 & Rung 2 Acceptance Suite", () => {
           },
         });
 
+        if (process.env.CALM_DEBUG_APPROVALS === "1") {
+          console.log(
+            "[DBG] approval_required events: " +
+              JSON.stringify(
+                weatherTurn.sseEvents.filter((e) => e.type === "approval_required"),
+                null,
+                1
+              )
+          );
+        }
         assert.equal(
           weatherTurn.sseEvents.filter((e) => e.type === "approval_required").length,
           0,

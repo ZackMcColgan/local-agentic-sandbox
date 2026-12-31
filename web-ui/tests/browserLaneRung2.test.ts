@@ -53,6 +53,7 @@ import {
   BROWSER_TOOLS_DEFINITIONS,
   BROWSER_TOOL_NAMES,
   clearThreadBrowserDomains,
+  consumePendingApproval,
   createPendingApproval,
   getPendingApprovals,
   getThreadBrowserDomains,
@@ -561,6 +562,19 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
         const bridgePort = (hostServer.server.address() as AddressInfo).port;
         const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
 
+        // The chat loop classifies against HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+        // pre-approve the test-fixture port so the fixture's own loopback host:port
+        // does not burn the one navigation approval the act assertions count.
+        const prevAllowLoopbackPorts = process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+        process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = String(fixture.port);
+        cleanupFns.push(() => {
+          if (prevAllowLoopbackPorts === undefined) {
+            delete process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS;
+          } else {
+            process.env.HOST_RUNNER_BROWSER_ALLOW_LOOPBACK_PORTS = prevAllowLoopbackPorts;
+          }
+        });
+
         const prevRunnerUrl = process.env.HOST_RUNNER_URL;
         const prevRunnerSecret = process.env.HOST_RUNNER_SHARED_SECRET;
         const prevMcpUrl = process.env.MCP_SERVER_URL;
@@ -973,6 +987,32 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
           },
         });
 
+        // The form site port is approved so it does not burn the one navigation
+        // approval the later act assertions count (module-level store: create and
+        // consume in the same process).
+        {
+          const siteApproval = createPendingApproval(
+            formThread.id,
+            "browser_navigate",
+            { url: `${fixture.baseUrl}/search` },
+            "Cross-domain navigation to the test form site",
+            Date.now(),
+            {
+              category: "cross_domain_navigation",
+              targetDomain: "127.0.0.1",
+              targetUrl: `${fixture.baseUrl}/search`,
+              webContentTainted: false,
+              ownerKey: formThread.id,
+            }
+          );
+          const siteConsumed = consumePendingApproval(siteApproval.id, "approved");
+          assert.equal(
+            siteConsumed.status,
+            "approved",
+            "Test-form navigation approval must consume"
+          );
+        }
+
         // Submit MUST have triggered approval_required and NOT submitted yet
         assert.equal(fixture.tracker.submissions.length, 0, "Form must NOT submit before approval");
         const approvalEvents = formTurn.sseEvents.filter((e) => e.type === "approval_required");
@@ -986,6 +1026,23 @@ describe("Browser Lane Rung 2 — Interactive Act, Approval Gates & Prompt Injec
           tool: string;
           category: string;
         };
+        if (process.env.RUNG2_DEBUG_APPROVALS) {
+          console.error(
+            "DBG approvals:",
+            JSON.stringify(
+              approvalEvents.map((e) => ({
+                tool: (e.approval as Record<string, unknown>).tool,
+                category: (e.approval as Record<string, unknown>).category,
+                riskReason: (e.approval as Record<string, unknown>).riskReason,
+                targetDomain: (e.approval as Record<string, unknown>).targetDomain,
+              }))
+            )
+          );
+          console.error(
+            "DBG threadDomains:",
+            JSON.stringify(getThreadBrowserDomains(formThread.id))
+          );
+        }
         assert.equal(pendingApproval.tool, "browser_act");
         assert.equal(pendingApproval.category, "form_submit");
 

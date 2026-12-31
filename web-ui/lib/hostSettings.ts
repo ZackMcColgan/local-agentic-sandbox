@@ -3,6 +3,10 @@ import path from "path";
 import { atomicWriteFileSync, quarantineCorruptFile } from "./fsAtomic";
 import { resolveSettingsDir } from "./notifications";
 import { getHostRunnerBaseUrl } from "./hostMode";
+import {
+  DEFAULT_LOCAL_HOST_ALLOWLIST,
+  withDefaultLocalHostAllowlist,
+} from "../../host-bridge/ssrfGuard";
 
 export type BrowserProfileMode = "ephemeral" | "dedicated";
 
@@ -52,7 +56,8 @@ function defaultHostSettings(): HostSettings {
     browserEnabled: true,
     browserHeadedDefault: true,
     browserProfileMode: "dedicated",
-    localHostAllowlist: [],
+    // Seeded owner-approved local hosts (host-level, all ports): Jellyfin LAN host + loopback.
+    localHostAllowlist: [...DEFAULT_LOCAL_HOST_ALLOWLIST],
   };
 }
 
@@ -107,7 +112,10 @@ export function getHostSettings(): HostSettings {
       browserHeadedDefault:
         typeof data?.browserHeadedDefault === "boolean" ? data.browserHeadedDefault : true,
       browserProfileMode: sanitizeBrowserProfileMode(data?.browserProfileMode),
-      localHostAllowlist: sanitizeAllowedHostPaths(data?.localHostAllowlist),
+      // Seeded local hosts are always present (host-level approval covers all ports).
+      localHostAllowlist: withDefaultLocalHostAllowlist(
+        sanitizeAllowedHostPaths(data?.localHostAllowlist)
+      ),
     };
     hostSettingsCache = {
       filePath: resolvedPath,
@@ -143,7 +151,10 @@ export function setHostSettings(updates: Partial<HostSettings>): HostSettings {
     next.browserProfileMode = sanitizeBrowserProfileMode(updates.browserProfileMode);
   }
   if (updates.localHostAllowlist !== undefined) {
-    next.localHostAllowlist = sanitizeAllowedHostPaths(updates.localHostAllowlist);
+    // Host-level approval: normalize configured entries and keep seeded local hosts.
+    next.localHostAllowlist = withDefaultLocalHostAllowlist(
+      sanitizeAllowedHostPaths(updates.localHostAllowlist)
+    );
   }
 
   try {

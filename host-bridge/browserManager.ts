@@ -34,7 +34,7 @@ import {
   type LiveInputEvent,
   type ScreencastOptions,
 } from "./browserWorker";
-import { parseAllowedLoopbackPorts } from "./ssrfGuard";
+import { parseAllowedLoopbackPorts, withDefaultLocalHostAllowlist } from "./ssrfGuard";
 
 export type BrowserLiveSessionState =
   "idle" | "agent_acting" | "waiting_approval" | "handoff" | "owner_takeover";
@@ -405,9 +405,10 @@ export class BrowserManager {
 
   constructor(options: BrowserManagerOptions = {}) {
     if (Array.isArray(options.localHostAllowlist)) {
-      this.localHostAllowlist = options.localHostAllowlist
-        .map((e) => String(e).trim())
-        .filter(Boolean);
+      // Host-level approval: configured entries + seeded local hosts, deduped.
+      this.localHostAllowlist = withDefaultLocalHostAllowlist(options.localHostAllowlist);
+    } else {
+      this.localHostAllowlist = withDefaultLocalHostAllowlist([]);
     }
     this.allowLoopbackPorts =
       options.allowLoopbackPorts !== undefined
@@ -1005,7 +1006,8 @@ export class BrowserManager {
 
   /** Owner-approved local host allowlist (host-settings.json) handed to the worker. */
   public setLocalHostAllowlist(entries: readonly string[]): void {
-    this.localHostAllowlist = entries.map((e) => String(e).trim()).filter(Boolean);
+    // Host-level approval: normalized to bare hosts and merged with seeded hosts.
+    this.localHostAllowlist = withDefaultLocalHostAllowlist(entries);
   }
 
   public getLocalHostAllowlist(): readonly string[] {

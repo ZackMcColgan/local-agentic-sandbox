@@ -15,7 +15,11 @@
  *   classified read-only by classifier.ts) auto-allow under taint.
  */
 
-import { isPrivateOrLoopbackHost, isLocalHostAllowed } from "./ssrfGuard";
+import {
+  isPrivateOrLoopbackHost,
+  isLocalHostAllowed,
+  withDefaultLocalHostAllowlist,
+} from "./ssrfGuard";
 
 function extractExplicitPort(rawUrl: string): string {
   try {
@@ -551,16 +555,17 @@ export function classifyBrowserAction(
         ? ctx.enforceAllowlist
         : allowedSet !== null && allowedSet.size > 0;
 
-    // Owner-LAN hosts (loopback/RFC1918) are gated separately: an approval card names
-    // host:port, and approval persists a revocable allowlist entry in host-settings.json.
-    // Explicit loopback port allowlist (fixture/dev config) pre-approves those targets
-    // without a card; model args cannot add entries (sanitized upstream).
+    // Owner-LAN hosts (loopback/RFC1918) are gated separately: the first visit to a new
+    // private host raises ONE approval card naming host:port, and approval persists a
+    // revocable HOST-level entry in host-settings.json (all ports on that host pass after).
+    // Seeded local hosts (192.168.50.254, localhost) need no card. Model args cannot add
+    // entries (sanitized upstream).
     if (targetDomain && isPrivateOrLoopbackHost(targetDomain)) {
       const port = extractExplicitPort(rawUrl) || "";
       const allowlist = Array.isArray(ctx?.localHostAllowlist)
-        ? (ctx?.localHostAllowlist ?? [])
-        : [];
-      if (port && isLocalHostAllowedEntries(`${targetDomain}:${port}`, allowlist)) {
+        ? withDefaultLocalHostAllowlist(ctx?.localHostAllowlist ?? [])
+        : withDefaultLocalHostAllowlist([]);
+      if (isLocalHostAllowedEntries(`${targetDomain}${port ? `:${port}` : ""}`, allowlist)) {
         return {
           requiresApproval: false,
           category: "read_only",
