@@ -470,6 +470,12 @@ describe("Taint Calm: read-only host actions never gate", () => {
     });
 
     const fixture = await createFixtureHttpServer();
+    // Owner-approved local fixture host is pre-listed so the read-only screenshot
+    // navigation does not raise a local_host approval card (zero-cards contract).
+    setHostSettings({
+      localHostAllowlist: [`127.0.0.1:${fixture.port}`],
+    });
+    resetHostSettingsCache();
     const stubWorkerPath = HAS_PLAYWRIGHT_CHROMIUM
       ? undefined
       : writeStubBrowserWorkerScript(tmpDir);
