@@ -64,6 +64,8 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   var modelPickerOpen by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) { viewModel.refreshApprovals() }
+  // In-app update check on entry: the banner appears only for a newer published build.
+  LaunchedEffect(Unit) { viewModel.refreshUpdate() }
   LaunchedEffect(state.messages.size) {
     if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
   }
@@ -152,6 +154,14 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
           }
         }
       }
+    }
+
+    // In-app update banner: only when GET /api/app-version publishes a newer build.
+    state.update?.let { update ->
+      UpdateBanner(
+        state = update,
+        onTap = viewModel::installUpdate
+      )
     }
 
     BrowserTakeoverWidget(

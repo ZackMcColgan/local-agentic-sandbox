@@ -13,7 +13,7 @@ android {
     applicationId = "com.operator.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
+    versionCode = 2
     versionName = "0.1.0"
   }
 
@@ -28,6 +28,8 @@ android {
 
   buildFeatures {
     compose = true
+    // In-app update check compares the published versionCode with BuildConfig.VERSION_CODE.
+    buildConfig = true
   }
 
   compileOptions {

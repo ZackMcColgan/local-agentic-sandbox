@@ -35,6 +35,12 @@ data class Session(
   val updatedAt: String?
 )
 
+/** In-app update metadata served by GET /api/app-version. */
+data class AppVersion(
+  val versionCode: Int,
+  val apkUrl: String
+)
+
 /**
  * Browser takeover handoff payload from POST /api/host/browser.
  * Slice 3 surfaces the live browser state on the chat screen.
@@ -151,6 +157,27 @@ class OperatorRepository(private val settings: OperatorSettings) {
       if (json.optBoolean("success", false)) BrowserActionResult.Success(handoff, message)
       else BrowserActionResult.Failure(message)
     }.getOrElse { BrowserActionResult.Failure(it.message ?: "Network error") }
+  }
+
+  /**
+   * In-app update check: GET /api/app-version returns {versionCode, apkUrl}.
+   * [apkUrl] may be absolute or a server-relative path; [resolveUrl] makes either fetchable.
+   */
+  suspend fun fetchAppVersion(): Result<AppVersion> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/app-version", null)
+      AppVersion(
+        versionCode = json.optInt("versionCode", 0),
+        apkUrl = json.optString("apkUrl")
+      )
+    }
+  }
+
+  /** Joins a possibly relative [url] with the configured base url; absolute urls pass through. */
+  fun resolveUrl(url: String): String {
+    val trimmed = url.trim()
+    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+    return settings.baseUrl + (if (trimmed.startsWith("/")) trimmed else "/$trimmed")
   }
 
   private fun parseHandoff(json: JSONObject): BrowserHandoff = BrowserHandoff(
