@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -58,12 +61,21 @@ fun ChatScreen(viewModel: ChatViewModel) {
   val sessions by viewModel.sessions.collectAsState()
   val sessionsLoading by viewModel.sessionsLoading.collectAsState()
 
+  val insets = WindowInsets.systemBars.asPaddingValues()
+
   LaunchedEffect(Unit) { viewModel.refreshApprovals() }
   LaunchedEffect(state.messages.size) {
     if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
   }
 
-  Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+  // enableEdgeToEdge draws behind the system bars, so pad the whole surface by the
+  // real insets: status bar above the header, navigation bar below the composer.
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background)
+      .padding(insets)
+  ) {
     // Header: Operator wordmark + live model pill + session id.
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -110,7 +122,11 @@ fun ChatScreen(viewModel: ChatViewModel) {
         loading = sessionsLoading,
         error = state.error,
         onRefresh = viewModel::loadSessions,
-        onOpen = { recentsOpen = false }
+        onOpen = { session ->
+          recentsOpen = false
+          viewModel.openSession(session.id)
+          viewModel.loadHistory()
+        }
       )
     }
 
