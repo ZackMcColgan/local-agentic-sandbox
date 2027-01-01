@@ -14,6 +14,7 @@ import java.net.URI
 sealed class ChatEvent {
   data class Token(val text: String) : ChatEvent()
   data class Thinking(val text: String) : ChatEvent()
+  data class ApprovalRequired(val approval: Approval) : ChatEvent()
   data class Done(val content: String) : ChatEvent()
   data class Failure(val message: String) : ChatEvent()
 }
@@ -109,6 +110,22 @@ class OperatorRepository(private val settings: OperatorSettings) {
         when (event.optString("type")) {
           "token" -> emit(ChatEvent.Token(event.optString("content")))
           "thinking" -> emit(ChatEvent.Thinking(event.optString("content")))
+          "approval_required" -> {
+            val approval = event.optJSONObject("approval")
+            if (approval != null && approval.optString("id").isNotBlank()) {
+              emit(
+                ChatEvent.ApprovalRequired(
+                  Approval(
+                    id = approval.optString("id"),
+                    threadId = approval.optString("threadId"),
+                    tool = approval.optString("tool"),
+                    riskReason = approval.optString("riskReason"),
+                    targetDomain = approval.optString("targetDomain").ifEmpty { null }
+                  )
+                )
+              )
+            }
+          }
           "done" -> {
             emit(ChatEvent.Done(event.optString("content")))
             return@flow

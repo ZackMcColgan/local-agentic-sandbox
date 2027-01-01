@@ -33,9 +33,14 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    val app = application as OperatorApplication
     val settings = OperatorSettings(applicationContext)
     val repository = OperatorRepository(settings)
-    val chatViewModel: ChatViewModel by viewModels { ChatViewModelFactory(repository) }
+    val chatViewModel: ChatViewModel by viewModels {
+      ChatViewModelFactory(
+        repository
+      ) { approval -> app.notifyApproval(approval.id, approval.tool, approval.riskReason) }
+    }
     setContent {
       MaterialTheme(colorScheme = darkColorScheme()) {
         OperatorApp(chatViewModel, repository)
@@ -44,10 +49,13 @@ class MainActivity : ComponentActivity() {
   }
 }
 
-private class ChatViewModelFactory(private val repository: OperatorRepository) :
-  ViewModelProvider.Factory {
+private class ChatViewModelFactory(
+  private val repository: OperatorRepository,
+  private val notifier: (com.operator.android.data.Approval) -> Unit
+) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
-  override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(repository) as T
+  override fun <T : ViewModel> create(modelClass: Class<T>): T =
+    ChatViewModel(repository, notifier) as T
 }
 
 private enum class Tab { Chat, Sessions }
