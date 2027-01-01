@@ -105,6 +105,15 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * Starts a brand-new chat: rotates the thread id to a fresh UUID thread and
+   * clears the visible transcript/approvals so the next send opens a clean session.
+   */
+  fun startNewChat() {
+    threadId = "thread-operator-android-${UUID.randomUUID()}"
+    _state.update { it.copy(messages = emptyList(), approvals = emptyList(), busy = false, error = null) }
+  }
+
   // Redesign: recents list for the searchable session sheet (GET /api/threads).
   private val _sessions = MutableStateFlow<List<Session>>(emptyList())
   val sessions: StateFlow<List<Session>> = _sessions.asStateFlow()

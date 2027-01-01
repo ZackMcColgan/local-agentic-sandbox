@@ -25,6 +25,7 @@ import com.operator.android.data.VoiceSteer
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
 import com.operator.android.ui.OperatorDrawer
+import com.operator.android.ui.OperatorPalette
 import com.operator.android.ui.OperatorTheme
 import kotlinx.coroutines.launch
 
@@ -78,7 +79,10 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
   ModalNavigationDrawer(
     drawerState = drawerState,
     drawerContent = {
-      ModalDrawerSheet(modifier = Modifier.width(340.dp)) {
+      ModalDrawerSheet(
+        modifier = Modifier.width(340.dp),
+        drawerContainerColor = OperatorPalette.Background
+      ) {
         OperatorDrawer(
           sessions = sessions,
           loading = sessionsLoading,
@@ -89,7 +93,10 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
             chatViewModel.loadHistory()
             scope.launch { drawerState.close() }
           },
-          onNewChat = { scope.launch { drawerState.close() } }
+          onNewChat = {
+            chatViewModel.startNewChat()
+            scope.launch { drawerState.close() }
+          }
         )
       }
     }
