@@ -106,6 +106,22 @@ describe("pairing — QR pairing token HMAC", () => {
     assert.equal(buildPairingQrValue(token), `pairing:${token}`);
   });
 
+  it("round-trips with the process fallback secret when no env secret is set", () => {
+    const prevPairing = process.env.WEB_UI_PAIRING_SECRET;
+    const prevSession = process.env.WEB_UI_SESSION_SECRET;
+    delete process.env.WEB_UI_PAIRING_SECRET;
+    delete process.env.WEB_UI_SESSION_SECRET;
+    try {
+      const { token } = createPairingToken("device-fallback", 10_000);
+      assert.equal(verifyPairingToken(token, 11_000).ok, true);
+    } finally {
+      if (prevPairing === undefined) delete process.env.WEB_UI_PAIRING_SECRET;
+      else process.env.WEB_UI_PAIRING_SECRET = prevPairing;
+      if (prevSession === undefined) delete process.env.WEB_UI_SESSION_SECRET;
+      else process.env.WEB_UI_SESSION_SECRET = prevSession;
+    }
+  });
+
   it("uses the configured env secret when set", () => {
     const prev = process.env.WEB_UI_PAIRING_SECRET;
     process.env.WEB_UI_PAIRING_SECRET = "env-secret";

@@ -20,11 +20,12 @@ export const PAIRING_TOKEN_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const PAIRING_CLOCK_SKEW_MS = 30_000; // tolerate small clock drift
 const PAIRING_SIGNATURE_HEX_LENGTH = 32; // 16 bytes of HMAC-SHA256
 
+const PROCESS_FALLBACK_SECRET = crypto.randomBytes(32);
+
 function resolvePairingSecret(): Buffer {
   const configured =
     process.env.WEB_UI_PAIRING_SECRET?.trim() || process.env.WEB_UI_SESSION_SECRET?.trim();
-  const material = configured || crypto.randomBytes(32).toString("hex");
-  return Buffer.from(material, "utf8");
+  return configured ? Buffer.from(configured, "utf8") : PROCESS_FALLBACK_SECRET;
 }
 
 /** Deterministically derives a pairing signing secret (consistent across processes). */
