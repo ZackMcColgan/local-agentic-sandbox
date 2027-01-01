@@ -37,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.ui.unit.dp
 
@@ -48,7 +50,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
   val listState = rememberLazyListState()
   var draft by remember { mutableStateOf("") }
 
-  LaunchedEffect(Unit) { viewModel.refreshApprovals() }
+  LaunchedEffect(Unit) {
+    viewModel.refreshApprovals()
+    viewModel.loadHistory()
+  }
   LaunchedEffect(state.messages.size) {
     if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
   }
@@ -63,8 +68,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
         Text("Session ${viewModel.threadId.takeLast(10)}", style = MaterialTheme.typography.bodySmall)
       }
     },
-    contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    // Outer scaffold in OperatorApp reserves the bottom NavigationBar height;
+    // consume system insets for the status bar only so nothing draws under it.
+    contentWindowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Top)
   ) { padding ->
+    // Apply the outer scaffold insets (status bar + bottom NavigationBar) so the
+    // composer row is never clipped behind the bottom nav.
     Column(Modifier.padding(padding).fillMaxSize()) {
       BrowserTakeoverWidget(
         browserActive = state.browserActive,

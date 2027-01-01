@@ -58,7 +58,48 @@ class ChatViewModel(
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
-  val threadId: String = "thread-operator-android-${UUID.randomUUID()}"
+  var threadId: String = "thread-operator-android-${UUID.randomUUID()}"
+    private set
+
+  /**
+   * Opens an existing session: swaps the active thread and loads its stored
+   * messages from GET /api/threads/{id} so history is visible on the chat screen.
+   */
+  fun openSession(id: String) {
+    if (id.isBlank() || id == threadId) return
+    threadId = id
+    _state.update { it.copy(messages = emptyList(), error = null, busy = false) }
+    refreshApprovals()
+    viewModelScope.launch {
+      repository.fetchThreadMessages(id)
+        .onSuccess { messages ->
+          _state.update { current ->
+            current.copy(
+              messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) }
+            )
+          }
+        }
+        .onFailure { failure ->
+          _state.update { it.copy(error = "Load failed: ${failure.message}") }
+        }
+    }
+  }
+
+  /**
+   * Loads stored messages for the current thread from GET /api/threads/{id}
+   * without clobbering a live conversation; used on chat-screen entry.
+   */
+  fun loadHistory() {
+    viewModelScope.launch {
+      repository.fetchThreadMessages(threadId)
+        .onSuccess { messages ->
+          if (messages.isEmpty() || _state.value.messages.isNotEmpty()) return@onSuccess
+          _state.update {
+            it.copy(messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) })
+          }
+        }
+    }
+  }
 
   fun send(text: String) {
     val trimmed = text.trim()
