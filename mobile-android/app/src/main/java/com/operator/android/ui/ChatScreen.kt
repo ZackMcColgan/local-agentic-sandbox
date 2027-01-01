@@ -29,8 +29,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.ui.unit.dp
 
 /** Primary chat surface wired to the sandbox API at 192.168.50.254. */
@@ -45,13 +53,17 @@ fun ChatScreen(viewModel: ChatViewModel) {
     if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
   }
 
+  val insets = WindowInsets.systemBars.asPaddingValues()
   Scaffold(
     topBar = {
-      Column(Modifier.fillMaxWidth().padding(12.dp)) {
+      // enableEdgeToEdge draws behind the status bar: pad the header by the
+      // real status-bar inset so the title never sits under the clock/battery.
+      Column(Modifier.fillMaxWidth().padding(top = insets.calculateTopPadding(), start = 12.dp, end = 12.dp, bottom = 4.dp)) {
         Text("Operator", style = MaterialTheme.typography.titleLarge)
         Text("Session ${viewModel.threadId.takeLast(10)}", style = MaterialTheme.typography.bodySmall)
       }
-    }
+    },
+    contentWindowInsets = WindowInsets(0, 0, 0, 0)
   ) { padding ->
     Column(Modifier.padding(padding).fillMaxSize()) {
       BrowserTakeoverWidget(
@@ -91,6 +103,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
         )
       }
       Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Weight-based row: the text field takes the remaining width and the
+        // trailing actions stay fixed, so the row never overflows on narrow screens.
         OutlinedTextField(
           value = draft,
           onValueChange = { draft = it },
@@ -109,8 +123,25 @@ fun ChatScreen(viewModel: ChatViewModel) {
             enabled = draft.isNotBlank()
           ) { Text("Send") }
         }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = viewModel::listenAndSteer) {
+        // Slice 3 mic: RECORD_AUDIO is a dangerous permission (revocable in
+        // Settings), so check/request it at runtime before dictation.
+        val micPermissionLauncher = rememberLauncherForActivityResult(
+          ActivityResultContracts.RequestPermission()
+        ) { granted ->
+          if (granted) viewModel.listenAndSteer()
+        }
+        val context = LocalContext.current
+        OutlinedButton(onClick = {
+          if (androidx.core.content.ContextCompat.checkSelfPermission(
+              context,
+              Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+          ) {
+            viewModel.listenAndSteer()
+          } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          }
+        }) {
           Text(if (state.listening) "Listening…" else "Mic")
         }
         Spacer(Modifier.width(8.dp))

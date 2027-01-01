@@ -5,7 +5,10 @@
   <application
     android:name=".OperatorApplication"
     android:allowBackup="true"
+    android:icon="@mipmap/ic_launcher"
     android:label="Operator"
+    android:networkSecurityConfig="@xml/network_security_config"
+    android:roundIcon="@mipmap/ic_launcher"
     android:supportsRtl="true"
     android:theme="@style/Theme.Operator">
     <activity
