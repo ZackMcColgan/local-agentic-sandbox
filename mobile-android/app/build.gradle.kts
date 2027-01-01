@@ -2,6 +2,7 @@ plugins {
   id("com.android.application")
   id("org.jetbrains.kotlin.android")
   id("org.jetbrains.kotlin.plugin.compose")
+  id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -38,6 +39,7 @@ android {
     jvmTarget = "17"
   }
 
+  testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {
     // UnusedMaterial3ScaffoldPaddingParameter: Scaffold contentPadding that is
     // never consumed by Scaffold's internal padding is dead weight - fail the build.
@@ -62,4 +64,11 @@ dependencies {
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
   debugImplementation("androidx.compose.ui:ui-tooling")
   testImplementation("junit:junit:4.13.2")
+  testImplementation("org.robolectric:robolectric:4.14.1")
+  testImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
+  testImplementation("androidx.compose.ui:ui-test-junit4")
+  debugImplementation("androidx.compose.ui:ui-test-manifest")
+  testImplementation("io.github.takahirom.roborazzi:roborazzi:1.51.0")
+  testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.51.0")
+  testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.51.0")
 }
