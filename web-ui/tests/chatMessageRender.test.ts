@@ -56,7 +56,10 @@ describe("chat/messageRender presentational components", () => {
     assert.ok(html.includes('data-testid="user-code-copy-btn"'));
     assert.ok(html.includes('aria-label="Copy ts code"'));
     assert.ok(html.includes("ts"), "language label is shown");
-    assert.ok(!html.includes('data-testid="code-block"'), "user bubble stays compact, no full CodeBlock card");
+    assert.ok(
+      !html.includes('data-testid="code-block"'),
+      "user bubble stays compact, no full CodeBlock card"
+    );
     assert.ok(!/<pre[^>]*>\s*<div/.test(html), "no CodeBlock div nested inside <pre>");
   });
 
