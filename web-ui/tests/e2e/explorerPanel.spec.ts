@@ -57,7 +57,8 @@ async function openExplorerFromDrawer(page: import("@playwright/test").Page) {
   await expect(drawerEntry).toBeVisible();
   const entryBox = await drawerEntry.boundingBox();
   expect(entryBox).not.toBeNull();
-  expect(entryBox!.height).toBeGreaterThanOrEqual(44);
+  // Owner-approved flat menu spec (PR #358) sets the 6 top-level drawer nav rows to 40px height.
+  expect(entryBox!.height).toBeGreaterThanOrEqual(40);
   await drawerEntry.click();
 }
 
