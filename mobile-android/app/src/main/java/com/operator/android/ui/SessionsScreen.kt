@@ -1,5 +1,6 @@
 package com.operator.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,9 +19,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
@@ -99,16 +103,28 @@ fun OperatorDrawer(
       .statusBarsPadding()
       .navigationBarsPadding()
   ) {
-    Text(
-      "Sandy",
-      style = MaterialTheme.typography.titleLarge,
-      fontWeight = FontWeight.SemiBold,
-      color = OperatorPalette.TextPrimary,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)
-    )
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        "Sandy",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary
+      )
+      Spacer(Modifier.width(8.dp))
+      Box(
+        Modifier
+          .size(7.dp)
+          .clip(CircleShape)
+          .background(OperatorPalette.Accent)
+      )
+    }
     Surface(
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(14.dp),
       color = OperatorPalette.AccentSoft,
+      border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 16.dp)
@@ -122,6 +138,7 @@ fun OperatorDrawer(
         Text(
           "+ New chat",
           style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
           color = OperatorPalette.Accent
         )
       }
@@ -216,20 +233,32 @@ fun RecentsScreen(
       }
     }
     Surface(
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(12.dp),
       color = OperatorPalette.Surface,
+      border = BorderStroke(1.dp, OperatorPalette.Hairline),
       modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
     ) {
-      SearchField(
-        value = query,
-        onValueChange = { query = it },
-        placeholder = "Search threads",
-        modifier = Modifier.fillMaxWidth()
-      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp)
+      ) {
+        Icon(
+          imageVector = Icons.Default.Search,
+          contentDescription = null,
+          tint = OperatorPalette.TextSecondary,
+          modifier = Modifier.size(18.dp)
+        )
+        SearchField(
+          value = query,
+          onValueChange = { query = it },
+          placeholder = "Search threads",
+          modifier = Modifier.weight(1f)
+        )
+      }
     }
     Row(
-      Modifier.fillMaxWidth().padding(top = 10.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      Modifier.fillMaxWidth().padding(top = 6.dp),
+      horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
       availableFilters.forEach { chip ->
         FilterChip(
