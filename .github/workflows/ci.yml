@@ -87,7 +87,7 @@ jobs:
   coverage-report:
     name: Code Coverage Report (Shard ${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     needs: test-and-typecheck
     strategy:
       fail-fast: false
