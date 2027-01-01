@@ -7,6 +7,7 @@ import {
 } from "@/lib/hostSettings";
 import { determineHostRunnerState } from "@/lib/hostMode";
 import { parseJsonBody } from "@/lib/apiJson";
+import { verifyOperatorAuth } from "@/lib/operatorAuth";
 
 export async function GET() {
   try {
@@ -38,6 +39,10 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const auth = verifyOperatorAuth(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   try {
     const parsed = await parseJsonBody(req);
     if (!parsed.ok) return parsed.response;
