@@ -671,14 +671,19 @@ export function ChatStream({
   }));
   const contextTriggerTokens = Math.floor(contextStats.budgetTokens * COMPACTION_THRESHOLD_RATIO);
 
+  // Pi engine liveness for the header now-line badge; unknown stays false (never assumed active).
+  const [piEngineActive, setPiEngineActive] = useState(false);
+
   // #140: hydrate context window and compaction budget from the live engine on mount so the
   // header meter and ContextSheet reflect the engine's configured max_context before turn 1.
+  // Also records whether the Pi inference engine is live, driving the now-line pi-ab-badge.
   useEffect(() => {
     let cancelled = false;
     fetch("/api/engine", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data) {
+          setPiEngineActive(data.status === "running" && data.reachable !== false);
           const nextBudget =
             typeof data.budget_tokens === "number" &&
             Number.isFinite(data.budget_tokens) &&
@@ -3275,6 +3280,7 @@ export function ChatStream({
                 outputTokens={lastRunAssistant?.outputTokens}
                 roundGenerationMs={lastRunAssistant?.roundGenerationMs}
                 liveTokPerSec={liveTokPerSec}
+                engineActive={piEngineActive}
               />
             );
           })()}
