@@ -1668,6 +1668,7 @@ export class OvernightSupervisor {
                   }
                 : undefined;
             const evidenceGate = evaluateEvidenceCompletion({
+              taskKind: "code",
               evidenceRequired: task.evidenceRequired,
               changedFiles: taskChangedFiles,
               evidenceArtifacts: mergedEvidenceArtifacts,
