@@ -128,7 +128,11 @@ function UserCodeBlock({ language, code }: { language?: string; code: string }) 
         title={copied ? "Copied" : "Copy code"}
         className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-white/70 dark:bg-zinc-900/80 border border-emerald-200/70 dark:border-zinc-700 text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 transition-colors cursor-pointer opacity-70 group-hover:opacity-100"
       >
-        {copied ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+        {copied ? (
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
       </button>
       <span role="status" aria-live="polite" className="sr-only">
         {copied ? "Copied" : ""}
