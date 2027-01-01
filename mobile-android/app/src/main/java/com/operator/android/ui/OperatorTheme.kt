@@ -6,23 +6,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * Operator brand palette: a dark emerald theme used app-wide.
- * Backgrounds are pure black (0xFF0000) for OLED displays, where an unlit pixel
- * costs no power and no visible glow around text; surfaces are deep emerald
- * containers, and the accent is a bright emerald green for user bubbles and
- * primary actions.
+ * Operator brand palette: a neutral OLED dark theme with emerald accent.
+ * Backgrounds are pure black (#000000) for OLED displays, surfaces are neutral
+ * dark greys (#111111 / #181818), and the accent is emerald (#10B981).
  */
 object OperatorPalette {
   val Background = Color(0xFF000000)
-  val Surface = Color(0xFF0A1C14)
-  val SurfaceHigh = Color(0xFF10291E)
-  val Accent = Color(0xFF00C878)
-  val AccentDeep = Color(0xFF0B6E4F)
-  val AccentSoft = Color(0xFF1B4332)
-  val OnAccent = Color(0xFF04130C)
-  val TextPrimary = Color(0xFFE7F5EE)
-  val TextSecondary = Color(0xFF9CBFAF)
-  val Warn = Color(0xFFFFB454)
+  val Surface = Color(0xFF111111)
+  val SurfaceHigh = Color(0xFF181818)
+  val Hairline = Color(0xFF262626)
+  val Accent = Color(0xFF10B981)
+  val AccentDeep = Color(0xFF065F46)
+  val AccentSoft = Color(0xFF0F2922)
+  val OnAccent = Color(0xFF000000)
+  val TextPrimary = Color(0xFFF3F4F6)
+  val TextSecondary = Color(0xFF9CA3AF)
+  val Warn = Color(0xFFF59E0B)
 }
 
 /** Applies the Operator dark emerald color scheme over the Material theme. */

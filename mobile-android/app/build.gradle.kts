@@ -43,13 +43,18 @@ android {
 
   testOptions { unitTests { isIncludeAndroidResources = true } }
   lint {
-    // UnusedMaterial3ScaffoldPaddingParameter: Scaffold contentPadding that is
-    // never consumed by Scaffold's internal padding is dead weight - fail the build.
+    // Promote critical correctness, permission, and Compose layout checks to errors.
     abortOnError = true
     checkReleaseBuilds = true
-    // Compose Material3 check: fail when a Scaffold contentPadding parameter is
-    // declared but never consumed inside Scaffold's own padding handling.
     enable += "UnusedMaterial3ScaffoldPaddingParameter"
+    error += setOf(
+      "UnusedMaterial3ScaffoldPaddingParameter",
+      "NewApi",
+      "MissingPermission",
+      "ModifierParameter",
+      "MutableCollectionMutableState",
+      "AutoboxingStateCreation"
+    )
   }
 }
 

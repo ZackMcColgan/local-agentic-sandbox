@@ -12,7 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -20,10 +22,12 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,15 +44,35 @@ import androidx.lifecycle.ViewModelProvider
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
+import com.operator.android.data.Session
 import com.operator.android.data.VoiceSteer
+import com.operator.android.ui.ApprovalUi
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
 import com.operator.android.ui.OperatorDrawer
 import com.operator.android.ui.OperatorPalette
 import com.operator.android.ui.OperatorTheme
+import com.operator.android.ui.PhasedChatContent
+import com.operator.android.ui.PhasedUiState
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  private val settings: OperatorSettings by lazy { OperatorSettings(applicationContext) }
+  private val chatViewModel: ChatViewModel by viewModels {
+    val app = application as OperatorApplication
+    val repository = OperatorRepository(settings)
+    val voiceSteer = VoiceSteer(applicationContext)
+    val updateController = AppUpdateController(repository, applicationContext)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+  }
+
+  private fun handleDeepLink(targetIntent: Intent) {
+    validatedThreadId(targetIntent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
+      chatViewModel.openSession(threadId)
+      chatViewModel.loadHistory()
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -64,19 +88,8 @@ class MainActivity : ComponentActivity() {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    val app = application as OperatorApplication
-    val settings = OperatorSettings(applicationContext)
-    val repository = OperatorRepository(settings)
-    val voiceSteer = VoiceSteer(applicationContext)
-    val updateController = AppUpdateController(repository, applicationContext)
-    val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
-    }
     // Deep link from a notification: validate threadId before opening.
-    validatedThreadId(intent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
-      chatViewModel.openSession(threadId)
-      chatViewModel.loadHistory()
-    }
+    handleDeepLink(intent)
     setContent {
       OperatorTheme {
         OperatorShell(chatViewModel, settings)
@@ -87,20 +100,9 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     // FLAG_ACTIVITY_SINGLE_TOP taps arrive here instead of onCreate: route the
-    // notification's thread through openSession so the deep link still works.
+    // notification's thread through the single activity ViewModel instance.
     setIntent(intent)
-    val app = application as OperatorApplication
-    val settings = OperatorSettings(applicationContext)
-    val repository = OperatorRepository(settings)
-    val voiceSteer = VoiceSteer(applicationContext)
-    val updateController = AppUpdateController(repository, applicationContext)
-    val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
-    }
-    validatedThreadId(intent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
-      chatViewModel.openSession(threadId)
-      chatViewModel.loadHistory()
-    }
+    handleDeepLink(intent)
   }
 
   companion object {
@@ -137,21 +139,36 @@ private class ChatViewModelFactory(
 }
 
 /**
- * App shell: the chat surface inside a [ModalNavigationDrawer] whose sheet is a
- * 340dp [ModalDrawerSheet] with an OLED black background. The drawer holds the
- * Sandy header, New chat button, mock nav rows and the searchable recents list
- * below ([OperatorDrawer]); picking a session swaps the active thread and closes
- * the drawer. Status bar insets are padded inside the drawer so its title never
- * collides with the clock.
+ * Live app shell frame: renders [content] inside a [ModalNavigationDrawer]
+ * (340dp OLED black [ModalDrawerSheet] hosting [OperatorDrawer]) and a
+ * [Scaffold] with [contentWindowInsets], passing both the scaffold
+ * [androidx.compose.foundation.layout.PaddingValues] and a live [onOpenDrawer]
+ * callback so the header hamburger button opens the drawer.
  */
 @Composable
-private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettings) {
-  val drawerState = rememberDrawerState(DrawerValue.Closed)
+internal fun OperatorShellFrame(
+  sessions: List<Session>,
+  sessionsLoading: Boolean,
+  error: String?,
+  onRefreshSessions: () -> Unit,
+  onOpenSession: (Session) -> Unit,
+  onNewChat: () -> Unit,
+  navActions: Map<String, () -> Unit> = emptyMap(),
+  contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+  initialDrawerValue: DrawerValue = DrawerValue.Closed,
+  content: @Composable (androidx.compose.foundation.layout.PaddingValues, onOpenDrawer: () -> Unit) -> Unit
+) {
+  val drawerState = rememberDrawerState(initialDrawerValue)
   val scope = rememberCoroutineScope()
-  val sessions by chatViewModel.sessions.collectAsState()
-  val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
-  val chatState by chatViewModel.state.collectAsState()
-  var showSettingsDialog by remember { mutableStateOf(false) }
+  val resolvedNavActions = buildMap<String, () -> Unit> {
+    put("Chat") { scope.launch { drawerState.close() } }
+    navActions.forEach { (label, action) ->
+      put(label) {
+        action()
+        scope.launch { drawerState.close() }
+      }
+    }
+  }
 
   ModalNavigationDrawer(
     drawerState = drawerState,
@@ -163,36 +180,107 @@ private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettin
         OperatorDrawer(
           sessions = sessions,
           loading = sessionsLoading,
-          error = chatState.error,
-          onRefresh = chatViewModel::loadSessions,
+          error = error,
+          onRefresh = onRefreshSessions,
           onOpen = { session ->
-            chatViewModel.openSession(session.id)
-            chatViewModel.loadHistory()
+            onOpenSession(session)
             scope.launch { drawerState.close() }
           },
           onNewChat = {
-            chatViewModel.startNewChat()
+            onNewChat()
             scope.launch { drawerState.close() }
           },
-          onNavSelect = { label ->
-            if (label == "Settings") {
-              showSettingsDialog = true
-            }
-            scope.launch { drawerState.close() }
-          }
+          navActions = resolvedNavActions
         )
       }
     }
   ) {
     // No bottomBar: navigation lives in the modal drawer, so nothing reserves the
     // bottom of the scaffold and the chat surface takes the whole content area.
-    Scaffold { contentPadding ->
-      ChatScreen(
-        chatViewModel,
-        onOpenDrawer = { scope.launch { drawerState.open() } },
-        contentPadding = contentPadding
+    Scaffold(contentWindowInsets = contentWindowInsets) { contentPadding ->
+      content(contentPadding) { scope.launch { drawerState.open() } }
+    }
+  }
+}
+
+/**
+ * Stateless entry point over the live [OperatorShellFrame] for Roborazzi
+ * screenshot tests under simulated device insets (e.g. Samsung S24 status/nav
+ * bars) with live [PhasedUiState] and the header hamburger wired to the drawer.
+ */
+@Composable
+internal fun OperatorShellContent(
+  chatState: PhasedUiState,
+  sessions: List<Session>,
+  sessionsLoading: Boolean,
+  error: String?,
+  onRefreshSessions: () -> Unit,
+  onOpenSession: (Session) -> Unit,
+  onNewChat: () -> Unit,
+  onApprove: (ApprovalUi) -> Unit,
+  onDeny: (ApprovalUi) -> Unit,
+  onAttach: () -> Unit,
+  onMic: () -> Unit,
+  onSend: (String) -> Unit,
+  onSteer: (String) -> Unit,
+  onStop: () -> Unit,
+  onLatest: () -> Unit,
+  contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+  initialDrawerValue: DrawerValue = DrawerValue.Closed
+) {
+  OperatorShellFrame(
+    sessions = sessions,
+    sessionsLoading = sessionsLoading,
+    error = error,
+    onRefreshSessions = onRefreshSessions,
+    onOpenSession = onOpenSession,
+    onNewChat = onNewChat,
+    contentWindowInsets = contentWindowInsets,
+    initialDrawerValue = initialDrawerValue
+  ) { contentPadding, onOpenDrawer ->
+    androidx.compose.foundation.layout.Box(Modifier.padding(contentPadding)) {
+      PhasedChatContent(
+        state = chatState,
+        onApprove = onApprove,
+        onDeny = onDeny,
+        onAttach = onAttach,
+        onMic = onMic,
+        onSend = onSend,
+        onSteer = onSteer,
+        onStop = onStop,
+        onLatest = onLatest,
+        onOpenDrawer = onOpenDrawer
       )
     }
+  }
+}
+
+@Composable
+private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettings) {
+  val sessions by chatViewModel.sessions.collectAsState()
+  val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
+  val chatState by chatViewModel.state.collectAsState()
+  var showSettingsDialog by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    chatViewModel.loadSessions(autoOpenLatest = true)
+    chatViewModel.loadActiveModel()
+  }
+
+  OperatorShellFrame(
+    sessions = sessions,
+    sessionsLoading = sessionsLoading,
+    error = chatState.error,
+    onRefreshSessions = { chatViewModel.loadSessions() },
+    onOpenSession = { session -> chatViewModel.openSession(session.id) },
+    onNewChat = { chatViewModel.startNewChat() },
+    navActions = mapOf("Settings" to { showSettingsDialog = true })
+  ) { contentPadding, onOpenDrawer ->
+    ChatScreen(
+      chatViewModel,
+      onOpenDrawer = onOpenDrawer,
+      contentPadding = contentPadding
+    )
   }
 
   if (showSettingsDialog) {

@@ -36,6 +36,9 @@ class Notifications(
   /** Wall-clock millis of the last progress repost; drives the [PROGRESS_THROTTLE_MS] gate. */
   private var lastProgressPostMs = 0L
 
+  /** Accumulated progress text for the active run so reposts show a readable summary. */
+  private val progressSummary = StringBuilder()
+
   /** Creates all channels; safe to call repeatedly (createNotificationChannel is idempotent). */
   fun ensureChannels() {
     manager.createNotificationChannel(
@@ -83,6 +86,7 @@ class Notifications(
   /** Live progress while the run is busy; replaced in place so the shade stays tidy. */
   fun progressStarted(threadId: String) {
     if (!granted()) return
+    progressSummary.setLength(0)
     lastProgressPostMs = clock()
     val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
@@ -104,10 +108,21 @@ class Notifications(
    */
   fun progressUpdated(threadId: String, streamed: String) {
     if (!granted()) return
+    if (streamed.isNotEmpty()) {
+      progressSummary.append(streamed)
+      if (progressSummary.length > PROGRESS_BUFFER_MAX_CHARS) {
+        progressSummary.delete(0, progressSummary.length - PROGRESS_BUFFER_MAX_CHARS)
+      }
+    }
     val now = clock()
     if (now - lastProgressPostMs < PROGRESS_THROTTLE_MS) return
     lastProgressPostMs = now
-    val preview = streamed.take(PROGRESS_PREVIEW_CHARS).replace('\n', ' ').trim()
+    val normalized = progressSummary.toString().replace(Regex("\\s+"), " ").trim()
+    val preview = if (normalized.length <= PROGRESS_PREVIEW_CHARS) {
+      normalized
+    } else {
+      "…" + normalized.takeLast(PROGRESS_PREVIEW_CHARS - 1).trimStart()
+    }
     val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
       .setContentTitle("Operator is working")
@@ -124,6 +139,7 @@ class Notifications(
 
   /** Run finished: clears the ongoing progress notification. */
   fun progressFinished() {
+    progressSummary.setLength(0)
     handler.post { manager.cancel(PROGRESS_NOTIFICATION_ID) }
   }
 
@@ -163,13 +179,13 @@ class Notifications(
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
       },
-      PendingIntent.FLAG_IMMUTABLE
+      PENDING_INTENT_FLAGS
     )
     val prIntent = PendingIntent.getActivity(
       context,
       threadId.hashCode() + 1,
       Intent(Intent.ACTION_VIEW, android.net.Uri.parse(prUrl)),
-      PendingIntent.FLAG_IMMUTABLE
+      PENDING_INTENT_FLAGS
     )
     val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
       .setSmallIcon(android.R.drawable.ic_menu_manage)
@@ -197,7 +213,7 @@ class Notifications(
     val intent = Intent(context, NotificationActionReceiver::class.java)
       .setAction("${BuildConfig.APPLICATION_ID}.action.$action")
       .putExtra(MainActivity.EXTRA_ACTION_ID, id)
-    return PendingIntent.getBroadcast(context, "${action}:${id}".hashCode(), intent, PendingIntent.FLAG_IMMUTABLE)
+    return PendingIntent.getBroadcast(context, "${action}:${id}".hashCode(), intent, PENDING_INTENT_FLAGS)
   }
 
   /**
@@ -212,7 +228,7 @@ class Notifications(
       context,
       "stop:${threadId}".hashCode(),
       intent,
-      PendingIntent.FLAG_IMMUTABLE
+      PENDING_INTENT_FLAGS
     )
   }
 
@@ -225,7 +241,7 @@ class Notifications(
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
       },
-      PendingIntent.FLAG_IMMUTABLE
+      PENDING_INTENT_FLAGS
     )
 
   companion object {
@@ -234,6 +250,9 @@ class Notifications(
     const val CHANNEL_MESSAGES = "operator-messages"
     const val PROGRESS_NOTIFICATION_ID = 1_001
     private const val PROGRESS_PREVIEW_CHARS = 80
+    private const val PROGRESS_BUFFER_MAX_CHARS = 240
     const val PROGRESS_THROTTLE_MS = 2_000L
+    private const val PENDING_INTENT_FLAGS =
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
   }
 }

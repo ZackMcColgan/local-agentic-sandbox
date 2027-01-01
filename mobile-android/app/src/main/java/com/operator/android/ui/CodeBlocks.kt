@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -45,9 +46,10 @@ fun CodeBlockCard(language: String?, code: String, modifier: Modifier = Modifier
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
           .fillMaxWidth()
+          .defaultMinSize(minHeight = 48.dp)
           .clip(RoundedCornerShape(6.dp))
           .clickable { clipboard.setText(AnnotatedString(body)) }
-          .padding(vertical = 2.dp)
+          .padding(horizontal = 4.dp, vertical = 2.dp)
       ) {
         Text(
           language?.takeIf { it.isNotBlank() }?.uppercase() ?: "code",
