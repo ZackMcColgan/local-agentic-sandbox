@@ -9,15 +9,150 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URI
+import kotlin.math.roundToInt
 
 /** One streamed chat event emitted by [OperatorRepository.streamChat]. */
 sealed class ChatEvent {
   data class Token(val text: String) : ChatEvent()
   data class Thinking(val text: String) : ChatEvent()
+  data class ToolStart(val tool: String, val detail: String) : ChatEvent()
+  data class ToolEnd(val tool: String, val detail: String) : ChatEvent()
+  data class Usage(
+    val contextTokens: Long? = null,
+    val tokensPerSec: Double? = null,
+    val cacheHitPercent: Int? = null,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null
+  ) : ChatEvent()
+  data class ModelInfo(val model: String) : ChatEvent()
   data class ApprovalRequired(val approval: Approval) : ChatEvent()
   /** [prUrl] is set when the server publishes a pull-request link with the done event. */
-  data class Done(val content: String, val prUrl: String? = null) : ChatEvent()
+  data class Done(
+    val content: String,
+    val prUrl: String? = null,
+    val model: String? = null,
+    val usage: Usage? = null
+  ) : ChatEvent()
   data class Failure(val message: String) : ChatEvent()
+}
+
+/** Parses one JSON SSE payload from POST /api/chat into a typed [ChatEvent]. */
+internal fun parseChatSseEvent(rawJson: String): ChatEvent? {
+  val event = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+  return when (event.optString("type")) {
+    "token" -> ChatEvent.Token(event.optString("content"))
+    "thinking" -> ChatEvent.Thinking(event.optString("content"))
+    "tool_start" -> {
+      val payload = event.optJSONObject("payload") ?: event
+      val tool = payload.optString("tool")
+        .ifBlank { payload.optString("toolName") }
+        .ifBlank { payload.optString("name") }
+        .ifBlank { "tool" }
+      val detail = payload.optString("detail")
+        .ifBlank { payload.optString("summary") }
+        .ifBlank { payload.optString("message") }
+        .ifBlank { "running…" }
+      ChatEvent.ToolStart(tool = tool, detail = detail)
+    }
+    "tool_end", "tool_result" -> {
+      val payload = event.optJSONObject("payload") ?: event
+      val tool = payload.optString("tool")
+        .ifBlank { payload.optString("toolName") }
+        .ifBlank { payload.optString("name") }
+        .ifBlank { "tool" }
+      val detail = payload.optString("detail")
+        .ifBlank { payload.optString("summary") }
+        .ifBlank { payload.optString("message") }
+        .ifBlank { "done" }
+      ChatEvent.ToolEnd(tool = tool, detail = detail)
+    }
+    "usage" -> {
+      val payload = event.optJSONObject("payload") ?: event
+      parseUsageObject(payload)
+    }
+    "status" -> {
+      val model = event.optString("model")
+        .ifBlank { event.optString("activeModel") }
+        .ifBlank { event.optJSONObject("payload")?.optString("model").orEmpty() }
+      if (model.isNotBlank()) ChatEvent.ModelInfo(model) else null
+    }
+    "approval_required", "approval" -> {
+      val approval = event.optJSONObject("approval") ?: event.optJSONObject("payload")
+      if (approval != null && approval.optString("id").isNotBlank()) {
+        ChatEvent.ApprovalRequired(
+          Approval(
+            id = approval.optString("id"),
+            threadId = approval.optString("threadId"),
+            tool = approval.optString("tool"),
+            riskReason = approval.optString("riskReason"),
+            targetDomain = approval.optString("targetDomain").ifEmpty { null }
+          )
+        )
+      } else null
+    }
+    "done" -> {
+      val prUrl = event.optString("prUrl").ifEmpty { null }
+      val model = event.optString("model")
+        .ifBlank { event.optJSONObject("message")?.optString("modelUsed").orEmpty() }
+        .ifBlank { null }
+      val usage = event.optJSONObject("usage")?.let { parseUsageObject(it) }
+      ChatEvent.Done(event.optString("content"), prUrl = prUrl, model = model, usage = usage)
+    }
+    "error" -> ChatEvent.Failure(event.optString("error", "Unknown error"))
+    else -> null
+  }
+}
+
+private fun parseUsageObject(json: JSONObject): ChatEvent.Usage? {
+  fun optPositiveLong(vararg keys: String): Long? {
+    for (key in keys) {
+      if (json.has(key) && !json.isNull(key)) {
+        val value = json.optLong(key, -1L)
+        if (value >= 0L) return value
+      }
+    }
+    return null
+  }
+
+  fun optPositiveDouble(vararg keys: String): Double? {
+    for (key in keys) {
+      if (json.has(key) && !json.isNull(key)) {
+        val value = json.optDouble(key, Double.NaN)
+        if (!value.isNaN() && value > 0.0) return value
+      }
+    }
+    return null
+  }
+
+  val inputTokens = optPositiveLong("inputTokens", "promptTokens", "prompt_tokens", "input_tokens")
+  val outputTokens = optPositiveLong("outputTokens", "completionTokens", "completion_tokens", "output_tokens")
+  val totalTokens = optPositiveLong("totalTokens", "total_tokens")
+  val contextTokens = optPositiveLong("contextTokens", "context_tokens")
+    ?: totalTokens
+    ?: inputTokens
+  val tokensPerSec = optPositiveDouble("tokensPerSec", "tokPerSec", "tokens_per_sec", "tps")
+  val explicitCachePct = optPositiveDouble("cacheHitPercent", "cache_hit_percent", "cacheHitRate", "cache_hit_rate")
+  val cacheRead = optPositiveLong("cacheReadTokens", "cache_read_tokens", "cachedTokens", "cached_tokens")
+  val cacheHitPercent = when {
+    explicitCachePct != null ->
+      if (explicitCachePct <= 1.0) (explicitCachePct * 100.0).roundToInt() else explicitCachePct.roundToInt()
+    cacheRead != null && inputTokens != null && inputTokens > 0L ->
+      ((cacheRead.toDouble() / inputTokens.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    else -> null
+  }
+
+  if (contextTokens == null && tokensPerSec == null && cacheHitPercent == null &&
+    inputTokens == null && outputTokens == null
+  ) {
+    return null
+  }
+  return ChatEvent.Usage(
+    contextTokens = contextTokens,
+    tokensPerSec = tokensPerSec,
+    cacheHitPercent = cacheHitPercent,
+    inputTokens = inputTokens,
+    outputTokens = outputTokens
+  )
 }
 
 /** Approval card payload served by GET /api/host/approvals. */
@@ -76,6 +211,19 @@ data class StoredMessage(
 
 /** HTTP client for the Operator sandbox API at 192.168.50.254. */
 class OperatorRepository(private val settings: OperatorSettings) {
+
+  /** Queries GET /api/engine (fallback GET /api/sandbox-status) for the active server model. */
+  suspend fun fetchActiveModel(): Result<String?> = withContext(Dispatchers.IO) {
+    runCatching {
+      val engineModel = runCatching {
+        openJson("GET", "/api/engine", null).optString("model").trim()
+      }.getOrNull().orEmpty()
+      if (engineModel.isNotBlank()) return@runCatching engineModel
+      val statusJson = openJson("GET", "/api/sandbox-status", null)
+      val llm = statusJson.optJSONObject("services")?.optJSONObject("llm")
+      llm?.optString("target_model")?.trim()?.ifBlank { null }
+    }
+  }
 
   /** Loads prior messages for a thread from GET /api/threads/{id}; unknown threads yield an empty list. */
   suspend fun fetchThreadMessages(threadId: String): Result<List<StoredMessage>> = withContext(Dispatchers.IO) {
@@ -240,36 +388,10 @@ class OperatorRepository(private val settings: OperatorSettings) {
         if (!line.startsWith("data:")) continue
         val json = line.removePrefix("data:").trim()
         if (json.isEmpty()) continue
-        val event = JSONObject(json)
-        when (event.optString("type")) {
-          "token" -> emit(ChatEvent.Token(event.optString("content")))
-          "thinking" -> emit(ChatEvent.Thinking(event.optString("content")))
-          "approval_required" -> {
-            val approval = event.optJSONObject("approval")
-            if (approval != null && approval.optString("id").isNotBlank()) {
-              emit(
-                ChatEvent.ApprovalRequired(
-                  Approval(
-                    id = approval.optString("id"),
-                    threadId = approval.optString("threadId"),
-                    tool = approval.optString("tool"),
-                    riskReason = approval.optString("riskReason"),
-                    targetDomain = approval.optString("targetDomain").ifEmpty { null }
-                  )
-                )
-              )
-            }
-          }
-          "done" -> {
-            val prUrl = event.optString("prUrl")
-            emit(ChatEvent.Done(event.optString("content"), prUrl.ifEmpty { null }))
-            return@flow
-          }
-          "error" -> {
-            emit(ChatEvent.Failure(event.optString("error", "Unknown error")))
-            return@flow
-          }
-          else -> Unit
+        val parsed = parseChatSseEvent(json) ?: continue
+        emit(parsed)
+        if (parsed is ChatEvent.Done || parsed is ChatEvent.Failure) {
+          return@flow
         }
       }
       emit(ChatEvent.Failure("Connection closed before completion"))
@@ -290,7 +412,8 @@ class OperatorRepository(private val settings: OperatorSettings) {
     val stream = if (status in 200..299) connection.inputStream else connection.errorStream
     val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
     if (status !in 200..299) {
-      throw IllegalStateException("HTTP $status: ${JSONObject(text).optString("error", text.take(120))}")
+      val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+      throw IllegalStateException("HTTP $status: ${msg.ifBlank { text.take(120) }}")
     }
     return JSONObject(text)
   }

@@ -1,9 +1,12 @@
 package com.operator.android.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.operator.android.OperatorShellContent
 import com.operator.android.data.Session
 import org.junit.Rule
 import org.junit.Test
@@ -63,7 +66,7 @@ class ScreenshotTest {
         )
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/recents.png")
   }
 
   /**
@@ -119,7 +122,7 @@ class ScreenshotTest {
         )
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/chat.png")
   }
 
   /** Phased chat while running: Steer/Stop controls and the Latest pill. */
@@ -140,7 +143,7 @@ class ScreenshotTest {
         )
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/phased.png")
   }
 
   @Test fun drawer() {
@@ -155,7 +158,36 @@ class ScreenshotTest {
         )
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/drawer.png")
+  }
+
+  /** Full OperatorShell under simulated Galaxy S24 status + nav bar insets with live state. */
+  @Test fun operatorShellS24() {
+    composeRule.setContent {
+      OperatorTheme {
+        OperatorShellContent(
+          chatState = previewState(running = false),
+          sessions = listOf(
+            session(id = "t1", title = "Audit Android QA gate", status = "running", updatedAt = "2026-01-01T00:00:00Z")
+          ),
+          sessionsLoading = false,
+          error = null,
+          onRefreshSessions = {},
+          onOpenSession = {},
+          onNewChat = {},
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          contentWindowInsets = WindowInsets(top = 38.dp, bottom = 24.dp)
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/operatorShellS24.png")
   }
 
   /** Banner state: published version newer than the installed build. */
@@ -165,7 +197,7 @@ class ScreenshotTest {
         UpdateBanner(state = UpdateState.Available(versionCode = 3), onTap = {})
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/updateBannerAvailable.png")
   }
 
   /** Banner state: the APK is downloading, so the action pill is hidden. */
@@ -175,7 +207,7 @@ class ScreenshotTest {
         UpdateBanner(state = UpdateState.Downloading, onTap = {})
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/updateBannerDownloading.png")
   }
 
   /** Banner state: a failed download surfaces its message in the warning colour. */
@@ -185,6 +217,6 @@ class ScreenshotTest {
         UpdateBanner(state = UpdateState.Failed("Download failed: HTTP 500"), onTap = {})
       }
     }
-    composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/updateBannerFailed.png")
   }
 }
