@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import NextImage from "next/image";
@@ -2620,7 +2620,21 @@ export function ChatStream({
     return null;
   }, [messages, activeTask?.tokenEconomics]);
 
-  const deduplicatedMessages = useMemo(() => deduplicateStreamMessages(messages), [messages]);
+  // REASONING cards render one per message row, so a stream replay (reconcile,
+  // retry, or a re-delivered persisted row) that re-appends an id already in the
+  // list would duplicate both the card and the React key. Collapse by id first,
+  // then apply the content-level dedupe/merge on the remaining unique rows.
+  const deduplicatedMessages = useMemo(() => {
+    const seenIds = new Set<string>();
+    const uniqueById = messages.filter((message) => {
+      const id = typeof message.id === "string" ? message.id : "";
+      if (!id) return true;
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    });
+    return deduplicateStreamMessages(uniqueById);
+  }, [messages]);
 
   // Single unified thread stream: normalize messages + optional task into ONE list
   // so chat threads, launchTask threads, API threads, and stored threads render
