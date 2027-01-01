@@ -81,7 +81,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-          "Operator",
+          "Sandy",
           style = MaterialTheme.typography.titleLarge,
           fontWeight = FontWeight.SemiBold,
           color = OperatorPalette.TextPrimary
@@ -205,7 +205,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
         verticalAlignment = Alignment.CenterVertically
       ) {
         Box(Modifier.weight(1f).heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
-          SearchField(value = draft, onValueChange = { draft = it }, placeholder = "Message Operator")
+          SearchField(value = draft, onValueChange = { draft = it }, placeholder = "Message Sandy")
         }
         Spacer(Modifier.width(8.dp))
         ComposerIconButton(
@@ -274,16 +274,27 @@ private fun ChatBubbleRow(message: ChatBubble) {
     ) {
       Column(Modifier.padding(12.dp)) {
         Text(
-          if (user) "You" else "Operator",
+          if (user) "You" else "Sandy",
           style = MaterialTheme.typography.labelMedium,
           color = if (user) OperatorPalette.Accent else OperatorPalette.TextSecondary
         )
         Spacer(Modifier.height(4.dp))
-        Text(
-          message.content.ifEmpty { if (message.pending) "…" else "" },
-          style = MaterialTheme.typography.bodyMedium,
-          color = OperatorPalette.TextPrimary
-        )
+        val content = message.content.ifEmpty { if (message.pending) "…" else "" }
+        // Fenced blocks render as copyable code cards; prose keeps the plain style.
+        parseBubbleSegments(content).forEach { segment ->
+          when (segment) {
+            is BubbleSegment.TextSegment -> Text(
+              segment.text,
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary
+            )
+            is BubbleSegment.CodeSegment -> CodeBlockCard(
+              language = segment.language,
+              code = segment.code,
+              modifier = Modifier.padding(vertical = 6.dp)
+            )
+          }
+        }
       }
     }
   }
