@@ -15,7 +15,7 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 const DEFAULT_APP_VERSION_CODE = 2;
-const DEFAULT_APP_APK_PATH = "/workspace/releases/sandy.apk";
+const DEFAULT_APP_APK_PATH = "/workspace/releases/operator-android.apk";
 const APK_PATH = "/api/app-version/apk";
 
 async function resolveVersionCode(): Promise<number> {
@@ -28,7 +28,11 @@ async function resolveVersionCode(): Promise<number> {
   try {
     const raw = await readFile(manifestPath, "utf8");
     const parsed = JSON.parse(raw) as { versionCode?: unknown };
-    if (typeof parsed.versionCode === "number" && Number.isFinite(parsed.versionCode) && parsed.versionCode > 0) {
+    if (
+      typeof parsed.versionCode === "number" &&
+      Number.isFinite(parsed.versionCode) &&
+      parsed.versionCode > 0
+    ) {
       return Math.floor(parsed.versionCode);
     }
   } catch {

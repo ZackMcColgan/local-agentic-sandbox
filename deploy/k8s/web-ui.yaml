@@ -113,7 +113,7 @@ spec:
             - name: USER_PROFILE_PATH
               value: "/workspace/.agent/settings/user_profile.json"
             - name: APP_APK_PATH
-              value: "/workspace/releases/sandy.apk"
+              value: "/workspace/releases/operator-android.apk"
             - name: APP_VERSION_CODE
               value: "2"
             - name: HOST_RUNNER_URL
