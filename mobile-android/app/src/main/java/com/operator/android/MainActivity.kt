@@ -37,6 +37,15 @@ import com.operator.android.ui.OperatorTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  private val chatViewModel: ChatViewModel by viewModels {
+    val app = application as OperatorApplication
+    val settings = OperatorSettings(applicationContext)
+    val repository = OperatorRepository(settings)
+    val voiceSteer = VoiceSteer(applicationContext)
+    val updateController = AppUpdateController(repository, applicationContext)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -52,14 +61,6 @@ class MainActivity : ComponentActivity() {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    val app = application as OperatorApplication
-    val settings = OperatorSettings(applicationContext)
-    val repository = OperatorRepository(settings)
-    val voiceSteer = VoiceSteer(applicationContext)
-    val updateController = AppUpdateController(repository, applicationContext)
-    val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
-    }
     // Deep link from a notification: tapping it opens the source thread.
     intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
       chatViewModel.openSession(threadId)
@@ -75,16 +76,8 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     // FLAG_ACTIVITY_SINGLE_TOP taps arrive here instead of onCreate: route the
-    // notification's thread through openSession so the deep link still works.
+    // notification's thread through the single activity ViewModel instance.
     setIntent(intent)
-    val app = application as OperatorApplication
-    val settings = OperatorSettings(applicationContext)
-    val repository = OperatorRepository(settings)
-    val voiceSteer = VoiceSteer(applicationContext)
-    val updateController = AppUpdateController(repository, applicationContext)
-    val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
-    }
     intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
