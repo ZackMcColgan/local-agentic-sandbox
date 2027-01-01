@@ -24,16 +24,13 @@ export async function GET() {
   try {
     apk = await readFile(apkPath);
   } catch {
-    return NextResponse.json(
-      { error: `APK not found at ${apkPath}` },
-      { status: 404 }
-    );
+    return NextResponse.json({ error: `APK not found at ${apkPath}` }, { status: 404 });
   }
   return new NextResponse(Buffer.from(apk), {
     headers: {
       "Content-Type": APK_MIME,
       "Content-Length": String(apk.byteLength),
-      "Cache-Control": "no-store"
-    }
+      "Cache-Control": "no-store",
+    },
   });
 }
