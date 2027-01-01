@@ -46,6 +46,31 @@ describe("chat/messageRender presentational components", () => {
     assert.ok(!html.includes("brief-collapse-toggle"));
   });
 
+  it("UserMessageContent fenced code blocks carry a copy button and language label", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UserMessageContent, {
+        content: "Fix this:\n```ts\nconst answer = 42;\nconsole.log(answer);\n```\nThanks",
+      })
+    );
+    assert.ok(html.includes('data-testid="user-code-block"'));
+    assert.ok(html.includes('data-testid="user-code-copy-btn"'));
+    assert.ok(html.includes('aria-label="Copy ts code"'));
+    assert.ok(html.includes("ts"), "language label is shown");
+    assert.ok(
+      !html.includes('data-testid="code-block"'),
+      "user bubble stays compact, no full CodeBlock card"
+    );
+    assert.ok(!/<pre[^>]*>\s*<div/.test(html), "no CodeBlock div nested inside <pre>");
+  });
+
+  it("UserMessageContent untagged multiline blocks also get the copy button", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UserMessageContent, { content: "Output:\n```\nplain line\n```\n" })
+    );
+    assert.ok(html.includes('data-testid="user-code-copy-btn"'));
+    assert.ok(html.includes('aria-label="Copy code"'));
+  });
+
   it("UserMessageContent collapses long prompts behind Show full brief toggle", () => {
     const longText = "a".repeat(400);
     const html = renderToStaticMarkup(

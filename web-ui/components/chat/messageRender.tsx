@@ -20,6 +20,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { classifyHostRunnerDisconnect } from "@/lib/liveActivity";
+import { copyText } from "../../lib/clipboard";
 import { ExecutionTraceItem } from "../ExecutionTrace";
 import { CompletionVerificationBadge } from "../CompletionVerificationBadge";
 import { SvgViewer } from "../SvgViewer";
@@ -82,6 +83,64 @@ import type { ChatMessage } from "../ChatStream";
 const BRIEF_COLLAPSE_MAX_CHARS = 320;
 const BRIEF_COLLAPSE_MAX_LINES = 6;
 
+// User-bubble fenced code block with a one-tap copy control. Compact by
+// design: the assistant path mounts the full CodeBlock card, but a user
+// pasting a long brief should not get card chrome inside their own bubble.
+function UserCodeBlock({ language, code }: { language?: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const body = code.replace(/\n$/, "");
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const ok = await copyText(body);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    setCopied(ok);
+    copyTimerRef.current = setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
+  return (
+    <div
+      data-testid="user-code-block"
+      className="group relative my-2 rounded-lg bg-emerald-100/70 dark:bg-black/60 border border-emerald-200/60 dark:border-zinc-800 overflow-hidden"
+    >
+      {language && (
+        <div className="px-2.5 pt-1.5 text-[10px] font-mono uppercase tracking-wide text-emerald-700 dark:text-emerald-400/80">
+          {language}
+        </div>
+      )}
+      <pre className="overflow-x-auto px-2.5 pb-2.5 text-xs font-mono text-emerald-950 dark:text-emerald-100">
+        <code>{body}</code>
+      </pre>
+      <button
+        type="button"
+        data-testid="user-code-copy-btn"
+        onClick={handleCopy}
+        aria-label={language ? `Copy ${language} code` : "Copy code"}
+        title={copied ? "Copied" : "Copy code"}
+        className="absolute top-1.5 right-1.5 p-1.5 rounded-md bg-white/70 dark:bg-zinc-900/80 border border-emerald-200/70 dark:border-zinc-700 text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-200 transition-colors cursor-pointer opacity-70 group-hover:opacity-100"
+      >
+        {copied ? (
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+      </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? "Copied" : ""}
+      </span>
+    </div>
+  );
+}
+
 export function UserMessageContent({ content }: { content: string }) {
   const [expanded, setExpanded] = useState(false);
   const collapsible =
@@ -111,11 +170,7 @@ export function UserMessageContent({ content }: { content: string }) {
           const lang = extractLanguageFromClassName(className);
           const rawText = extractNodeText(children);
           if (lang || rawText.includes("\n")) {
-            return (
-              <pre className="my-2 overflow-x-auto rounded-lg bg-emerald-100/70 dark:bg-black/60 p-2.5 text-xs font-mono text-emerald-950 dark:text-emerald-100">
-                <code>{rawText.replace(/\n$/, "")}</code>
-              </pre>
-            );
+            return <UserCodeBlock language={lang} code={rawText} />;
           }
           return (
             <code className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 font-mono text-xs break-words [overflow-wrap:anywhere]">
