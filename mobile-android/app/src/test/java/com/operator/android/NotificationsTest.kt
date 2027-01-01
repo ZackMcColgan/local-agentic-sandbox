@@ -132,7 +132,7 @@ class NotificationsTest {
     notifications.progressStarted("t1")
     idle()
     now = 500
-    notifications.progressUpdated("t1", "token burst")
+    notifications.progressUpdated("t1", "token burst ")
     idle()
     assertEquals(1, manager(context).allNotifications.size)
     now = Notifications.PROGRESS_THROTTLE_MS
@@ -140,6 +140,6 @@ class NotificationsTest {
     idle()
     val posted = manager(context).allNotifications
     assertEquals(1, posted.size)
-    assertEquals("more tokens", posted[0].extras.getString("android.text"))
+    assertEquals("token burst more tokens", posted[0].extras.getString("android.text"))
   }
 }

@@ -1,11 +1,14 @@
 package com.operator.android.data
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /**
@@ -23,6 +26,12 @@ class VoiceSteer(private val context: Context) {
   /** Starts listening; [onResult] receives the best transcript, [onFailure] a message. */
   fun start(onResult: (String) -> Unit, onFailure: (String) -> Unit) {
     stop()
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      onFailure("Microphone permission is required for voice steering")
+      return
+    }
     if (!available) {
       onFailure("Speech recognition unavailable on this device")
       return

@@ -6,22 +6,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
@@ -112,14 +115,22 @@ fun ThoughtChip(
     Surface(
       shape = RoundedCornerShape(percent = 50),
       color = OperatorPalette.SurfaceHigh,
-      modifier = Modifier.clickable(onClick = onToggle)
+      modifier = Modifier
+        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        .clickable(onClick = onToggle)
     ) {
-      Text(
-        (if (expanded) "▾" else "▸") + " Thought: $summary",
-        style = MaterialTheme.typography.labelMedium,
-        color = OperatorPalette.TextSecondary,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-      )
+      Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+      ) {
+        Text(
+          (if (expanded) "▾" else "▸") + " Thought: $summary",
+          style = MaterialTheme.typography.labelMedium,
+          color = OperatorPalette.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
     }
     if (expanded) {
       Text(
@@ -178,37 +189,59 @@ fun LatestPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
   Surface(
     shape = RoundedCornerShape(percent = 50),
     color = OperatorPalette.AccentSoft,
-    modifier = modifier.clickable(onClick = onClick)
+    modifier = modifier
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .clickable(onClick = onClick)
   ) {
-    Text(
-      "↓ Latest",
-      style = MaterialTheme.typography.labelSmall,
-      color = OperatorPalette.Accent,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-    )
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+      Text(
+        "↓ Latest",
+        style = MaterialTheme.typography.labelSmall,
+        color = OperatorPalette.Accent
+      )
+    }
   }
 }
 
-/** Rounded transparent-filled text field used by the composer and recents search. */
+/**
+ * Compact transparent-filled text field used by the composer and recents search.
+ * Accepts [modifier] so callers can size it with [Modifier.weight] inside a Row
+ * or [Modifier.fillMaxWidth] inside a search pill.
+ */
 @Composable
-fun SearchField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
-  TextField(
+fun SearchField(
+  value: String,
+  onValueChange: (String) -> Unit,
+  placeholder: String,
+  modifier: Modifier = Modifier
+) {
+  BasicTextField(
     value = value,
     onValueChange = onValueChange,
-    placeholder = { Text(placeholder, color = OperatorPalette.TextSecondary) },
     singleLine = true,
-    modifier = Modifier.fillMaxWidth(),
     textStyle = MaterialTheme.typography.bodyMedium.copy(color = OperatorPalette.TextPrimary),
-    colors = TextFieldDefaults.colors(
-      focusedContainerColor = Color.Transparent,
-      unfocusedContainerColor = Color.Transparent,
-      disabledContainerColor = Color.Transparent,
-      focusedTextColor = OperatorPalette.TextPrimary,
-      unfocusedTextColor = OperatorPalette.TextPrimary,
-      cursorColor = OperatorPalette.Accent,
-      focusedIndicatorColor = Color.Transparent,
-      unfocusedIndicatorColor = Color.Transparent
-    )
+    cursorBrush = SolidColor(OperatorPalette.Accent),
+    modifier = modifier.heightIn(min = 40.dp),
+    decorationBox = { innerTextField ->
+      Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+      ) {
+        if (value.isEmpty()) {
+          Text(
+            placeholder,
+            style = MaterialTheme.typography.bodyMedium,
+            color = OperatorPalette.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+        innerTextField()
+      }
+    }
   )
 }
 
@@ -240,21 +273,28 @@ fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
   Surface(
     shape = RoundedCornerShape(percent = 50),
     color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
-    modifier = Modifier.clickable(onClick = onClick)
+    modifier = Modifier
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .clickable(onClick = onClick)
   ) {
-    Text(
-      label,
-      style = MaterialTheme.typography.labelMedium,
-      color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary,
-      modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-    )
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+      Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+      )
+    }
   }
 }
 
 /**
- * Tappable recents row: status dot, one-line truncated title, relative-time
- * subtitle, and a pin badge for pinned threads. [nowMillis] anchors the
- * relative timestamp so tests and goldens stay deterministic.
+ * Flat hairline recents row: status dot, one-line truncated title, relative-time
+ * subtitle, and a pin badge for pinned threads, separated by a subtle hairline
+ * divider. [nowMillis] anchors the relative timestamp so tests and goldens stay
+ * deterministic.
  */
 @Composable
 fun RecentsCard(
@@ -262,15 +302,13 @@ fun RecentsCard(
   onOpen: () -> Unit,
   nowMillis: Long = System.currentTimeMillis()
 ) {
-  Surface(
-    shape = RoundedCornerShape(16.dp),
-    color = OperatorPalette.SurfaceHigh,
-    modifier = Modifier
-      .fillMaxWidth()
-      .clickable(onClick = onOpen)
-  ) {
+  Column(Modifier.fillMaxWidth()) {
     Row(
-      Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      Modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clickable(onClick = onOpen)
+        .padding(horizontal = 4.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       StatusDot(session.status)
@@ -298,5 +336,6 @@ fun RecentsCard(
         )
       }
     }
+    HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
   }
 }

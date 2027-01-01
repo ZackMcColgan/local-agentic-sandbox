@@ -8,8 +8,8 @@ import kotlinx.coroutines.launch
 /**
  * Handles notification action taps: "Approve once" POSTs the approvals API,
  * "Not now" just dismisses the notice, and "Stop" aborts the run server-side.
- * Every tap also cancels its notice so the action reads as decided and the
- * shade stays tidy; API calls run in the app's long-lived scope.
+ * Uses [goAsync] for network-backed actions so the system keeps the receiver
+ * alive until the API call completes.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -19,15 +19,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
       "com.operator.android.action.approve" -> {
         if (approvalId.isNotBlank()) {
           app.notifications.cancel(approvalId.hashCode())
-          app.scope.launch { app.repository.decideApproval(approvalId, approved = true) }
+          val pending = goAsync()
+          app.scope.launch {
+            try {
+              app.repository.decideApproval(approvalId, approved = true)
+            } finally {
+              pending.finish()
+            }
+          }
         }
       }
       "com.operator.android.action.stop" -> {
-        // "Stop" carries the thread id so it aborts the right run even if the app died.
         val threadId = intent.getStringExtra(MainActivity.EXTRA_THREAD_ID).orEmpty()
         if (threadId.isNotBlank()) {
           app.notifications.cancel(Notifications.PROGRESS_NOTIFICATION_ID)
-          app.scope.launch { app.repository.stopTurn(threadId) }
+          val pending = goAsync()
+          app.scope.launch {
+            try {
+              app.repository.stopTurn(threadId)
+            } finally {
+              pending.finish()
+            }
+          }
         }
       }
       "com.operator.android.action.notnow" ->

@@ -8,18 +8,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +46,14 @@ enum class RecentsFilter { All, Running, Pinned, Temp }
 
 /** True when the thread id marks a temporary (ephemeral) session. */
 fun isTempSession(session: Session): Boolean = session.id.startsWith("temp-")
+
+/** Returns the visible recents filter chips; Pinned and Temp stay hidden until backed by data. */
+fun visibleRecentsFilters(sessions: List<Session>): List<RecentsFilter> = buildList {
+  add(RecentsFilter.All)
+  add(RecentsFilter.Running)
+  if (sessions.any { it.pinned }) add(RecentsFilter.Pinned)
+  if (sessions.any { isTempSession(it) }) add(RecentsFilter.Temp)
+}
 
 /** Applies the active recents filter and the client-side text search. */
 fun filterSessions(
@@ -61,10 +77,9 @@ fun filterSessions(
 }
 
 /**
- * Drawer shell content: Sandy header, New chat button, mock nav rows, then the
- * recents list below. [statusBarsPadding] keeps the title clear of the clock when
- * edge-to-edge draws behind the system bars; the background is OLED black so the
- * sheet paints nothing above true black.
+ * Drawer shell content: header, New chat button, wired nav rows (no
+ * unbuilt no-op rows), then the recents list below. Applies both
+ * [statusBarsPadding] and [navigationBarsPadding] for edge-to-edge safety.
  */
 @Composable
 fun OperatorDrawer(
@@ -73,17 +88,19 @@ fun OperatorDrawer(
   error: String?,
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
+  modifier: Modifier = Modifier,
   onNewChat: () -> Unit = {},
-  onTempChat: () -> Unit = {},
+  onTempChat: (() -> Unit)? = null,
   selectedDestination: OperatorDestination = OperatorDestination.Chat,
-  onSelectDestination: (OperatorDestination) -> Unit = {},
-  modifier: Modifier = Modifier
+  onSelectDestination: ((OperatorDestination) -> Unit)? = null,
+  navActions: Map<String, () -> Unit> = emptyMap()
 ) {
   Column(
     modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
       .statusBarsPadding()
+      .navigationBarsPadding()
   ) {
     Text(
       "Sandy",
@@ -92,41 +109,87 @@ fun OperatorDrawer(
       color = OperatorPalette.TextPrimary,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)
     )
-    Row(
-      Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    if (onTempChat != null) {
+      Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        Surface(
+          shape = RoundedCornerShape(24.dp),
+          color = OperatorPalette.AccentSoft,
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onNewChat() }
+        ) {
+          Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+          ) {
+            Text(
+              "+ New chat",
+              style = MaterialTheme.typography.labelLarge,
+              color = OperatorPalette.Accent
+            )
+          }
+        }
+        Surface(
+          shape = RoundedCornerShape(24.dp),
+          color = OperatorPalette.SurfaceHigh,
+          modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onTempChat() }
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+          ) {
+            Text(
+              "Temp",
+              style = MaterialTheme.typography.labelLarge,
+              color = OperatorPalette.Warn
+            )
+          }
+        }
+      }
+    } else {
       Surface(
         shape = RoundedCornerShape(24.dp),
         color = OperatorPalette.AccentSoft,
-        modifier = Modifier.weight(1f).clickable { onNewChat() }
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp)
+          .defaultMinSize(minHeight = 48.dp)
+          .clickable { onNewChat() }
       ) {
-        Text(
-          "+ New chat",
-          style = MaterialTheme.typography.labelLarge,
-          color = OperatorPalette.Accent,
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-        )
-      }
-      Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = OperatorPalette.SurfaceHigh,
-        modifier = Modifier.clickable { onTempChat() }
-      ) {
-        Text(
-          "Temp",
-          style = MaterialTheme.typography.labelLarge,
-          color = OperatorPalette.Warn,
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-        )
+        Box(
+          contentAlignment = Alignment.CenterStart,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+          Text(
+            "+ New chat",
+            style = MaterialTheme.typography.labelLarge,
+            color = OperatorPalette.Accent
+          )
+        }
       }
     }
-    OperatorDestination.entries.forEach { dest ->
-      DrawerNavRow(
-        label = dest.label,
-        selected = dest == selectedDestination,
-        onClick = { onSelectDestination(dest) }
-      )
+    if (onSelectDestination != null) {
+      OperatorDestination.entries.forEach { dest ->
+        DrawerNavRow(
+          label = dest.label,
+          selected = dest == selectedDestination,
+          onClick = { onSelectDestination(dest) }
+        )
+      }
+    } else {
+      // Render only destinations backed by a real action (hide unbuilt / no-op rows).
+      DrawerNavItems.forEach { label ->
+        val action = navActions[label]
+        if (action != null) {
+          DrawerNavRow(label = label, selected = false, onClick = action)
+        }
+      }
     }
     Box(Modifier.fillMaxWidth().weight(1f)) {
       RecentsScreen(
@@ -140,12 +203,13 @@ fun OperatorDrawer(
   }
 }
 
-/** A single wired drawer navigation row. */
+/** A single wired drawer navigation row with a 48dp minimum touch target. */
 @Composable
-private fun DrawerNavRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun DrawerNavRow(label: String, selected: Boolean = false, onClick: () -> Unit) {
   Row(
     Modifier
       .fillMaxWidth()
+      .defaultMinSize(minHeight = 48.dp)
       .clickable(onClick = onClick)
       .padding(horizontal = 20.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically
@@ -159,10 +223,10 @@ private fun DrawerNavRow(label: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 /**
- * Flat recents list over GET /api/threads: status dot, one-line truncated title,
- * and relative time per row; All/Running/Pinned/Temp filter chips above the list
- * and a live thread count beside the search field. [nowMillis] anchors the
- * relative timestamps so goldens stay deterministic.
+ * Flat hairline recents list over GET /api/threads: status dot, one-line
+ * truncated title, and relative time per row; data-backed filter chips above
+ * the list, a 48dp refresh control, and a live thread count. [nowMillis]
+ * anchors the relative timestamps so goldens stay deterministic.
  */
 @Composable
 fun RecentsScreen(
@@ -171,17 +235,24 @@ fun RecentsScreen(
   error: String?,
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
-  nowMillis: Long = System.currentTimeMillis(),
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  nowMillis: Long = System.currentTimeMillis()
 ) {
   var query by remember { mutableStateOf("") }
   var filter by remember { mutableStateOf(RecentsFilter.All) }
+  val availableFilters = remember(sessions) { visibleRecentsFilters(sessions) }
+  LaunchedEffect(availableFilters) {
+    if (filter !in availableFilters) filter = RecentsFilter.All
+  }
   val filtered = remember(sessions, query, filter) {
     filterSessions(sessions, filter, query)
   }
 
   Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
       Text(
         "Recents",
         style = MaterialTheme.typography.titleLarge,
@@ -194,23 +265,35 @@ fun RecentsScreen(
         style = MaterialTheme.typography.bodySmall,
         color = OperatorPalette.TextSecondary
       )
+      Spacer(Modifier.weight(1f))
+      IconButton(
+        onClick = onRefresh,
+        modifier = Modifier.size(48.dp)
+      ) {
+        Icon(
+          imageVector = Icons.Default.Refresh,
+          contentDescription = "Refresh threads",
+          tint = OperatorPalette.TextSecondary
+        )
+      }
     }
     Surface(
       shape = RoundedCornerShape(24.dp),
       color = OperatorPalette.Surface,
-      modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+      modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
     ) {
       SearchField(
         value = query,
         onValueChange = { query = it },
-        placeholder = "Search threads"
+        placeholder = "Search threads",
+        modifier = Modifier.fillMaxWidth()
       )
     }
     Row(
       Modifier.fillMaxWidth().padding(top = 10.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      RecentsFilter.entries.forEach { chip ->
+      availableFilters.forEach { chip ->
         FilterChip(
           label = chip.name,
           selected = chip == filter,
@@ -229,13 +312,20 @@ fun RecentsScreen(
     LazyColumn(
       modifier = Modifier.fillMaxWidth().weight(1f),
       contentPadding = PaddingValues(top = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp)
+      verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
       items(filtered, key = { it.id }) { session ->
         RecentsCard(session = session, onOpen = { onOpen(session) }, nowMillis = nowMillis)
       }
       if (loading) {
-        item { Text("Loading…", style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary) }
+        item {
+          Text(
+            "Loading…",
+            style = MaterialTheme.typography.bodySmall,
+            color = OperatorPalette.TextSecondary,
+            modifier = Modifier.padding(vertical = 8.dp)
+          )
+        }
       }
     }
   }

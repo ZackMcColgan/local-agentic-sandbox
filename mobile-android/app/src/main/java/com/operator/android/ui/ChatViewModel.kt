@@ -2,23 +2,22 @@ package com.operator.android.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.operator.android.Notifications
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
-import com.operator.android.data.AppVersion
 import com.operator.android.data.BrowserActionResult
-import com.operator.android.data.BrowserHandoff
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
-import com.operator.android.Notifications
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.roundToInt
 
 data class ChatBubble(
   val id: String,
@@ -36,8 +35,10 @@ data class ApprovalUi(
 
 data class ChatUiState(
   val messages: List<ChatBubble> = emptyList(),
-  /** Streamed [ChatEvent.Thinking] payloads rendered as collapsible Thought chips. */
+  /** Streamed [ChatEvent.Thinking] payloads accumulated per turn as a Thought chip. */
   val thoughts: List<ChatBubble> = emptyList(),
+  /** Streamed [ChatEvent.ToolStart]/[ChatEvent.ToolEnd] phases for the active turn. */
+  val toolPhases: List<ToolPhase> = emptyList(),
   val approvals: List<ApprovalUi> = emptyList(),
   val busy: Boolean = false,
   val error: String? = null,
@@ -51,8 +52,12 @@ data class ChatUiState(
   val attachedFiles: List<String> = emptyList(),
   /** Slice 3: true while the voice-steer mic is transcribing. */
   val listening: Boolean = false,
-  /** Redesign: model shown in the header pill; defaults to the sandbox chat default. */
-  val model: String = "operator",
+  /** Server-reported active model shown in the header pill; blank hides the pill. */
+  val model: String = "",
+  /** Live context token count reported by SSE usage events. */
+  val contextTokens: Long? = null,
+  /** Live token throughput/context/cache footer stats from SSE usage events. */
+  val tokenParts: List<String> = emptyList(),
   /**
    * In-app update state: non-null only when GET /api/app-version publishes a version
    * newer than the installed build, driving the chat header's [UpdateBanner].
@@ -62,16 +67,109 @@ data class ChatUiState(
   val updateDownloading: Boolean = false
 )
 
+/** Formats a [ChatEvent.Usage] payload into human-readable token footer parts. */
+internal fun formatUsageTokenParts(usage: ChatEvent.Usage): List<String> {
+  val parts = mutableListOf<String>()
+  usage.tokensPerSec?.let { tps -> parts.add("${tps.roundToInt()} tok/s") }
+  usage.contextTokens?.let { ctx ->
+    val label = if (ctx >= 1_000L) "ctx ${ctx / 1_000L}k" else "ctx $ctx"
+    parts.add(label)
+  }
+  usage.cacheHitPercent?.let { pct -> parts.add("cache $pct%") }
+  if (parts.isEmpty()) {
+    usage.inputTokens?.let { parts.add("$it in") }
+    usage.outputTokens?.let { parts.add("$it out") }
+  }
+  return parts
+}
+
+/** Applies one streamed [ChatEvent] to [ChatUiState] (pure, unit-testable reducer). */
+internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiState = when (event) {
+  is ChatEvent.Token -> {
+    val messages = current.messages.toMutableList()
+    val lastIndex = messages.lastIndex
+    if (lastIndex >= 0 && messages[lastIndex].pending) {
+      messages[lastIndex] = messages[lastIndex].copy(content = messages[lastIndex].content + event.text)
+    }
+    current.copy(messages = messages)
+  }
+  is ChatEvent.Thinking -> {
+    if (event.text.isEmpty()) current
+    else {
+      val updated = if (current.thoughts.isEmpty()) {
+        listOf(ChatBubble(id = "thought-${current.messages.size}", role = "thinking", content = event.text))
+      } else {
+        val last = current.thoughts.last()
+        current.thoughts.dropLast(1) + last.copy(content = last.content + event.text)
+      }
+      current.copy(thoughts = updated)
+    }
+  }
+  is ChatEvent.ToolStart -> {
+    val phases = current.toolPhases.toMutableList()
+    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
+    if (runningIdx >= 0) {
+      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail)
+    } else {
+      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = false))
+    }
+    current.copy(toolPhases = phases)
+  }
+  is ChatEvent.ToolEnd -> {
+    val phases = current.toolPhases.toMutableList()
+    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
+    if (runningIdx >= 0) {
+      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail, done = true)
+    } else {
+      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = true))
+    }
+    current.copy(toolPhases = phases)
+  }
+  is ChatEvent.Usage -> {
+    val parts = formatUsageTokenParts(event)
+    current.copy(
+      contextTokens = event.contextTokens ?: current.contextTokens,
+      tokenParts = if (parts.isNotEmpty()) parts else current.tokenParts
+    )
+  }
+  is ChatEvent.ModelInfo -> {
+    val trimmed = event.model.trim()
+    if (trimmed.isNotEmpty()) current.copy(model = trimmed) else current
+  }
+  is ChatEvent.ApprovalRequired -> {
+    val approval = event.approval
+    if (current.approvals.any { it.id == approval.id }) current
+    else current.copy(
+      approvals = current.approvals + ApprovalUi(
+        approval.id,
+        approval.tool,
+        approval.riskReason,
+        approval.targetDomain
+      )
+    )
+  }
+  is ChatEvent.Done -> {
+    val messages = current.messages.toMutableList()
+    val lastIndex = messages.lastIndex
+    if (lastIndex >= 0 && messages[lastIndex].pending) {
+      val resolved = event.content.ifBlank { messages[lastIndex].content }
+      messages[lastIndex] = messages[lastIndex].copy(content = resolved, pending = false)
+    }
+    val nextModel = event.model?.trim()?.takeIf { it.isNotEmpty() } ?: current.model
+    val usageParts = event.usage?.let { formatUsageTokenParts(it) }.orEmpty()
+    current.copy(
+      messages = messages,
+      busy = false,
+      model = nextModel,
+      contextTokens = event.usage?.contextTokens ?: current.contextTokens,
+      tokenParts = if (usageParts.isNotEmpty()) usageParts else current.tokenParts
+    )
+  }
+  is ChatEvent.Failure -> current.copy(busy = false, error = event.message)
+}
+
 /**
  * Chat session view-model: streaming chat with live approvals pushed over SSE.
- * When [approvalNotifier] is set (wired from [OperatorApplication]), each streamed
- * approval also raises a system notification - Slice 2 of the Operator Android plan.
- * Slice 3 adds browser takeover controls and voice steering onto this session:
- * the mic transcript is queued as a mid-turn steer, and the browser widget drives
- * POST /api/host/browser takeover/resume for the active thread.
- * The redesign adds a header model pill ([ChatUiState.model] via [setModel]).
- * [updateController] drives the in-app update banner: [refreshUpdate] compares the
- * published version with the installed build and [installUpdate] downloads it.
  */
 class ChatViewModel(
   private val repository: OperatorRepository,
@@ -87,14 +185,27 @@ class ChatViewModel(
   var threadId: String = "thread-operator-android-${UUID.randomUUID()}"
     private set
 
+  private var hasOpenedThread: Boolean = false
+
   /**
    * Opens an existing session: swaps the active thread and loads its stored
    * messages from GET /api/threads/{id} so history is visible on the chat screen.
    */
   fun openSession(id: String) {
-    if (id.isBlank() || id == threadId) return
+    if (id.isBlank() || (id == threadId && hasOpenedThread)) return
+    hasOpenedThread = true
     threadId = id
-    _state.update { it.copy(messages = emptyList(), error = null, busy = false) }
+    _state.update {
+      it.copy(
+        messages = emptyList(),
+        thoughts = emptyList(),
+        toolPhases = emptyList(),
+        tokenParts = emptyList(),
+        contextTokens = null,
+        error = null,
+        busy = false
+      )
+    }
     refreshApprovals()
     viewModelScope.launch {
       repository.fetchThreadMessages(id)
@@ -132,11 +243,15 @@ class ChatViewModel(
    * clears the visible transcript/approvals so the next send opens a clean session.
    */
   fun startNewChat() {
+    hasOpenedThread = true
     threadId = "thread-operator-android-${UUID.randomUUID()}"
     _state.update {
       it.copy(
         messages = emptyList(),
         thoughts = emptyList(),
+        toolPhases = emptyList(),
+        tokenParts = emptyList(),
+        contextTokens = null,
         approvals = emptyList(),
         attachedFiles = emptyList(),
         isTemporary = false,
@@ -148,11 +263,15 @@ class ChatViewModel(
 
   /** Starts an ephemeral temporary chat using the server temp- thread id prefix. */
   fun startTemporaryChat() {
+    hasOpenedThread = true
     threadId = "temp-operator-android-${UUID.randomUUID()}"
     _state.update {
       it.copy(
         messages = emptyList(),
         thoughts = emptyList(),
+        toolPhases = emptyList(),
+        tokenParts = emptyList(),
+        contextTokens = null,
         approvals = emptyList(),
         attachedFiles = emptyList(),
         isTemporary = true,
@@ -180,25 +299,40 @@ class ChatViewModel(
     }
   }
 
-  // Redesign: recents list for the searchable session sheet (GET /api/threads).
+  // Recents list for the searchable session sheet (GET /api/threads).
   private val _sessions = MutableStateFlow<List<Session>>(emptyList())
   val sessions: StateFlow<List<Session>> = _sessions.asStateFlow()
 
   private val _sessionsLoading = MutableStateFlow(false)
   val sessionsLoading: StateFlow<Boolean> = _sessionsLoading.asStateFlow()
 
-  fun loadSessions() {
+  fun loadSessions(autoOpenLatest: Boolean = false) {
     if (_sessionsLoading.value) return
     _sessionsLoading.value = true
     viewModelScope.launch {
       repository.fetchSessions()
-        .onSuccess { _sessions.value = it }
+        .onSuccess { list ->
+          _sessions.value = list
+          if (autoOpenLatest && !hasOpenedThread && _state.value.messages.isEmpty() && list.isNotEmpty()) {
+            openSession(list.first().id)
+          }
+        }
         .onFailure { _state.update { state -> state.copy(error = "Recents failed: ${it.message}") } }
       _sessionsLoading.value = false
     }
   }
 
-  /** Redesign: updates the model pill label shown in the chat header. */
+  /** Fetches the active model name from the server so the header pill never uses a hardcoded fallback. */
+  fun loadActiveModel() {
+    viewModelScope.launch {
+      repository.fetchActiveModel()
+        .onSuccess { model ->
+          if (!model.isNullOrBlank()) setModel(model)
+        }
+    }
+  }
+
+  /** Updates the model pill label shown in the chat header. */
   fun setModel(model: String) {
     val trimmed = model.trim()
     if (trimmed.isEmpty()) return
@@ -254,11 +388,16 @@ class ChatViewModel(
       if (trimmed.isEmpty()) refs else "$refs\n\n$trimmed"
     }
     if (outbound.isEmpty() || _state.value.busy) return
+    hasOpenedThread = true
     _state.update { current ->
       current.copy(
         busy = true,
         error = null,
         attachedFiles = emptyList(),
+        thoughts = emptyList(),
+        toolPhases = emptyList(),
+        tokenParts = emptyList(),
+        contextTokens = null,
         messages = current.messages +
           ChatBubble(id = "u-${current.messages.size}", role = "user", content = outbound) +
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
@@ -267,51 +406,16 @@ class ChatViewModel(
     notifiers?.progressStarted(threadId)
     viewModelScope.launch {
       repository.streamChat(threadId, outbound).collect { event ->
+        _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
-          is ChatEvent.Token -> {
-            appendToAssistant(event.text)
-            notifiers?.progressUpdated(threadId, event.text)
-          }
-          is ChatEvent.Thinking -> {
-            // Live reasoning surfaces as a collapsible thought chip, not hidden.
-            if (event.text.isNotBlank()) {
-              _state.update { current ->
-                val thought = ChatBubble(
-                  id = "s-${current.thoughts.size}-${current.messages.size}",
-                  role = "thinking",
-                  content = event.text
-                )
-                current.copy(thoughts = current.thoughts + thought)
-              }
-            }
-          }
-          is ChatEvent.ApprovalRequired -> {
-            // Slice 2: approvals arrive live over the chat SSE stream, not via polling.
-            val approval = event.approval
-            _state.update { current ->
-              if (current.approvals.any { it.id == approval.id }) current
-              else current.copy(
-                approvals = current.approvals + ApprovalUi(
-                  approval.id,
-                  approval.tool,
-                  approval.riskReason,
-                  approval.targetDomain
-                )
-              )
-            }
-            approvalNotifier?.invoke(approval)
-          }
-          is ChatEvent.Done -> {
-            finishAssistant(event.content)
-            // Exactly one completion notice: build-complete when the server
-            // published a PR url, otherwise message-complete with the preview.
-            notifiers?.completion(threadId, event.content, event.prUrl)
-          }
+          is ChatEvent.Token -> notifiers?.progressUpdated(threadId, event.text)
+          is ChatEvent.ApprovalRequired -> approvalNotifier?.invoke(event.approval)
+          is ChatEvent.Done -> notifiers?.completion(threadId, event.content, event.prUrl)
           is ChatEvent.Failure -> {
-            _state.update { it.copy(busy = false, error = event.message) }
             notifiers?.progressFinished()
             refreshApprovals()
           }
+          else -> Unit
         }
       }
       refreshApprovals()
@@ -345,8 +449,6 @@ class ChatViewModel(
     _state.update { current ->
       val messages = current.messages.toMutableList()
       val lastIndex = messages.lastIndex
-      // Stop settles the streamed reply at whatever text has arrived so nothing
-      // stays stuck pending after the run is aborted server-side.
       if (lastIndex >= 0 && messages[lastIndex].pending) {
         messages[lastIndex] = messages[lastIndex].copy(pending = false)
       }
@@ -431,28 +533,5 @@ class ChatViewModel(
   override fun onCleared() {
     super.onCleared()
     voiceSteer.stop()
-  }
-
-  private fun appendToAssistant(delta: String) {
-    _state.update { current ->
-      val messages = current.messages.toMutableList()
-      val lastIndex = messages.lastIndex
-      if (lastIndex >= 0 && messages[lastIndex].pending) {
-        messages[lastIndex] = messages[lastIndex].copy(content = messages[lastIndex].content + delta)
-      }
-      current.copy(messages = messages)
-    }
-  }
-
-  private fun finishAssistant(finalContent: String) {
-    _state.update { current ->
-      val messages = current.messages.toMutableList()
-      val lastIndex = messages.lastIndex
-      if (lastIndex >= 0 && messages[lastIndex].pending) {
-        val resolved = finalContent.ifBlank { messages[lastIndex].content }
-        messages[lastIndex] = messages[lastIndex].copy(content = resolved, pending = false)
-      }
-      current.copy(messages = messages, busy = false)
-    }
   }
 }
