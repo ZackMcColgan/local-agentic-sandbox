@@ -251,6 +251,18 @@ class ChatViewModel(
     }
   }
 
+  /** Mid-turn steer of raw draft text (distinct from the mic transcript path). */
+  fun steerDraft(text: String) {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return
+    viewModelScope.launch { repository.steer(threadId, trimmed) }
+  }
+
+  /** Stop button: ends the busy flag locally; the backend aborts on its watchdog. */
+  fun stopTurn() {
+    _state.update { it.copy(busy = false) }
+  }
+
   fun decide(approval: ApprovalUi, approved: Boolean) {
     _state.update { current -> current.copy(approvals = current.approvals.filter { it.id != approval.id }) }
     viewModelScope.launch { repository.decideApproval(approval.id, approved) }

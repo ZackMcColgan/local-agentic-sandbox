@@ -66,6 +66,52 @@ class ScreenshotTest {
     composeRule.onRoot().captureRoboImage()
   }
 
+  /** Phased chat mock: brief bubble, thought chip, phase rows, approval, composer. */
+  @Test fun chat() {
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = phasedMockState(),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
+  /** Phased chat mock while running: Steer/Stop controls and the Latest pill. */
+  @Test fun phased() {
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = phasedMockState().copy(
+            running = true,
+            showLatest = true,
+            briefExpanded = true,
+            thoughtExpanded = true,
+            phases = phasedMockState().phases.map { it.copy(done = true) }
+          ),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
   @Test fun drawer() {
     composeRule.setContent {
       OperatorTheme {
