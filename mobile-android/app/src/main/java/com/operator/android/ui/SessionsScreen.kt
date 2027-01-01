@@ -88,9 +88,9 @@ fun OperatorDrawer(
   error: String?,
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
+  modifier: Modifier = Modifier,
   onNewChat: () -> Unit = {},
-  navActions: Map<String, () -> Unit> = emptyMap(),
-  modifier: Modifier = Modifier
+  navActions: Map<String, () -> Unit> = emptyMap()
 ) {
   Column(
     modifier
@@ -173,8 +173,8 @@ fun RecentsScreen(
   error: String?,
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
-  nowMillis: Long = System.currentTimeMillis(),
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  nowMillis: Long = System.currentTimeMillis()
 ) {
   var query by remember { mutableStateOf("") }
   var filter by remember { mutableStateOf(RecentsFilter.All) }
