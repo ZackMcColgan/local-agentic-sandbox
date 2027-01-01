@@ -35,6 +35,8 @@ data class ApprovalUi(
 
 data class ChatUiState(
   val messages: List<ChatBubble> = emptyList(),
+  /** Streamed [ChatEvent.Thinking] payloads rendered as collapsible Thought chips. */
+  val thoughts: List<ChatBubble> = emptyList(),
   val approvals: List<ApprovalUi> = emptyList(),
   val busy: Boolean = false,
   val error: String? = null,
@@ -208,7 +210,19 @@ class ChatViewModel(
       repository.streamChat(threadId, trimmed).collect { event ->
         when (event) {
           is ChatEvent.Token -> appendToAssistant(event.text)
-          is ChatEvent.Thinking -> Unit
+          is ChatEvent.Thinking -> {
+            // Live reasoning surfaces as a collapsible thought chip, not hidden.
+            if (event.text.isNotBlank()) {
+              _state.update { current ->
+                val thought = ChatBubble(
+                  id = "s-${current.thoughts.size}-${current.messages.size}",
+                  role = "thinking",
+                  content = event.text
+                )
+                current.copy(thoughts = current.thoughts + thought)
+              }
+            }
+          }
           is ChatEvent.ApprovalRequired -> {
             // Slice 2: approvals arrive live over the chat SSE stream, not via polling.
             val approval = event.approval
@@ -258,9 +272,10 @@ class ChatViewModel(
     viewModelScope.launch { repository.steer(threadId, trimmed) }
   }
 
-  /** Stop button: ends the busy flag locally; the backend aborts on its watchdog. */
+  /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
   fun stopTurn() {
     _state.update { it.copy(busy = false) }
+    viewModelScope.launch { repository.stopTurn(threadId) }
   }
 
   fun decide(approval: ApprovalUi, approved: Boolean) {

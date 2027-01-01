@@ -1,5 +1,6 @@
 package com.operator.android.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,22 +15,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-
-val MODEL_OPTIONS = listOf("Pi Qwen4 35B", "operator", "gpt-5.2", "claude-4.5", "llama-4-scout")
 
 /** Hard cap on the user-bubble preview before the expand toggle takes over. */
 const val USER_BRIEF_MAX_CHARS = 60
@@ -48,67 +52,77 @@ fun briefPreview(content: String): String {
 data class ToolPhase(val tool: String, val detail: String, val done: Boolean)
 
 /**
- * Mocked phased conversation state rendered by [PhasedChatContent]. This is the
- * design-review mock: the transcript (brief, thought, tool phases, approval,
- * assistant reply) is scripted so the goldens stay deterministic.
+ * Live phased conversation state rendered by [PhasedChatContent]. Every field is
+ * derived from [ChatUiState] and the streamed chat events - the screen itself
+ * holds no scripted transcript; only the golden tests sample fixed data here.
  */
-data class PhasedMockState(
-  val brief: String,
-  val assistantReply: String,
-  val thoughtSummary: String,
-  val thoughtDetail: String,
-  val phases: List<ToolPhase>,
-  val approval: ApprovalUi,
-  val tokenParts: List<String>,
-  val contextTokens: Long?,
-  val running: Boolean,
-  val showLatest: Boolean,
-  val briefExpanded: Boolean = false,
-  val thoughtExpanded: Boolean = false
-)
-
-/** The scripted mock conversation used by [ChatScreen] and the goldens. */
-fun phasedMockState(): PhasedMockState = PhasedMockState(
-  brief = "TASK: refactor the drawer truncation, add status dots, and verify the " +
-    "chat feed goldens end to end across the whole pipeline.",
-  assistantReply = "Done. The drawer rows truncate cleanly, status dots are live, " +
-    "and both goldens are recorded.",
-  thoughtSummary = "checking the recents truncation fix",
-  thoughtDetail = "Read RecentsScreen, compared sessionTitle against the stored " +
-    "titles, confirmed the ellipsis path before touching the feed.",
-  phases = listOf(
-    ToolPhase("Explore", "5 calls", true),
-    ToolPhase("Edit ChatScreen.kt", "+42 -17", true),
-    ToolPhase("Run tests", "streaming…", false)
-  ),
-  approval = ApprovalUi(id = "a1", tool = "shell", riskReason = "git push origin develop", targetDomain = null),
-  tokenParts = listOf("48 tok/s", "ctx 48k", "cache 71%"),
-  contextTokens = 48_000L,
-  running = false,
-  showLatest = false
+data class PhasedUiState(
+  val messages: List<ChatBubble> = emptyList(),
+  val thoughts: List<ChatBubble> = emptyList(),
+  val toolPhases: List<ToolPhase> = emptyList(),
+  val approvals: List<ApprovalUi> = emptyList(),
+  val assistantReply: String = "",
+  val contextTokens: Long? = null,
+  val running: Boolean = false,
+  val busy: Boolean = false,
+  val model: String = "operator",
+  val tokenParts: List<String> = emptyList()
 )
 
 /**
+ * Derives the live phased state from the view-model state: user messages keep
+ * the emerald bubble, streaming [ChatEvent.Thinking] payloads become the thought
+ * chip, the last settled assistant message becomes the plain reply, and the busy
+ * flag decides Steer/Stop vs Send. Pure so the mapping is unit-testable.
+ */
+fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
+  val settledAssistant = state.messages.lastOrNull { it.role == "assistant" && !it.pending }
+  return PhasedUiState(
+    messages = state.messages.filter { it.role == "user" },
+    thoughts = state.thoughts,
+    approvals = state.approvals,
+    assistantReply = settledAssistant?.content ?: "",
+    running = state.busy || state.thoughts.isNotEmpty(),
+    busy = state.busy,
+    model = state.model
+  )
+}
+
+/**
  * Phased chat surface: Sandy header with model pill and optional context-token
- * pill, emerald user bubble with expand, plain-text assistant reply, collapsible
- * Thought chip, tool phase rows, approval card wired to the approvals API, token
+ * pill, emerald user bubbles with expand, plain-text assistant reply, collapsible
+ * Thought chip per streamed thought, tool phase rows (omitted when the run
+ * reports no tool data), one approval card per pending approval, optional token
  * footer, and a rounded composer (attach/mic/send; Steer/Stop while running).
+ * [latestSignal] increments each time Latest is tapped and scrolls the feed to
+ * the bottom; [toastMessage] surfaces transient status (attach picker placeholder).
  */
 @Composable
 fun PhasedChatContent(
-  state: PhasedMockState,
-  onApprove: () -> Unit,
-  onDeny: () -> Unit,
+  state: PhasedUiState,
+  onApprove: (ApprovalUi) -> Unit,
+  onDeny: (ApprovalUi) -> Unit,
   onAttach: () -> Unit,
   onMic: () -> Unit,
   onSend: (String) -> Unit,
   onSteer: (String) -> Unit,
   onStop: () -> Unit,
-  onLatest: () -> Unit
+  onLatest: () -> Unit,
+  showLatest: Boolean = false,
+  latestSignal: Long = 0L,
+  toastMessage: String? = null
 ) {
-  var briefExpanded by remember { mutableStateOf(state.briefExpanded) }
-  var thoughtExpanded by remember { mutableStateOf(state.thoughtExpanded) }
+  val listState = rememberLazyListState()
+  var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
+  var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var draft by remember { mutableStateOf("") }
+
+  // Latest scrolls the feed to the bottom; the toast surfaces picker status.
+  LaunchedEffect(latestSignal) {
+    if (latestSignal > 0 && listState.layoutInfo.totalItemsCount > 0) {
+      listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+    }
+  }
 
   Column(
     Modifier
@@ -132,7 +146,7 @@ fun PhasedChatContent(
           Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text("Pi Qwen4 35B", style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
+          Text(state.model, style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
         }
       }
       state.contextTokens?.let { tokens ->
@@ -141,7 +155,16 @@ fun PhasedChatContent(
       }
     }
 
-    if (state.showLatest) {
+    if (toastMessage != null) {
+      Text(
+        toastMessage,
+        style = MaterialTheme.typography.labelMedium,
+        color = OperatorPalette.TextSecondary,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+      )
+    }
+
+    if (showLatest) {
       Row(Modifier.fillMaxWidth().padding(end = 16.dp), horizontalArrangement = Arrangement.End) {
         LatestPill(onClick = onLatest)
       }
@@ -149,11 +172,13 @@ fun PhasedChatContent(
 
     LazyColumn(
       modifier = Modifier.weight(1f).fillMaxWidth(),
+      state = listState,
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-      // User brief: emerald bubble, truncated preview, raw TASK behind expand.
-      item {
+      // User briefs: emerald bubble, truncated preview, raw text behind expand.
+      items(state.messages, key = { it.id }) { message ->
+        val expanded = briefExpandedIds.contains(message.id)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
           Surface(
             shape = RoundedCornerShape(
@@ -169,48 +194,63 @@ fun PhasedChatContent(
               Text("You", style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
               Spacer(Modifier.height(4.dp))
               Text(
-                if (briefExpanded) state.brief else briefPreview(state.brief),
+                if (expanded) message.content else briefPreview(message.content),
                 style = MaterialTheme.typography.bodyMedium,
                 color = OperatorPalette.TextPrimary
               )
               Text(
-                if (briefExpanded) "Show less" else "Expand",
+                if (expanded) "Show less" else "Expand",
                 style = MaterialTheme.typography.labelSmall,
                 color = OperatorPalette.Accent,
                 modifier = Modifier
                   .padding(top = 6.dp)
-                  .clickable { briefExpanded = !briefExpanded }
+                  .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
               )
             }
           }
         }
       }
 
-      item { ThoughtChip(summary = state.thoughtSummary, detail = state.thoughtDetail, expanded = thoughtExpanded, onToggle = { thoughtExpanded = !thoughtExpanded }) }
+      // Thought chip per streamed thought (omitted entirely when none stream).
+      items(state.thoughts, key = { "t-" + it.id }) { thought ->
+        val expanded = thoughtExpandedIds.contains(thought.id)
+        ThoughtChip(
+          summary = thought.content.lineSequence().firstOrNull().orEmpty().trim(),
+          detail = thought.content,
+          expanded = expanded,
+          onToggle = { thoughtExpandedIds = thoughtExpandedIds.toggleId(thought.id) }
+        )
+      }
 
-      item {
-        Column(Modifier.fillMaxWidth()) {
-          state.phases.forEach { phase -> ToolPhaseRow(phase.tool, phase.detail, phase.done) }
+      // Tool phase rows: rendered only when the run actually reports tool data.
+      if (state.toolPhases.isNotEmpty()) {
+        item {
+          Column(Modifier.fillMaxWidth()) {
+            state.toolPhases.forEach { phase -> ToolPhaseRow(phase.tool, phase.detail, phase.done) }
+          }
         }
       }
 
-      item {
+      // Approval cards: one per pending approval from the approvals API.
+      items(state.approvals, key = { "a-" + it.id }) { approval ->
         ApprovalCard(
-          approval = state.approval,
-          onApprove = onApprove,
-          onReject = onDeny,
+          approval = approval,
+          onApprove = { onApprove(approval) },
+          onReject = { onDeny(approval) },
           modifier = Modifier.padding(vertical = 6.dp)
         )
       }
 
-      // Assistant: plain text, no bubble.
-      item {
-        Text(
-          state.assistantReply,
-          style = MaterialTheme.typography.bodyMedium,
-          color = OperatorPalette.TextPrimary,
-          modifier = Modifier.fillMaxWidth()
-        )
+      // Assistant: plain text, no bubble; shown only once real text exists.
+      if (state.assistantReply.isNotBlank()) {
+        item {
+          Text(
+            state.assistantReply,
+            style = MaterialTheme.typography.bodyMedium,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.fillMaxWidth()
+          )
+        }
       }
     }
 
@@ -247,23 +287,41 @@ fun PhasedChatContent(
   }
 }
 
+/** Toggle membership of [id] in a set of expanded row ids. */
+private fun Set<String>.toggleId(id: String): Set<String> =
+  if (contains(id)) filterNot { it == id }.toSet() else plus(id)
+
 /**
- * Primary chat surface rendering the mocked phased transcript. Approval buttons
- * wire to the existing approvals API via [ChatViewModel.decide].
+ * Primary chat surface rendering the live phased transcript from
+ * [ChatViewModel.state]: real messages, streamed thoughts, pending approvals,
+ * Steer/Stop wired to the thread steer/stop endpoints. The attach picker is a
+ * placeholder toast; Latest scrolls the feed to the bottom.
  */
 @Composable
 fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPadding: PaddingValues) {
-  val approval = ApprovalUi(id = "a1", tool = "shell", riskReason = "git push origin develop", targetDomain = null)
+  val state by viewModel.state.collectAsState()
+  val context = LocalContext.current
+  var latestSignal by remember { mutableStateOf(0L) }
+  var attachToast by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(attachToast) {
+    val message = attachToast ?: return@LaunchedEffect
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+  }
+
   PhasedChatContent(
-    state = phasedMockState(),
-    onApprove = { viewModel.decide(approval, true) },
-    onDeny = { viewModel.decide(approval, false) },
-    onAttach = {},
+    state = phasedUiStateFrom(state),
+    onApprove = { viewModel.decide(it, true) },
+    onDeny = { viewModel.decide(it, false) },
+    onAttach = { attachToast = "File picker coming soon" },
     onMic = viewModel::listenAndSteer,
     onSend = { viewModel.send(it) },
     onSteer = { viewModel.steerDraft(it) },
     onStop = { viewModel.stopTurn() },
-    onLatest = {}
+    onLatest = { latestSignal += 1L },
+    showLatest = state.messages.size > 1,
+    latestSignal = latestSignal,
+    toastMessage = attachToast
   )
 }
 
