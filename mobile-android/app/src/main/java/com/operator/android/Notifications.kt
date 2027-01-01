@@ -25,12 +25,16 @@ import com.operator.android.data.Approval
 class Notifications(
   private val context: Context,
   private val onApprove: (String) -> Unit,
-  private val onStop: (String) -> Unit
+  private val onStop: (String) -> Unit,
+  private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
   private val manager: NotificationManager
     get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
   private val handler = Handler(Looper.getMainLooper())
+
+  /** Wall-clock millis of the last progress repost; drives the [PROGRESS_THROTTLE_MS] gate. */
+  private var lastProgressPostMs = 0L
 
   /** Creates all channels; safe to call repeatedly (createNotificationChannel is idempotent). */
   fun ensureChannels() {
@@ -50,6 +54,9 @@ class Notifications(
       }
     )
   }
+
+  /** Notification id used for approval notices; the "Not now" tap cancels it. */
+  fun approvalNotificationId(approval: Approval): Int = approval.id.hashCode()
 
   /** Approval needed: Approve once -> approvals API; Not now -> dismiss the notice. */
   fun approval(
@@ -76,6 +83,7 @@ class Notifications(
   /** Live progress while the run is busy; replaced in place so the shade stays tidy. */
   fun progressStarted(threadId: String) {
     if (!granted()) return
+    lastProgressPostMs = clock()
     val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
       .setContentTitle("Operator is working")
@@ -90,9 +98,15 @@ class Notifications(
     handler.post { manager.notify(PROGRESS_NOTIFICATION_ID, notification) }
   }
 
-  /** Keeps the progress notification fresh as streamed text arrives. */
+  /**
+   * Keeps the progress notification fresh as streamed text arrives, reposted at most
+   * once every [PROGRESS_THROTTLE_MS] so a fast token stream cannot flood the shade.
+   */
   fun progressUpdated(threadId: String, streamed: String) {
     if (!granted()) return
+    val now = clock()
+    if (now - lastProgressPostMs < PROGRESS_THROTTLE_MS) return
+    lastProgressPostMs = now
     val preview = streamed.take(PROGRESS_PREVIEW_CHARS).replace('\n', ' ').trim()
     val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
       .setSmallIcon(android.R.drawable.ic_menu_info_details)
@@ -114,6 +128,16 @@ class Notifications(
   }
 
   /**
+   * Exactly one completion notice per run: [buildComplete] (with the PR link) when the
+   * server published a pull-request URL, otherwise [messageComplete] with the reply preview.
+   * The ongoing progress notice is cleared in both cases.
+   */
+  fun completion(threadId: String, reply: String, prUrl: String?) {
+    progressFinished()
+    if (prUrl != null) buildComplete(threadId, prUrl) else messageComplete(threadId, reply)
+  }
+
+  /**
    * Message complete with a reply preview; tapping opens the thread that produced it.
    */
   fun messageComplete(threadId: String, reply: String) {
@@ -129,8 +153,8 @@ class Notifications(
     handler.post { manager.notify(threadId.hashCode(), notification) }
   }
 
-  /** Build complete with Open Thread View and PR actions. */
-  fun buildComplete(threadId: String) {
+  /** Build complete with Open Thread View and a PR action deep-linking to [prUrl]. */
+  fun buildComplete(threadId: String, prUrl: String) {
     if (!granted()) return
     val openIntent = PendingIntent.getActivity(
       context,
@@ -144,13 +168,13 @@ class Notifications(
     val prIntent = PendingIntent.getActivity(
       context,
       threadId.hashCode() + 1,
-      Intent(Intent.ACTION_VIEW, android.net.Uri.parse(REPO_PULLS_URL)),
+      Intent(Intent.ACTION_VIEW, android.net.Uri.parse(prUrl)),
       PendingIntent.FLAG_IMMUTABLE
     )
     val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
       .setSmallIcon(android.R.drawable.ic_menu_manage)
       .setContentTitle("Build complete")
-      .setContentText("Open the thread view or review pull requests.")
+      .setContentText("Open the thread view or review the pull request.")
       .setContentIntent(openIntent)
       .setAutoCancel(true)
       .addAction(android.R.drawable.ic_menu_view, "Open Thread View", openIntent)
@@ -210,6 +234,6 @@ class Notifications(
     const val CHANNEL_MESSAGES = "operator-messages"
     const val PROGRESS_NOTIFICATION_ID = 1_001
     private const val PROGRESS_PREVIEW_CHARS = 80
-    private const val REPO_PULLS_URL = "https://github.com/ZackMcColgan/local-agentic-sandbox/pulls"
+    const val PROGRESS_THROTTLE_MS = 2_000L
   }
 }

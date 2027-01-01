@@ -1,6 +1,7 @@
 package com.operator.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -68,6 +69,25 @@ class MainActivity : ComponentActivity() {
       OperatorTheme {
         OperatorShell(chatViewModel)
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    // FLAG_ACTIVITY_SINGLE_TOP taps arrive here instead of onCreate: route the
+    // notification's thread through openSession so the deep link still works.
+    setIntent(intent)
+    val app = application as OperatorApplication
+    val settings = OperatorSettings(applicationContext)
+    val repository = OperatorRepository(settings)
+    val voiceSteer = VoiceSteer(applicationContext)
+    val updateController = AppUpdateController(repository, applicationContext)
+    val chatViewModel: ChatViewModel by viewModels {
+      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+    }
+    intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+      chatViewModel.openSession(threadId)
+      chatViewModel.loadHistory()
     }
   }
 

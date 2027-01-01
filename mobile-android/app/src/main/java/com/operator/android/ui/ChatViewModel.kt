@@ -255,14 +255,13 @@ class ChatViewModel(
           }
           is ChatEvent.Done -> {
             finishAssistant(event.content)
-            notifiers?.let {
-              it.progressFinished()
-              it.messageComplete(threadId, event.content)
-              it.buildComplete(threadId)
-            }
+            // Exactly one completion notice: build-complete when the server
+            // published a PR url, otherwise message-complete with the preview.
+            notifiers?.completion(threadId, event.content, event.prUrl)
           }
           is ChatEvent.Failure -> {
             _state.update { it.copy(busy = false, error = event.message) }
+            notifiers?.progressFinished()
             refreshApprovals()
           }
         }
