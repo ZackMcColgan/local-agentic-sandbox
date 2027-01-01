@@ -85,10 +85,14 @@ jobs:
           npm test
 
   coverage-report:
-    name: Code Coverage Report
+    name: Code Coverage Report (Shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs: test-and-typecheck
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     permissions:
       contents: read
       pull-requests: write
@@ -107,13 +111,23 @@ jobs:
         run: |
           npm ci --workspaces || npm install
 
-      - name: Run Coverage
+      - name: Run Coverage Shard
         working-directory: web-ui
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
           set -o pipefail
-          npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test 'tests/**/*.test.ts' 2>&1 | tee coverage-output.txt
+          mapfile -t ALL_TESTS < <(find tests -name '*.test.ts' | LC_ALL=C sort)
+          TOTAL=${#ALL_TESTS[@]}
+          PER=$(( (TOTAL + 3) / 4 ))
+          START=$(( (${{ matrix.shard }} - 1) * PER ))
+          SHARD_TESTS=("${ALL_TESTS[@]:$START:$PER}")
+          echo "Coverage shard ${{ matrix.shard }}/4: ${#SHARD_TESTS[@]} of ${TOTAL} suites"
+          if [ ${#SHARD_TESTS[@]} -eq 0 ]; then
+            echo "No suites assigned to coverage shard ${{ matrix.shard }}/4" | tee coverage-output.txt
+          else
+            npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test "${SHARD_TESTS[@]}" 2>&1 | tee coverage-output.txt
+          fi
 
       - name: Build Coverage Summary
         working-directory: web-ui
@@ -140,8 +154,9 @@ jobs:
       - name: Upload HTML Report
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report
+          name: coverage-report-shard-${{ matrix.shard }}
           path: web-ui/coverage/
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Comment Coverage on PR
@@ -150,11 +165,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           SUMMARY=$(cat web-ui/coverage-summary.txt)
-          BODY="## Coverage Report
+          BODY="## Coverage Report (shard ${{ matrix.shard }}/4)
           \`\`\`
           $SUMMARY
           \`\`\`
-          Full HTML report available in the \`coverage-report\` artifact.
+          HTML report: \`coverage-report-shard-${{ matrix.shard }}\` artifact.
           _Visibility only â€” not a merge gate._"
           gh pr comment ${{ github.event.pull_request.number }} --body "$BODY"
 
