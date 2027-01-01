@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
  */
 export const dynamic = "force-dynamic";
 
-const DEFAULT_APP_APK_PATH = "C:/Users/zackm/sandy.apk";
+const DEFAULT_APP_APK_PATH = "/workspace/releases/sandy.apk";
 const APK_MIME = "application/vnd.android.package-archive";
 
 function resolveApkPath(): string {

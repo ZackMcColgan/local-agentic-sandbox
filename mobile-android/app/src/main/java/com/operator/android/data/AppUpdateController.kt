@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,6 +105,19 @@ class AppUpdateController(
     }.getOrNull()
     if (fileProviderUri != null) return InstalledApk(apk, fileProviderUri, viaFileProvider = true)
     return InstalledApk(apk, Uri.fromFile(apk), viaFileProvider = false)
+  }
+
+  /** Returns true when this app is allowed to launch the package installer for APKs (API 26+). */
+  fun canRequestPackageInstalls(): Boolean =
+    runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+
+  /** Opens system Settings so the user can grant Install Unknown Apps for this package. */
+  fun openUnknownAppSourcesSettings() {
+    val intent = Intent(
+      Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+      Uri.parse("package:${context.packageName}")
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
   }
 
   /** Fires ACTION_VIEW so the system package installer offers [apk]. */

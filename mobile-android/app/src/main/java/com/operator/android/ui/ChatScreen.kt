@@ -66,7 +66,8 @@ data class PhasedUiState(
   val running: Boolean = false,
   val busy: Boolean = false,
   val model: String = "operator",
-  val tokenParts: List<String> = emptyList()
+  val tokenParts: List<String> = emptyList(),
+  val update: UpdateState? = null
 )
 
 /**
@@ -84,7 +85,8 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     assistantReply = "",
     running = state.busy,
     busy = state.busy,
-    model = state.model
+    model = state.model,
+    update = if (state.updateDownloading) UpdateState.Downloading else state.update
   )
 }
 
@@ -108,6 +110,7 @@ fun PhasedChatContent(
   onSteer: (String) -> Unit,
   onStop: () -> Unit,
   onLatest: () -> Unit,
+  onInstallUpdate: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -153,6 +156,14 @@ fun PhasedChatContent(
         Spacer(Modifier.width(8.dp))
         ContextTokensPill(tokens)
       }
+    }
+
+    if (state.update != null) {
+      UpdateBanner(
+        state = state.update,
+        onTap = onInstallUpdate,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+      )
     }
 
     if (toastMessage != null) {
@@ -330,6 +341,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onSteer = { viewModel.steerDraft(it) },
     onStop = { viewModel.stopTurn() },
     onLatest = { latestSignal += 1L },
+    onInstallUpdate = viewModel::installUpdate,
     showLatest = state.messages.size > 1,
     latestSignal = latestSignal,
     toastMessage = attachToast

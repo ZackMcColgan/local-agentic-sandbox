@@ -112,6 +112,10 @@ spec:
               value: "/workspace/.agent/runs.db"
             - name: USER_PROFILE_PATH
               value: "/workspace/.agent/settings/user_profile.json"
+            - name: APP_APK_PATH
+              value: "/workspace/releases/sandy.apk"
+            - name: APP_VERSION_CODE
+              value: "2"
             - name: HOST_RUNNER_URL
               value: "http://host-runner-service:8765"
             - name: HOST_CHECKOUT_PATH

@@ -189,7 +189,17 @@ class ChatViewModel(
   fun installUpdate() {
     val controller = updateController ?: return
     if (_state.value.updateDownloading) return
-    _state.update { it.copy(updateDownloading = true) }
+    if (!controller.canRequestPackageInstalls()) {
+      controller.openUnknownAppSourcesSettings()
+      _state.update {
+        it.copy(
+          updateDownloading = false,
+          update = UpdateState.Failed("Allow 'Install unknown apps' in Settings, then tap Update again.")
+        )
+      }
+      return
+    }
+    _state.update { it.copy(updateDownloading = true, update = UpdateState.Downloading) }
     viewModelScope.launch {
       when (val outcome = controller.downloadUpdate(installedVersionCode)) {
         is UpdateOutcome.Downloaded -> {
