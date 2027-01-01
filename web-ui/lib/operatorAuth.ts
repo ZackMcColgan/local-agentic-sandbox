@@ -1,5 +1,4 @@
 import crypto from "crypto";
-import { verifyLocalUiSessionRequest } from "@/lib/localUiAuth";
 
 export const OPERATOR_TOKEN_HEADER = "x-operator-token";
 
@@ -25,9 +24,9 @@ function extractRequestToken(req: Request): string | null {
  * Verifies token authentication for sensitive host routes (/api/host/approvals,
  * mutating /api/host/browser, /api/settings/host).
  *
- * When OPERATOR_API_TOKEN is configured, requests must supply a matching
- * X-Operator-Token / Authorization: Bearer token OR carry a valid signed
- * Local UI session cookie/header. Fails closed with HTTP 401 otherwise.
+ * When OPERATOR_API_TOKEN is configured, requests MUST supply a matching
+ * X-Operator-Token or Authorization: Bearer token. Fails closed with HTTP 401
+ * otherwise (no session-cookie bypass).
  */
 export function verifyOperatorAuth(
   req: Request
@@ -42,14 +41,9 @@ export function verifyOperatorAuth(
     return { ok: true };
   }
 
-  const session = verifyLocalUiSessionRequest(req);
-  if (session.ok) {
-    return { ok: true };
-  }
-
   return {
     ok: false,
     status: 401,
-    error: "Unauthorized: valid X-Operator-Token or local UI session required.",
+    error: "Unauthorized: valid X-Operator-Token required.",
   };
 }

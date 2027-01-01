@@ -10,17 +10,29 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -67,7 +79,7 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       OperatorTheme {
-        OperatorShell(chatViewModel)
+        OperatorShell(chatViewModel, settings)
       }
     }
   }
@@ -133,12 +145,13 @@ private class ChatViewModelFactory(
  * collides with the clock.
  */
 @Composable
-private fun OperatorShell(chatViewModel: ChatViewModel) {
+private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettings) {
   val drawerState = rememberDrawerState(DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
   val chatState by chatViewModel.state.collectAsState()
+  var showSettingsDialog by remember { mutableStateOf(false) }
 
   ModalNavigationDrawer(
     drawerState = drawerState,
@@ -160,6 +173,12 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
           onNewChat = {
             chatViewModel.startNewChat()
             scope.launch { drawerState.close() }
+          },
+          onNavSelect = { label ->
+            if (label == "Settings") {
+              showSettingsDialog = true
+            }
+            scope.launch { drawerState.close() }
           }
         )
       }
@@ -175,4 +194,69 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
       )
     }
   }
+
+  if (showSettingsDialog) {
+    OperatorSettingsDialog(
+      initialBaseUrl = settings.baseUrl,
+      initialApiToken = settings.apiToken,
+      onDismiss = { showSettingsDialog = false },
+      onSave = { baseUrl, apiToken ->
+        settings.baseUrl = baseUrl
+        settings.apiToken = apiToken
+        showSettingsDialog = false
+      }
+    )
+  }
+}
+
+@Composable
+internal fun OperatorSettingsDialog(
+  initialBaseUrl: String,
+  initialApiToken: String,
+  onDismiss: () -> Unit,
+  onSave: (baseUrl: String, apiToken: String) -> Unit
+) {
+  var baseUrl by remember(initialBaseUrl) { mutableStateOf(initialBaseUrl) }
+  var apiToken by remember(initialApiToken) { mutableStateOf(initialApiToken) }
+  var showToken by remember { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Settings") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+          value = baseUrl,
+          onValueChange = { baseUrl = it },
+          label = { Text("Server URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+          value = apiToken,
+          onValueChange = { apiToken = it },
+          label = { Text("Operator API Token") },
+          placeholder = { Text("Optional X-Operator-Token") },
+          singleLine = true,
+          visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+          trailingIcon = {
+            TextButton(onClick = { showToken = !showToken }) {
+              Text(if (showToken) "Hide" else "Show")
+            }
+          },
+          modifier = Modifier.fillMaxWidth()
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = { onSave(baseUrl, apiToken) }) {
+        Text("Save")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    }
+  )
 }

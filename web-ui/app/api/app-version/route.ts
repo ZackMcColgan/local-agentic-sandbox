@@ -10,7 +10,7 @@ import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 
 const DEFAULT_APP_VERSION_CODE = 2;
-const DEFAULT_APP_APK_PATH = "C:/Users/zackm/sandy.apk";
+const DEFAULT_APP_APK_PATH = "/workspace/releases/operator-android.apk";
 const APK_PATH = "/api/app-version/apk";
 
 function resolveVersionCode(): number {

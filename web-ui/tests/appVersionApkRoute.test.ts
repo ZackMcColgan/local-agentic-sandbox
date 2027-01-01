@@ -21,7 +21,7 @@ describe("APK Route (/api/app-version/apk)", () => {
   });
 
   it("serves the APK with the android package-archive mime type", async () => {
-    const apk = join(directory, "sandy.apk");
+    const apk = join(directory, "operator-android.apk");
     await writeFile(apk, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]));
     process.env.APP_APK_PATH = apk;
 
@@ -41,7 +41,7 @@ describe("APK Route (/api/app-version/apk)", () => {
     assert.match(json.error, /APK not found/);
   });
 
-  it("defaults to C:/Users/zackm/sandy.apk when APP_APK_PATH is unset", async () => {
+  it("defaults to /workspace/releases/operator-android.apk when APP_APK_PATH is unset", async () => {
     // No APP_APK_PATH set; a missing default path must produce the 404 JSON error.
     const res = await GET();
     if (res.status === 404) {

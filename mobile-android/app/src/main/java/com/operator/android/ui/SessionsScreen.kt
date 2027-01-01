@@ -74,6 +74,7 @@ fun OperatorDrawer(
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
   onNewChat: () -> Unit = {},
+  onNavSelect: (String) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   Column(
@@ -101,7 +102,7 @@ fun OperatorDrawer(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
       )
     }
-    DrawerNavItems.forEach { label -> DrawerNavRow(label) }
+    DrawerNavItems.forEach { label -> DrawerNavRow(label, onClick = { onNavSelect(label) }) }
     Box(Modifier.fillMaxWidth().weight(1f)) {
       RecentsScreen(
         sessions = sessions,
@@ -114,13 +115,13 @@ fun OperatorDrawer(
   }
 }
 
-/** A single drawer navigation row; the click is a deliberate no-op mock. */
+/** A single drawer navigation row. */
 @Composable
-private fun DrawerNavRow(label: String) {
+private fun DrawerNavRow(label: String, onClick: () -> Unit = {}) {
   Row(
     Modifier
       .fillMaxWidth()
-      .clickable { }
+      .clickable { onClick() }
       .padding(horizontal = 20.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {

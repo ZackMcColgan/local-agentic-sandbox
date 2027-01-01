@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { verifyOperatorAuth } from "../lib/operatorAuth";
+import { issueLocalUiSessionToken, LOCAL_UI_SESSION_HEADER_NAME } from "../lib/localUiAuth";
 
 test("verifyOperatorAuth allows requests when OPERATOR_API_TOKEN is unset", () => {
   const prev = process.env.OPERATOR_API_TOKEN;
@@ -56,6 +57,28 @@ test("verifyOperatorAuth accepts matching X-Operator-Token and Authorization Bea
       })
     );
     assert.deepEqual(byBearer, { ok: true });
+  } finally {
+    if (prev === undefined) delete process.env.OPERATOR_API_TOKEN;
+    else process.env.OPERATOR_API_TOKEN = prev;
+  }
+});
+
+test("verifyOperatorAuth fails closed even with a valid local UI session when OPERATOR_API_TOKEN is set", () => {
+  const prev = process.env.OPERATOR_API_TOKEN;
+  process.env.OPERATOR_API_TOKEN = "super-secret-operator-token-2026";
+  try {
+    const issued = issueLocalUiSessionToken();
+    const res = verifyOperatorAuth(
+      new Request("http://localhost:3000/api/host/approvals", {
+        method: "POST",
+        headers: {
+          host: "localhost:3000",
+          [LOCAL_UI_SESSION_HEADER_NAME]: issued.token,
+        },
+      })
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.status, 401);
   } finally {
     if (prev === undefined) delete process.env.OPERATOR_API_TOKEN;
     else process.env.OPERATOR_API_TOKEN = prev;
