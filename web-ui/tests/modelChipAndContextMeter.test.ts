@@ -23,6 +23,8 @@ describe("Header model chip label (formatShortModelLabel)", () => {
     assert.equal(formatShortModelLabel("Swift-1.5-Qwen3.8-27B-IQ3_XS"), "Swift-1.5 (IQ3_XS)");
     assert.equal(formatShortModelLabel("swift-15-27b-mtp"), "Swift-1.5");
     assert.equal(formatShortModelLabel("swift-27b"), "Swift-27B");
+    assert.equal(formatShortModelLabel("swift-qwen4-35b-a3b-gsq-iq3_xxs"), "Swift-35B");
+    assert.equal(formatShortModelLabel("swift"), "Swift-35B");
   });
 
   it("does not fall back generic qwen IDs to hardcoded Qwen3.8", () => {
