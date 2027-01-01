@@ -1,9 +1,14 @@
 package com.operator.android
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
@@ -17,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.operator.android.data.AppUpdateController
@@ -34,15 +40,30 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+
+    // Slice 4: POST_NOTIFICATIONS is requested at launch (Android 13+); without it the
+    // notification callbacks silently no-op and everything stays in-app.
+    val notificationPermission =
+      registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     val app = application as OperatorApplication
     val settings = OperatorSettings(applicationContext)
     val repository = OperatorRepository(settings)
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
     val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer, updateController) { approval ->
-        app.notifyApproval(approval.id, approval.tool, approval.riskReason)
-      }
+      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+    }
+    // Deep link from a notification: tapping it opens the source thread.
+    intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+      chatViewModel.openSession(threadId)
+      chatViewModel.loadHistory()
     }
     setContent {
       OperatorTheme {
@@ -50,17 +71,48 @@ class MainActivity : ComponentActivity() {
       }
     }
   }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    // FLAG_ACTIVITY_SINGLE_TOP taps arrive here instead of onCreate: route the
+    // notification's thread through openSession so the deep link still works.
+    setIntent(intent)
+    val app = application as OperatorApplication
+    val settings = OperatorSettings(applicationContext)
+    val repository = OperatorRepository(settings)
+    val voiceSteer = VoiceSteer(applicationContext)
+    val updateController = AppUpdateController(repository, applicationContext)
+    val chatViewModel: ChatViewModel by viewModels {
+      ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+    }
+    intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+      chatViewModel.openSession(threadId)
+      chatViewModel.loadHistory()
+    }
+  }
+
+  companion object {
+    const val EXTRA_THREAD_ID = "threadId"
+    const val EXTRA_ACTION_ID = "actionId"
+  }
 }
 
 private class ChatViewModelFactory(
   private val repository: OperatorRepository,
   private val voiceSteer: VoiceSteer,
   private val updateController: AppUpdateController,
-  private val notifier: (com.operator.android.data.Approval) -> Unit
+  private val notifications: Notifications
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
-    ChatViewModel(repository, voiceSteer, notifier, updateController, BuildConfig.VERSION_CODE) as T
+    ChatViewModel(
+      repository = repository,
+      voiceSteer = voiceSteer,
+      approvalNotifier = { approval -> notifications.approval(approval) },
+      updateController = updateController,
+      installedVersionCode = BuildConfig.VERSION_CODE,
+      notifiers = notifications
+    ) as T
 }
 
 /**

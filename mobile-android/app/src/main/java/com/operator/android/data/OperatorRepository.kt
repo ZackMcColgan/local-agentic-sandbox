@@ -15,7 +15,8 @@ sealed class ChatEvent {
   data class Token(val text: String) : ChatEvent()
   data class Thinking(val text: String) : ChatEvent()
   data class ApprovalRequired(val approval: Approval) : ChatEvent()
-  data class Done(val content: String) : ChatEvent()
+  /** [prUrl] is set when the server publishes a pull-request link with the done event. */
+  data class Done(val content: String, val prUrl: String? = null) : ChatEvent()
   data class Failure(val message: String) : ChatEvent()
 }
 
@@ -260,7 +261,8 @@ class OperatorRepository(private val settings: OperatorSettings) {
             }
           }
           "done" -> {
-            emit(ChatEvent.Done(event.optString("content")))
+            val prUrl = event.optString("prUrl")
+            emit(ChatEvent.Done(event.optString("content"), prUrl.ifEmpty { null }))
             return@flow
           }
           "error" -> {
