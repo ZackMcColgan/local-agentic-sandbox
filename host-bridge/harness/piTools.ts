@@ -105,6 +105,12 @@ export interface PiToolRegistryOptions {
   executors?: PiToolExecutors;
 }
 
+/**
+ * Path to the vendored standalone `oppi.ts` reference extension (for external
+ * `pi --extension` CLI runs). In-process Pi workers natively implement oppi's
+ * argument aliases, diff-after-edit snippets, and write/image summaries below
+ * without dynamically loading `vendor/oppi.ts`.
+ */
 export const OPPI_VENDOR_EXTENSION_PATH = path.resolve(__dirname, "vendor", "oppi.ts");
 const OPPI_EDIT_SNIPPET_CHARS = 3_000;
 
@@ -173,25 +179,34 @@ function defaultHostWrite(args: { path: string; content: string }) {
   };
 }
 
-function defaultHostEdit(args: { path: string; oldText: string; newText: string }) {
+function defaultHostEdit(args: {
+  path: string;
+  oldText: string;
+  newText: string;
+  requireUnique?: boolean;
+}) {
   const raw = fs.readFileSync(args.path, "utf8");
   const idx = raw.indexOf(args.oldText);
   if (idx === -1) {
     throw new Error(`oldText not found in ${args.path}`);
   }
   const secondIdx = raw.indexOf(args.oldText, idx + 1);
-  if (secondIdx !== -1) {
+  if (secondIdx !== -1 && args.requireUnique === true) {
     throw new Error(`oldText matched more than once in ${args.path}; provide more context`);
   }
   const startLine = raw.slice(0, idx).split(/\r?\n/).length;
   const updated = raw.slice(0, idx) + args.newText + raw.slice(idx + args.oldText.length);
   fs.writeFileSync(args.path, updated, "utf8");
   const diff = formatOppiEditDiff(args.oldText, args.newText, startLine);
+  const multiNote =
+    secondIdx !== -1
+      ? " (note: oldText also appears later in file; replaced first occurrence)"
+      : "";
   return {
     path: args.path,
     replaced: true,
     diff,
-    summary: `Edited ${args.path} (1 replacement). Changed lines (- old, + new):\n${diff}`,
+    summary: `Edited ${args.path} (1 replacement)${multiNote}. Changed lines (- old, + new):\n${diff}`,
   };
 }
 
@@ -402,9 +417,10 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
       const filePath = String(args.path ?? "");
       const oldText = String(args.oldText ?? "");
       const newText = String(args.newText ?? "");
+      const requireUnique = args.requireUnique === true;
       const data = ex.hostEdit
         ? await ex.hostEdit({ path: filePath, oldText, newText })
-        : defaultHostEdit({ path: filePath, oldText, newText });
+        : defaultHostEdit({ path: filePath, oldText, newText, requireUnique });
       return { ok: true, data };
     }
   );

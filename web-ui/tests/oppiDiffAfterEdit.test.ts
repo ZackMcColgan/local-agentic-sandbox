@@ -5,9 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { createPiTools, OPPI_VENDOR_EXTENSION_PATH } from "../../host-bridge/harness/piTools";
 
-test("vendored oppi.ts exists in host-bridge/harness/vendor/oppi.ts", () => {
+test("vendored oppi.ts exists in host-bridge/harness/vendor/oppi.ts with license attribution", () => {
   assert.ok(fs.existsSync(OPPI_VENDOR_EXTENSION_PATH), "vendor/oppi.ts should exist");
   const src = fs.readFileSync(OPPI_VENDOR_EXTENSION_PATH, "utf8");
+  assert.match(src, /License: MIT License/);
   assert.match(src, /export default function oppi/);
   assert.match(src, /Changed lines \(- old, \+ new\)/);
 });
@@ -48,6 +49,33 @@ test("live Pi worker tool layer: host_edit returns oppi diff-after-edit and acce
       fs.readFileSync(targetFile, "utf8"),
       "const greeting = 'hello oppi';\nexport default greeting;\n"
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("host_edit preserves first-occurrence compatibility by default and enforces uniqueness when requireUnique is true", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oppi-uniq-compat-"));
+  const targetFile = path.join(tmpDir, "dup.ts");
+  fs.writeFileSync(targetFile, "const a = 1;\nconst b = 1;\n", "utf8");
+  try {
+    const tools = createPiTools();
+    const editTool = tools.find((t) => t.name === "host_edit")!;
+    const ctx = { runId: "run-oppi-2", threadId: "thread-oppi-2", worktreePath: tmpDir };
+
+    const strictRes = await editTool.execute(
+      { path: targetFile, oldText: "= 1;", newText: "= 2;", requireUnique: true },
+      ctx
+    );
+    assert.equal(strictRes.ok, false);
+    assert.match(strictRes.error ?? "", /matched more than once/);
+
+    const compatRes = await editTool.execute(
+      { path: targetFile, oldText: "= 1;", newText: "= 2;" },
+      ctx
+    );
+    assert.equal(compatRes.ok, true);
+    assert.equal(fs.readFileSync(targetFile, "utf8"), "const a = 2;\nconst b = 1;\n");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
