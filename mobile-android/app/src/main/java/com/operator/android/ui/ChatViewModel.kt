@@ -7,6 +7,7 @@ import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.BrowserHandoff
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.OperatorRepository
+import com.operator.android.data.Session
 import com.operator.android.data.VoiceSteer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +40,9 @@ data class ChatUiState(
   val browserActive: Boolean = false,
   val browserHandoffId: String? = null,
   /** Slice 3: true while the voice-steer mic is transcribing. */
-  val listening: Boolean = false
+  val listening: Boolean = false,
+  /** Redesign: model shown in the header pill; defaults to the sandbox chat default. */
+  val model: String = "operator"
 )
 
 /**
@@ -49,6 +52,7 @@ data class ChatUiState(
  * Slice 3 adds browser takeover controls and voice steering onto this session:
  * the mic transcript is queued as a mid-turn steer, and the browser widget drives
  * POST /api/host/browser takeover/resume for the active thread.
+ * The redesign adds a header model pill ([ChatUiState.model] via [setModel]).
  */
 class ChatViewModel(
   private val repository: OperatorRepository,
@@ -99,6 +103,31 @@ class ChatViewModel(
           }
         }
     }
+  }
+
+  // Redesign: recents list for the searchable session sheet (GET /api/threads).
+  private val _sessions = MutableStateFlow<List<Session>>(emptyList())
+  val sessions: StateFlow<List<Session>> = _sessions.asStateFlow()
+
+  private val _sessionsLoading = MutableStateFlow(false)
+  val sessionsLoading: StateFlow<Boolean> = _sessionsLoading.asStateFlow()
+
+  fun loadSessions() {
+    if (_sessionsLoading.value) return
+    _sessionsLoading.value = true
+    viewModelScope.launch {
+      repository.fetchSessions()
+        .onSuccess { _sessions.value = it }
+        .onFailure { _state.update { state -> state.copy(error = "Recents failed: ${it.message}") } }
+      _sessionsLoading.value = false
+    }
+  }
+
+  /** Redesign: updates the model pill label shown in the chat header. */
+  fun setModel(model: String) {
+    val trimmed = model.trim()
+    if (trimmed.isEmpty()) return
+    _state.update { it.copy(model = trimmed) }
   }
 
   fun send(text: String) {
