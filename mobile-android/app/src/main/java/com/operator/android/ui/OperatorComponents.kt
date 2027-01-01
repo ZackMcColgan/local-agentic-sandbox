@@ -1,5 +1,6 @@
 package com.operator.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
@@ -87,21 +89,22 @@ fun relativeTime(updatedAt: String?, nowMillis: Long): String {
 fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
   Surface(
     shape = RoundedCornerShape(percent = 50),
-    color = OperatorPalette.SurfaceHigh,
+    color = OperatorPalette.Surface,
+    border = BorderStroke(1.dp, OperatorPalette.Hairline),
     modifier = modifier
   ) {
     Text(
       "ctx ${tokens / 1000}k",
-      style = MaterialTheme.typography.labelMedium,
+      style = MaterialTheme.typography.labelSmall,
       color = OperatorPalette.TextSecondary,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
     )
   }
 }
 
 /**
- * Collapsible "Thought" chip: a one-line summary that expands to the reasoning
- * detail when tapped. [expanded] is owned by the caller.
+ * Collapsible "Thought" chip: a compact bordered pill that expands to the reasoning
+ * detail when tapped, wrapped in a 48dp touch target. [expanded] is owned by the caller.
  */
 @Composable
 fun ThoughtChip(
@@ -112,23 +115,24 @@ fun ThoughtChip(
   modifier: Modifier = Modifier
 ) {
   Column(modifier.fillMaxWidth()) {
-    Surface(
-      shape = RoundedCornerShape(percent = 50),
-      color = OperatorPalette.SurfaceHigh,
+    Box(
+      contentAlignment = Alignment.CenterStart,
       modifier = Modifier
         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
         .clickable(onClick = onToggle)
     ) {
-      Box(
-        contentAlignment = Alignment.CenterStart,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+      Surface(
+        shape = RoundedCornerShape(percent = 50),
+        color = OperatorPalette.Surface,
+        border = BorderStroke(1.dp, OperatorPalette.Hairline)
       ) {
         Text(
           (if (expanded) "▾" else "▸") + " Thought: $summary",
           style = MaterialTheme.typography.labelMedium,
           color = OperatorPalette.TextSecondary,
           maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
       }
     }
@@ -137,15 +141,15 @@ fun ThoughtChip(
         detail,
         style = MaterialTheme.typography.bodySmall,
         color = OperatorPalette.TextSecondary,
-        modifier = Modifier.padding(top = 6.dp)
+        modifier = Modifier.padding(top = 4.dp, start = 4.dp)
       )
     }
   }
 }
 
 /**
- * One tool phase row: status glyph (✓ done, • running), the tool name, and a
- * trailing detail such as a call count ("4 calls") or diff stat ("+12 -3").
+ * One tool phase card: subtle hairline-bordered surface with status glyph (✓ done, ● running),
+ * tool name, middot separator, and trailing detail (e.g. "5 calls" or "+42 -17").
  */
 @Composable
 fun ToolPhaseRow(
@@ -154,16 +158,43 @@ fun ToolPhaseRow(
   done: Boolean,
   modifier: Modifier = Modifier
 ) {
-  Row(modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-    Text(
-      if (done) "✓" else "•",
-      style = MaterialTheme.typography.labelMedium,
-      color = if (done) OperatorPalette.Accent else OperatorPalette.Warn
-    )
-    Spacer(Modifier.width(8.dp))
-    Text(tool, style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextPrimary)
-    Spacer(Modifier.width(8.dp))
-    Text(detail, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = OperatorPalette.Surface,
+    border = BorderStroke(1.dp, OperatorPalette.Hairline),
+    modifier = modifier.fillMaxWidth()
+  ) {
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        if (done) "✓" else "●",
+        style = MaterialTheme.typography.labelMedium,
+        color = if (done) OperatorPalette.Accent else OperatorPalette.Warn
+      )
+      Spacer(Modifier.width(10.dp))
+      Text(
+        tool,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = OperatorPalette.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+      if (detail.isNotBlank()) {
+        Spacer(Modifier.width(6.dp))
+        Text("·", style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+        Spacer(Modifier.width(6.dp))
+        Text(
+          detail,
+          style = MaterialTheme.typography.bodySmall,
+          color = OperatorPalette.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
+    }
   }
 }
 
@@ -186,21 +217,23 @@ fun TokenFooter(parts: List<String>, modifier: Modifier = Modifier) {
 /** "Latest" pill that jumps the feed back to the newest message. */
 @Composable
 fun LatestPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
-  Surface(
-    shape = RoundedCornerShape(percent = 50),
-    color = OperatorPalette.AccentSoft,
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = modifier
       .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .clickable(onClick = onClick)
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+    Surface(
+      shape = RoundedCornerShape(percent = 50),
+      color = OperatorPalette.AccentSoft,
+      border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
     ) {
       Text(
         "↓ Latest",
         style = MaterialTheme.typography.labelSmall,
-        color = OperatorPalette.Accent
+        fontWeight = FontWeight.Medium,
+        color = OperatorPalette.Accent,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
       )
     }
   }
@@ -267,32 +300,50 @@ fun StatusDot(status: String, modifier: Modifier = Modifier) {
   )
 }
 
-/** Selectable recents filter pill; the selected pill takes the emerald accent. */
+/** Selectable recents filter pill; selected takes emerald accent (or violet for Temp). */
 @Composable
 fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
-  Surface(
-    shape = RoundedCornerShape(percent = 50),
-    color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+  val isTemp = label.equals("Temp", ignoreCase = true)
+  val containerColor = when {
+    selected && isTemp -> OperatorPalette.TempSurface
+    selected -> OperatorPalette.AccentSoft
+    else -> OperatorPalette.Surface
+  }
+  val borderColor = when {
+    selected && isTemp -> OperatorPalette.TempAccent
+    selected -> OperatorPalette.AccentBorder
+    else -> OperatorPalette.Hairline
+  }
+  val textColor = when {
+    selected && isTemp -> OperatorPalette.TempAccent
+    selected -> OperatorPalette.Accent
+    isTemp -> OperatorPalette.TempAccent
+    else -> OperatorPalette.TextSecondary
+  }
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = Modifier
       .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .clickable(onClick = onClick)
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+    Surface(
+      shape = RoundedCornerShape(percent = 50),
+      color = containerColor,
+      border = BorderStroke(1.dp, borderColor)
     ) {
       Text(
         label,
         style = MaterialTheme.typography.labelMedium,
-        color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+        color = textColor,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
       )
     }
   }
 }
 
 /**
- * Flat hairline recents row: status dot, one-line truncated title, relative-time
- * subtitle, and a pin badge for pinned threads, separated by a subtle hairline
+ * Flat hairline recents row: status dot, one-line truncated title, and trailing
+ * relative timestamp (plus optional Pinned badge), separated by a subtle hairline
  * divider. [nowMillis] anchors the relative timestamp so tests and goldens stay
  * deterministic.
  */
@@ -308,33 +359,34 @@ fun RecentsCard(
         .fillMaxWidth()
         .defaultMinSize(minHeight = 48.dp)
         .clickable(onClick = onOpen)
-        .padding(horizontal = 4.dp, vertical = 10.dp),
+        .padding(horizontal = 4.dp, vertical = 12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       StatusDot(session.status)
-      Spacer(Modifier.width(10.dp))
-      Column(Modifier.weight(1f)) {
-        Text(
-          sessionTitle(session),
-          style = MaterialTheme.typography.titleSmall,
-          color = OperatorPalette.TextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
-        Text(
-          relativeTime(session.updatedAt, nowMillis),
-          style = MaterialTheme.typography.bodySmall,
-          color = OperatorPalette.TextSecondary
-        )
-      }
+      Spacer(Modifier.width(12.dp))
+      Text(
+        sessionTitle(session),
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        color = OperatorPalette.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f)
+      )
       if (session.pinned) {
+        Spacer(Modifier.width(8.dp))
         Text(
           "Pinned",
           style = MaterialTheme.typography.labelSmall,
-          color = OperatorPalette.Accent,
-          modifier = Modifier.padding(start = 8.dp)
+          color = OperatorPalette.Accent
         )
       }
+      Spacer(Modifier.width(10.dp))
+      Text(
+        relativeTime(session.updatedAt, nowMillis),
+        style = MaterialTheme.typography.labelSmall,
+        color = OperatorPalette.TextSecondary
+      )
     }
     HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
   }
