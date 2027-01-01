@@ -66,9 +66,7 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
   it("Case 1b: evidenceRequired defaults on unless explicitly disabled", async () => {
     let receivedManifest = null as TaskManifest | null;
     const originalExecute = OvernightSupervisor.prototype.executeTaskWithRecovery;
-    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (
-      task: TaskManifest
-    ) {
+    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (task: TaskManifest) {
       receivedManifest = task;
       return task;
     };
