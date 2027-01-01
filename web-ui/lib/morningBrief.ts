@@ -11,6 +11,7 @@ import {
   filterMessages,
   normalizeEmailMessages,
   summarizeMessages,
+  type EmailMessage,
   type EmailMessageInput,
 } from "./emailRead";
 import type { MemoryFact } from "./memory/facts";
@@ -36,7 +37,7 @@ export interface CalendarEvent {
 
 export interface BriefEmailSection {
   /** Unread messages in the window, newest first. */
-  unread: readonly EmailMessageInput[];
+  unread: readonly EmailMessage[];
   unreadCount: number;
   totalCount: number;
 }
