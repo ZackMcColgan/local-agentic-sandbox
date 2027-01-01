@@ -3547,65 +3547,6 @@ export function ChatStream({
                     </div>
                   )}
 
-                {unifiedMessages.map((m, idx) => {
-                  const isStreamingMsg = Boolean(
-                    m.status === "streaming" ||
-                    (isLoading && m.id === activeAssistantMsgIdRef.current)
-                  );
-                  const isTaskHost = idx === lastLinkedTaskMsgIndex;
-                  return (
-                    <ChatMessageItem
-                      key={m.id}
-                      message={m}
-                      idx={idx}
-                      copiedMessageId={copiedMessageId === m.id ? m.id : null}
-                      lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
-                      lastAssistantIndex={lastAssistantIndex}
-                      activeTask={isTaskHost ? activeTask : null}
-                      builderActivity={isTaskHost ? effectiveBuilderActivity : null}
-                      liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
-                      liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
-                      isLoading={isLoading}
-                      isStoppingTask={isTaskHost ? isStoppingTask : false}
-                      activeAssistantMsgId={activeAssistantMsgIdRef.current}
-                      completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
-                      expandedTraces={expandedTraces}
-                      expandedProofs={expandedProofs}
-                      hasResolvedDetachedTurn={
-                        hasResolvedDetachedTurn && idx === lastAssistantIndex
-                      }
-                      activeModel={activeModel}
-                      onPreviewImage={setPreviewModalImage}
-                      onCopyToClipboard={copyToClipboard}
-                      onRetry={handleRetry}
-                      onToggleProof={toggleProof}
-                      onToggleTraces={toggleTraces}
-                      onStopTask={onStopTask}
-                      onRunControlAction={handleRunControlAction}
-                      onDeployRun={onDeployRun}
-                      onOpenCanvasDiff={handleOpenCanvasDiff}
-                    />
-                  );
-                })}
-
-                {/* Single stream fallback when liveTurnTraces arrived before an assistant
-                  message exists in messages (e.g. severed stream before assistant row lands).
-                  Never duplicates traces already rendered on the tail assistant message. */}
-                {liveTurnTraces.length > 0 &&
-                  !unifiedMessages.some(
-                    (m) =>
-                      m.role === "assistant" &&
-                      (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
-                  ) && (
-                    <div className="w-full max-w-[840px]">
-                      <ActivityTimeline
-                        traces={liveTurnTraces}
-                        isStreaming={isTurnLive}
-                        onOpenCanvasDiff={handleOpenCanvasDiff}
-                      />
-                    </div>
-                  )}
-
                 {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
                 {browserHandoff && !showBrowserLivePanel && (
                   <div
