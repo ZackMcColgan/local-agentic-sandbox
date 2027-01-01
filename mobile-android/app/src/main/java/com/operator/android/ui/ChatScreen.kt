@@ -12,12 +12,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -32,11 +38,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /** Hard cap on the user-bubble preview before the expand toggle takes over. */
 const val USER_BRIEF_MAX_CHARS = 60
+
+/**
+ * Model pill label pinned in the chat header. The pill is a static product
+ * label, not a live operator value, so the persisted operator/model setting is
+ * deliberately ignored (see [modelPillLabel]).
+ */
+const val HEADER_MODEL_LABEL = "Pi Qwen4 35B"
+
+/** Test tags used by [ScreenshotTest] to address header/composer nodes. */
+const val TAG_MODEL_PILL = "model-pill"
+
+/** Test tag of the hamburger drawer button. */
+const val TAG_DRAWER_BUTTON = "drawer-button"
+
+/** Test tag of the compact composer text field. */
+const val TAG_COMPOSER_FIELD = "composer-field"
+
+/**
+ * Header pill text for the chat screen: always [HEADER_MODEL_LABEL]. [persisted]
+ * is the operator-supplied model name; it is ignored on purpose so the pill can
+ * never drift from the shipped label. Pure so the intent is unit-testable.
+ */
+fun modelPillLabel(persisted: String?): String = HEADER_MODEL_LABEL
+
+/**
+ * Chat composer metrics, pinned to one line. [COMPOSER_FIELD_HEIGHT_DP] is the
+ * compact single-line height the field renders at; [COMPOSER_SURFACE_CORNER_DP]
+ * is the rounded corner of the composer surface that surrounds it. The recorded
+ * golden in [ScreenshotTest] is the on-device reference for both.
+ */
+const val COMPOSER_FIELD_HEIGHT_DP = 40
+
+/** Corner radius of the rounded composer surface. */
+const val COMPOSER_SURFACE_CORNER_DP = 24
 
 /**
  * Truncated one-line preview of the user brief for the emerald bubble. The raw
@@ -89,13 +130,16 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
 }
 
 /**
- * Phased chat surface: Sandy header with model pill and optional context-token
- * pill, emerald user bubbles with expand, plain-text assistant reply, collapsible
+ * Phased chat surface: hamburger drawer button plus the Sandy header row padded
+ * by [statusBarsPadding] so the wordmark never collides with the system clock,
+ * a hardcoded model pill ([HEADER_MODEL_LABEL]) with optional context-token pill,
+ * emerald user bubbles with expand, plain-text assistant reply, collapsible
  * Thought chip per streamed thought, tool phase rows (omitted when the run
  * reports no tool data), one approval card per pending approval, optional token
- * footer, and a rounded composer (attach/mic/send; Steer/Stop while running).
- * [latestSignal] increments each time Latest is tapped and scrolls the feed to
- * the bottom; [toastMessage] surfaces transient status (attach picker placeholder).
+ * footer, and a compact single-line rounded composer (attach/mic/send;
+ * Steer/Stop while running). [latestSignal] increments each time Latest is
+ * tapped and scrolls the feed to the bottom; [toastMessage] surfaces transient
+ * status (attach picker placeholder).
  */
 @Composable
 fun PhasedChatContent(
@@ -108,6 +152,7 @@ fun PhasedChatContent(
   onSteer: (String) -> Unit,
   onStop: () -> Unit,
   onLatest: () -> Unit,
+  onOpenDrawer: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -129,11 +174,23 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Header: Sandy wordmark + model pill + context-tokens pill (only with data).
+    // Header: hamburger drawer button, Sandy wordmark, model pill, context-tokens
+    // pill (only with data). statusBarsPadding keeps the row clear of the system
+    // clock when edge-to-edge draws behind the status bar.
     Row(
-      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+      Modifier
+        .fillMaxWidth()
+        .statusBarsPadding()
+        .padding(horizontal = 8.dp, vertical = 12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
+      IconButton(
+        onClick = onOpenDrawer,
+        modifier = Modifier.testTag(TAG_DRAWER_BUTTON)
+      ) {
+        Icon(imageVector = Icons.Filled.Menu, contentDescription = "Open drawer", tint = OperatorPalette.TextPrimary)
+      }
+      Spacer(Modifier.width(4.dp))
       Text(
         "Sandy",
         style = MaterialTheme.typography.titleLarge,
@@ -141,12 +198,17 @@ fun PhasedChatContent(
         color = OperatorPalette.TextPrimary
       )
       Spacer(Modifier.width(10.dp))
-      Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.AccentSoft) {
+      Surface(
+        shape = RoundedCornerShape(percent = 50),
+        color = OperatorPalette.AccentSoft,
+        modifier = Modifier.testTag(TAG_MODEL_PILL)
+      ) {
         Row(
           Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Text(state.model, style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
+          // Hardcoded label: the persisted operator model is ignored on purpose.
+          Text(modelPillLabel(state.model), style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
         }
       }
       state.contextTokens?.let { tokens ->
@@ -267,17 +329,25 @@ fun PhasedChatContent(
 
     TokenFooter(state.tokenParts)
 
-    // Rounded composer: attach + mic + send, or Steer/Stop while running.
+    // Compact composer: single-line field at COMPOSER_FIELD_HEIGHT_DP, with the
+    // attach/mic/send row (Steer/Stop while running) beside it.
     Surface(
-      shape = RoundedCornerShape(28.dp),
+      shape = RoundedCornerShape(COMPOSER_SURFACE_CORNER_DP.dp),
       color = OperatorPalette.Surface,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
       Row(
-        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        SearchField(value = draft, onValueChange = { draft = it }, placeholder = "Message Sandy")
+        SearchField(
+          value = draft,
+          onValueChange = { draft = it },
+          placeholder = "Message Sandy",
+          compact = true,
+          compactHeight = COMPOSER_FIELD_HEIGHT_DP.dp,
+          modifier = Modifier.testTag(TAG_COMPOSER_FIELD)
+        )
         Spacer(Modifier.width(8.dp))
         ComposerIconButton(label = "Attach", onClick = onAttach)
         Spacer(Modifier.width(8.dp))

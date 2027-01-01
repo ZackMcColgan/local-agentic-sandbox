@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
 import java.time.Instant
@@ -189,15 +191,31 @@ fun LatestPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
   }
 }
 
-/** Rounded transparent-filled text field used by the composer and recents search. */
+/**
+ * Text input row. [compact] pins the field to a single line at [compactHeight]
+ * (composer use); the default Material3 sizing is kept for search use so existing
+ * callers render unchanged. [compact] also caps the field at one line so no
+ * multi-line growth is possible.
+ */
 @Composable
-fun SearchField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
+fun SearchField(
+  value: String,
+  onValueChange: (String) -> Unit,
+  placeholder: String,
+  compact: Boolean = false,
+  compactHeight: Dp = 40.dp,
+  modifier: Modifier = Modifier
+) {
   TextField(
     value = value,
     onValueChange = onValueChange,
     placeholder = { Text(placeholder, color = OperatorPalette.TextSecondary) },
     singleLine = true,
-    modifier = Modifier.fillMaxWidth(),
+    modifier = if (compact) {
+      modifier.fillMaxWidth().height(compactHeight)
+    } else {
+      modifier.fillMaxWidth()
+    },
     textStyle = MaterialTheme.typography.bodyMedium.copy(color = OperatorPalette.TextPrimary),
     colors = TextFieldDefaults.colors(
       focusedContainerColor = Color.Transparent,
