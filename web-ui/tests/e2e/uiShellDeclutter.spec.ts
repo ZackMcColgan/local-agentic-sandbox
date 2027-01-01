@@ -203,7 +203,7 @@ test.describe("UI PR1 Shell + Declutter — phone portrait (390×844)", () => {
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         scrollPadTop: getComputedStyle(
           document.querySelector('[data-scroll-container="true"]') as HTMLElement
-        ).paddingTop,
+        ).scrollPaddingTop,
       };
     });
     expect(audit.bodyBg).toBe("rgb(0, 0, 0)");
