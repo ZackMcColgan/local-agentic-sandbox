@@ -28,11 +28,17 @@ data class Approval(
   val targetDomain: String?
 )
 
-/** Chat session (thread) summary served by GET /api/threads. */
+/**
+ * Chat session (thread) summary served by GET /api/threads. [status] mirrors the
+ * server thread status used for the recents status dot; [pinned] is optional and
+ * defaults to false when the server omits it.
+ */
 data class Session(
   val id: String,
   val title: String,
-  val updatedAt: String?
+  val updatedAt: String? = null,
+  val status: String = "",
+  val pinned: Boolean = false
 )
 
 /** In-app update metadata served by GET /api/app-version. */
@@ -94,7 +100,9 @@ class OperatorRepository(private val settings: OperatorSettings) {
         Session(
           id = thread.optString("id"),
           title = thread.optString("title"),
-          updatedAt = thread.optString("updatedAt").ifEmpty { null }
+          updatedAt = thread.optString("updatedAt").ifEmpty { null },
+          status = thread.optString("status"),
+          pinned = thread.optBoolean("pinned", false)
         )
       }
         .filter { it.id.isNotBlank() }

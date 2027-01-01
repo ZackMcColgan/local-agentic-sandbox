@@ -7,18 +7,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,13 +26,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
 
 /** Mock destinations shown under the drawer header; clicks are no-ops for now. */
 val DrawerNavItems = listOf("Chat", "Board", "Morning Workspace", "Settings")
+
+/** Recents filter pills; Temp mirrors the server temp-thread id prefix. */
+enum class RecentsFilter { All, Running, Pinned, Temp }
+
+/** True when the thread id marks a temporary (ephemeral) session. */
+fun isTempSession(session: Session): Boolean = session.id.startsWith("temp-")
+
+/** Applies the active recents filter and the client-side text search. */
+fun filterSessions(
+  sessions: List<Session>,
+  filter: RecentsFilter,
+  query: String
+): List<Session> {
+  val needle = query.trim().lowercase()
+  return sessions.filter { session ->
+    val passesFilter = when (filter) {
+      RecentsFilter.All -> true
+      RecentsFilter.Running -> isRunningStatus(session.status)
+      RecentsFilter.Pinned -> session.pinned
+      RecentsFilter.Temp -> isTempSession(session)
+    }
+    passesFilter &&
+      (needle.isEmpty() ||
+        session.title.lowercase().contains(needle) ||
+        session.id.lowercase().contains(needle))
+  }
+}
 
 /**
  * Drawer shell content: Sandy header, New chat button, mock nav rows, then the
@@ -103,8 +129,10 @@ private fun DrawerNavRow(label: String) {
 }
 
 /**
- * Redesign: recents search list over GET /api/threads with client-side search.
- * Emerald cards, rounded search field, filtered by title/id.
+ * Flat recents list over GET /api/threads: status dot, one-line truncated title,
+ * and relative time per row; All/Running/Pinned/Temp filter chips above the list
+ * and a live thread count beside the search field. [nowMillis] anchors the
+ * relative timestamps so goldens stay deterministic.
  */
 @Composable
 fun RecentsScreen(
@@ -113,25 +141,30 @@ fun RecentsScreen(
   error: String?,
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
+  nowMillis: Long = System.currentTimeMillis(),
   modifier: Modifier = Modifier
 ) {
   var query by remember { mutableStateOf("") }
-  val filtered = remember(sessions, query) {
-    val needle = query.trim().lowercase()
-    sessions.filter {
-      needle.isEmpty() ||
-        it.title.lowercase().contains(needle) ||
-        it.id.lowercase().contains(needle)
-    }
+  var filter by remember { mutableStateOf(RecentsFilter.All) }
+  val filtered = remember(sessions, query, filter) {
+    filterSessions(sessions, filter, query)
   }
 
   Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
-    Text(
-      "Recents",
-      style = MaterialTheme.typography.titleLarge,
-      fontWeight = FontWeight.SemiBold,
-      color = OperatorPalette.TextPrimary
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        "Recents",
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary
+      )
+      Spacer(Modifier.width(8.dp))
+      Text(
+        "${filtered.size} threads",
+        style = MaterialTheme.typography.bodySmall,
+        color = OperatorPalette.TextSecondary
+      )
+    }
     Surface(
       shape = RoundedCornerShape(24.dp),
       color = OperatorPalette.Surface,
@@ -140,8 +173,20 @@ fun RecentsScreen(
       SearchField(
         value = query,
         onValueChange = { query = it },
-        placeholder = "Search sessions"
+        placeholder = "Search threads"
       )
+    }
+    Row(
+      Modifier.fillMaxWidth().padding(top = 10.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      RecentsFilter.entries.forEach { chip ->
+        FilterChip(
+          label = chip.name,
+          selected = chip == filter,
+          onClick = { filter = chip }
+        )
+      }
     }
     error?.let {
       Text(
@@ -157,7 +202,7 @@ fun RecentsScreen(
       verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       items(filtered, key = { it.id }) { session ->
-        RecentsCard(session = session, onOpen = { onOpen(session) })
+        RecentsCard(session = session, onOpen = { onOpen(session) }, nowMillis = nowMillis)
       }
       if (loading) {
         item { Text("Loading…", style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary) }
@@ -165,5 +210,3 @@ fun RecentsScreen(
     }
   }
 }
-
-fun chatLabel(session: Session): String = session.updatedAt?.take(16)?.replace('T', ' ') ?: session.id

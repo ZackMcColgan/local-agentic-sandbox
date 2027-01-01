@@ -12,30 +12,69 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
+/** Fixed clock so relative timestamps render deterministically in goldens. */
+private const val NOW_MILLIS = 1_767_222_000_000L // 2025-12-31T23:00:00Z, pinned by tests
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-xxxhdpi")
 class ScreenshotTest {
   @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+  private fun session(
+    id: String,
+    title: String,
+    status: String,
+    updatedAt: String,
+    pinned: Boolean = false
+  ) = Session(id = id, title = title, updatedAt = updatedAt, status = status, pinned = pinned)
+
+  /** One-line truncated title, status dot, relative time, and the pinned badge. */
   @Test fun recents() {
     composeRule.setContent {
       OperatorTheme {
         RecentsScreen(
-          sessions = listOf(Session(id = "t1", title = "Fix drawer", updatedAt = "2027-01-01T12:00:00")),
-          loading = false, error = null, onRefresh = {}, onOpen = {}
+          sessions = listOf(
+            session(
+              id = "t1",
+              title = "Fix drawer truncation in the recents list and add status dots for running sessions",
+              status = "running",
+              updatedAt = "2026-01-01T00:00:00Z"
+            ),
+            session(
+              id = "t2",
+              title = "Failed deployment investigation with a very long thread title that exceeds the row cap",
+              status = "failed",
+              updatedAt = "2025-12-28T12:00:00Z",
+              pinned = true
+            ),
+            session(
+              id = "temp-3",
+              title = "Second line of a brief is ignored by the row title\nExtra context",
+              status = "needs_input",
+              updatedAt = "2025-12-31T18:00:00Z"
+            )
+          ),
+          loading = false,
+          error = null,
+          onRefresh = {},
+          onOpen = {},
+          nowMillis = NOW_MILLIS
         )
       }
     }
-composeRule.onRoot().captureRoboImage()
+    composeRule.onRoot().captureRoboImage()
   }
 
   @Test fun drawer() {
     composeRule.setContent {
       OperatorTheme {
         OperatorDrawer(
-          sessions = listOf(Session(id = "t1", title = "Fix drawer", updatedAt = "2027-01-01T12:00:00")),
-          loading = false, error = null, onRefresh = {}, onOpen = {}
+          sessions = listOf(session(id = "t1", title = "Fix drawer", status = "running", updatedAt = "2026-01-01T00:00:00Z")),
+          loading = false,
+          error = null,
+          onRefresh = {},
+          onOpen = {},
         )
       }
     }
