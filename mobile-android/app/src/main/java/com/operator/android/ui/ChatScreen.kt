@@ -72,17 +72,17 @@ data class PhasedUiState(
 /**
  * Derives the live phased state from the view-model state: user messages keep
  * the emerald bubble, streaming [ChatEvent.Thinking] payloads become the thought
- * chip, the last settled assistant message becomes the plain reply, and the busy
- * flag decides Steer/Stop vs Send. Pure so the mapping is unit-testable.
+ * chip, every assistant message renders as plain text (streaming included), and
+ * [ChatUiState.busy] alone decides Steer/Stop vs Send. Pure so the mapping is
+ * unit-testable.
  */
 fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
-  val settledAssistant = state.messages.lastOrNull { it.role == "assistant" && !it.pending }
   return PhasedUiState(
-    messages = state.messages.filter { it.role == "user" },
+    messages = state.messages,
     thoughts = state.thoughts,
     approvals = state.approvals,
-    assistantReply = settledAssistant?.content ?: "",
-    running = state.busy || state.thoughts.isNotEmpty(),
+    assistantReply = "",
+    running = state.busy,
     busy = state.busy,
     model = state.model
   )
@@ -176,36 +176,46 @@ fun PhasedChatContent(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-      // User briefs: emerald bubble, truncated preview, raw text behind expand.
+      // Every message in order: user briefs keep the emerald bubble; assistant
+      // messages render as plain text, streaming text included.
       items(state.messages, key = { it.id }) { message ->
-        val expanded = briefExpandedIds.contains(message.id)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-          Surface(
-            shape = RoundedCornerShape(
-              topStart = 18.dp,
-              topEnd = 18.dp,
-              bottomStart = 18.dp,
-              bottomEnd = 6.dp
-            ),
-            color = OperatorPalette.AccentDeep,
-            modifier = Modifier.widthIn(max = 300.dp)
-          ) {
-            Column(Modifier.padding(12.dp)) {
-              Text("You", style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
-              Spacer(Modifier.height(4.dp))
-              Text(
-                if (expanded) message.content else briefPreview(message.content),
-                style = MaterialTheme.typography.bodyMedium,
-                color = OperatorPalette.TextPrimary
-              )
-              Text(
-                if (expanded) "Show less" else "Expand",
-                style = MaterialTheme.typography.labelSmall,
-                color = OperatorPalette.Accent,
-                modifier = Modifier
-                  .padding(top = 6.dp)
-                  .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
-              )
+        if (message.role == "assistant") {
+          Text(
+            message.content,
+            style = MaterialTheme.typography.bodyMedium,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.fillMaxWidth()
+          )
+        } else {
+          val expanded = briefExpandedIds.contains(message.id)
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+              shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = 18.dp,
+                bottomEnd = 6.dp
+              ),
+              color = OperatorPalette.AccentDeep,
+              modifier = Modifier.widthIn(max = 300.dp)
+            ) {
+              Column(Modifier.padding(12.dp)) {
+                Text("You", style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                  if (expanded) message.content else briefPreview(message.content),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = OperatorPalette.TextPrimary
+                )
+                Text(
+                  if (expanded) "Show less" else "Expand",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = OperatorPalette.Accent,
+                  modifier = Modifier
+                    .padding(top = 6.dp)
+                    .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
+                )
+              }
             }
           }
         }
@@ -241,7 +251,8 @@ fun PhasedChatContent(
         )
       }
 
-      // Assistant: plain text, no bubble; shown only once real text exists.
+      // Assistant: plain text, no bubble. Shown while streaming (pending) and
+      // after the turn settles - every assistant message renders.
       if (state.assistantReply.isNotBlank()) {
         item {
           Text(

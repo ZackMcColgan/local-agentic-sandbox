@@ -127,7 +127,15 @@ class ChatViewModel(
    */
   fun startNewChat() {
     threadId = "thread-operator-android-${UUID.randomUUID()}"
-    _state.update { it.copy(messages = emptyList(), approvals = emptyList(), busy = false, error = null) }
+    _state.update {
+      it.copy(
+        messages = emptyList(),
+        thoughts = emptyList(),
+        approvals = emptyList(),
+        busy = false,
+        error = null
+      )
+    }
   }
 
   // Redesign: recents list for the searchable session sheet (GET /api/threads).
@@ -274,7 +282,16 @@ class ChatViewModel(
 
   /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
   fun stopTurn() {
-    _state.update { it.copy(busy = false) }
+    _state.update { current ->
+      val messages = current.messages.toMutableList()
+      val lastIndex = messages.lastIndex
+      // Stop settles the streamed reply at whatever text has arrived so nothing
+      // stays stuck pending after the run is aborted server-side.
+      if (lastIndex >= 0 && messages[lastIndex].pending) {
+        messages[lastIndex] = messages[lastIndex].copy(pending = false)
+      }
+      current.copy(busy = false, messages = messages)
+    }
     viewModelScope.launch { repository.stopTurn(threadId) }
   }
 
