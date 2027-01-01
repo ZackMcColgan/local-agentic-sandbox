@@ -121,6 +121,64 @@ describe("Evidence completion gate — unit checks", () => {
     assert.equal(hasFinalCompletionClaim("FINAL: everything is fixed."), true);
     assert.equal(hasFinalCompletionClaim("Still investigating logs."), false);
   });
+
+  it("false-done guard: code task with only screenshots or artifacts fails with falseDoneGuard", () => {
+    const screenshotOnly = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      taskKind: "code",
+      evidenceArtifacts: { screenshots: ["proof.png"] },
+    });
+    assert.equal(screenshotOnly.satisfied, false);
+    assert.equal(screenshotOnly.status, "needs-evidence");
+    assert.equal(screenshotOnly.falseDoneGuard, true);
+    assert.equal(screenshotOnly.evidenceCount, 1);
+
+    const artifactOnly = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      taskKind: "code",
+      evidenceArtifacts: { artifacts: ["report.json"] },
+    });
+    assert.equal(artifactOnly.satisfied, false);
+    assert.equal(artifactOnly.falseDoneGuard, true);
+  });
+
+  it("false-done guard: code task passes when changed files exist (direct or git-status)", () => {
+    const directFile = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      taskKind: "code",
+      changedFiles: ["src/app.ts"],
+    });
+    assert.equal(directFile.satisfied, true);
+    assert.equal(directFile.status, "completed");
+    assert.notEqual(directFile.falseDoneGuard, true);
+
+    const gitStatusFile = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      taskKind: "code",
+      gitStatusOutput: " M web-ui/lib/evidenceCompletion.ts\n",
+      autoEvidenceFromGitStatus: true,
+    });
+    assert.equal(gitStatusFile.satisfied, true);
+    assert.equal(gitStatusFile.status, "completed");
+    assert.notEqual(gitStatusFile.falseDoneGuard, true);
+  });
+
+  it("false-done guard does not fire for visual/other task kinds or when gate is off", () => {
+    const visualTask = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      taskKind: "visual",
+      evidenceArtifacts: { screenshots: ["proof.png"] },
+    });
+    assert.equal(visualTask.satisfied, true);
+    assert.equal(visualTask.status, "completed");
+
+    const gateOff = evaluateEvidenceCompletion({
+      taskKind: "code",
+      evidenceArtifacts: { screenshots: ["proof.png"] },
+    });
+    assert.equal(gateOff.required, false);
+    assert.equal(gateOff.satisfied, true);
+  });
 });
 
 describe("Evidence completion gate — git status auto-registration", () => {
