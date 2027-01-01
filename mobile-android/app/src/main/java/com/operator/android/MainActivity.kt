@@ -17,6 +17,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,6 +132,11 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
   val chatState by chatViewModel.state.collectAsState()
 
+  LaunchedEffect(Unit) {
+    chatViewModel.loadSessions(autoOpenLatest = true)
+    chatViewModel.loadActiveModel()
+  }
+
   ModalNavigationDrawer(
     drawerState = drawerState,
     drawerContent = {
@@ -142,16 +148,18 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
           sessions = sessions,
           loading = sessionsLoading,
           error = chatState.error,
-          onRefresh = chatViewModel::loadSessions,
+          onRefresh = { chatViewModel.loadSessions() },
           onOpen = { session ->
             chatViewModel.openSession(session.id)
-            chatViewModel.loadHistory()
             scope.launch { drawerState.close() }
           },
           onNewChat = {
             chatViewModel.startNewChat()
             scope.launch { drawerState.close() }
-          }
+          },
+          navActions = mapOf(
+            "Chat" to { scope.launch { drawerState.close() } }
+          )
         )
       }
     }
