@@ -5,10 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.rememberDrawerState
@@ -17,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.operator.android.data.OperatorRepository
@@ -24,9 +24,8 @@ import com.operator.android.data.OperatorSettings
 import com.operator.android.data.VoiceSteer
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
-import com.operator.android.ui.OperatorPalette
+import com.operator.android.ui.OperatorDrawer
 import com.operator.android.ui.OperatorTheme
-import com.operator.android.ui.RecentsScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -61,13 +60,12 @@ private class ChatViewModelFactory(
 }
 
 /**
- * App shell: the chat surface inside a [ModalNavigationDrawer].
- *
- * Navigation moved out of the bottom bar into this drawer, so the scaffold declares
- * no bottomBar slot and the chat surface keeps the full height. The drawer holds the
- * searchable recents list ([RecentsScreen] over GET /api/threads); picking a session
- * swaps the active thread and closes the drawer. Its background is the OLED black
- * [OperatorPalette.Background], so nothing paints above true black in the drawer.
+ * App shell: the chat surface inside a [ModalNavigationDrawer] whose sheet is a
+ * 340dp [ModalDrawerSheet] with an OLED black background. The drawer holds the
+ * Sandy header, New chat button, mock nav rows and the searchable recents list
+ * below ([OperatorDrawer]); picking a session swaps the active thread and closes
+ * the drawer. Status bar insets are padded inside the drawer so its title never
+ * collides with the clock.
  */
 @Composable
 private fun OperatorShell(chatViewModel: ChatViewModel) {
@@ -80,12 +78,8 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
   ModalNavigationDrawer(
     drawerState = drawerState,
     drawerContent = {
-      Box(
-        Modifier
-          .fillMaxSize()
-          .background(OperatorPalette.Background)
-      ) {
-        RecentsScreen(
+      ModalDrawerSheet(modifier = Modifier.width(340.dp)) {
+        OperatorDrawer(
           sessions = sessions,
           loading = sessionsLoading,
           error = chatState.error,
@@ -94,7 +88,8 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
             chatViewModel.openSession(session.id)
             chatViewModel.loadHistory()
             scope.launch { drawerState.close() }
-          }
+          },
+          onNewChat = { scope.launch { drawerState.close() } }
         )
       }
     }

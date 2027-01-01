@@ -29,4 +29,16 @@ class ScreenshotTest {
     }
 composeRule.onRoot().captureRoboImage()
   }
+
+  @Test fun drawer() {
+    composeRule.setContent {
+      OperatorTheme {
+        OperatorDrawer(
+          sessions = listOf(Session(id = "t1", title = "Fix drawer", updatedAt = "2027-01-01T12:00:00")),
+          loading = false, error = null, onRefresh = {}, onOpen = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
 }
