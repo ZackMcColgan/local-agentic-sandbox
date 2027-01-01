@@ -32,8 +32,15 @@ data class ChatUiState(
   val error: String? = null
 )
 
-/** Chat session view-model: streaming chat plus approval polling against the sandbox API. */
-class ChatViewModel(private val repository: OperatorRepository) : ViewModel() {
+/**
+ * Chat session view-model: streaming chat with live approvals pushed over SSE.
+ * When [approvalNotifier] is set (wired from [OperatorApplication]), each streamed
+ * approval also raises a system notification - Slice 2 of the Operator Android plan.
+ */
+class ChatViewModel(
+  private val repository: OperatorRepository,
+  private val approvalNotifier: ((Approval) -> Unit)? = null
+) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
@@ -56,6 +63,22 @@ class ChatViewModel(private val repository: OperatorRepository) : ViewModel() {
         when (event) {
           is ChatEvent.Token -> appendToAssistant(event.text)
           is ChatEvent.Thinking -> Unit
+          is ChatEvent.ApprovalRequired -> {
+            // Slice 2: approvals arrive live over the chat SSE stream, not via polling.
+            val approval = event.approval
+            _state.update { current ->
+              if (current.approvals.any { it.id == approval.id }) current
+              else current.copy(
+                approvals = current.approvals + ApprovalUi(
+                  approval.id,
+                  approval.tool,
+                  approval.riskReason,
+                  approval.targetDomain
+                )
+              )
+            }
+            approvalNotifier?.invoke(approval)
+          }
           is ChatEvent.Done -> finishAssistant(event.content)
           is ChatEvent.Failure -> {
             _state.update { it.copy(busy = false, error = event.message) }
