@@ -458,7 +458,8 @@ export function formatShortModelLabel(modelId?: string | null): string {
     return lower.includes("iq3") ? "Swift-1.5 (IQ3_XS)" : "Swift-1.5";
   }
   if (lower.includes("swift")) {
-    return "Swift-27B";
+    const sizeMatch = lower.match(/(\d+)b/);
+    return sizeMatch ? `Swift-${sizeMatch[1].toUpperCase()}B` : "Swift-35B";
   }
   if (/qwen[-_\s]?4(?:\b|[-_])/.test(lower) || lower.startsWith("qwen4")) {
     return "Qwen4";
