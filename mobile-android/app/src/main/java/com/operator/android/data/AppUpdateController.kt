@@ -1,0 +1,144 @@
+package com.operator.android.data
+
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+
+/** Outcome of an update action, phrased as the message the banner shows. */
+sealed class UpdateOutcome {
+  data class Downloading(val message: String) : UpdateOutcome()
+  data class Downloaded(val file: File) : UpdateOutcome()
+  data class Failure(val message: String) : UpdateOutcome()
+}
+
+/** Absolute APK ready for ACTION_VIEW: [uri] plus whether it is a FileProvider share. */
+data class InstalledApk(
+  val file: File,
+  val uri: Uri,
+  val viaFileProvider: Boolean
+)
+
+/**
+ * In-app update client: checks GET /api/app-version, downloads the newer APK into the
+ * app cache with [HttpURLConnection], then offers it to the system installer via
+ * ACTION_VIEW over a FileProvider content URI.
+ *
+ * The download deliberately avoids [DownloadManager]: a plain copy means a failed
+ * update leaves no stale entry in the system download queue. [downloadViaManager] is
+ * the opt-in alternative for callers that want a visible notification while fetching.
+ */
+class AppUpdateController(
+  private val repository: OperatorRepository,
+  private val context: Context
+) {
+  /**
+   * GET /api/app-version, so the banner trigger has a single source of truth: a
+   * [AppVersion] with a [AppVersion.versionCode] newer than [installedVersionCode]
+   * and a non-blank [AppVersion.apkUrl]. A failed check surfaces as [Result.failure]
+   * so callers can keep the banner hidden rather than showing a broken one.
+   */
+  suspend fun availableUpdate(installedVersionCode: Int): Result<AppVersion> = repository.fetchAppVersion()
+
+  /** Resolves a possibly server-relative [AppVersion.apkUrl] against the configured base url. */
+  fun resolveApkUrl(info: AppVersion): String = repository.resolveUrl(info.apkUrl)
+
+  /**
+   * Checks for a newer version, then downloads its APK into the app cache. Returns
+   * [UpdateOutcome.Downloaded] on success; a check failure or a transport error is an
+   * [UpdateOutcome.Failure] the banner surfaces.
+   */
+  suspend fun downloadUpdate(installedVersionCode: Int): UpdateOutcome {
+    val published = availableUpdate(installedVersionCode).getOrNull()
+      ?: return UpdateOutcome.Failure("No newer update published")
+    return download(published)
+  }
+
+  /**
+   * Copies the APK into the app cache on [Dispatchers.IO] so the blocking copy never
+   * runs on the caller's (Main) dispatcher; returns [UpdateOutcome.Downloaded] on success.
+   */
+  suspend fun download(info: AppVersion): UpdateOutcome = withContext(Dispatchers.IO) {
+    try {
+      val target = File(cacheDirectory(), "app-update-${info.versionCode}.apk")
+      if (target.exists()) target.delete()
+      copyToFile(resolveApkUrl(info), target)
+      UpdateOutcome.Downloaded(target)
+    } catch (error: Exception) {
+      UpdateOutcome.Failure(error.message ?: "Download failed")
+    }
+  }
+
+  /**
+   * Same download through the system [DownloadManager] so the OS shows progress and a
+   * completion notification; returns [UpdateOutcome.Downloading] with the queue id.
+   */
+  fun downloadViaManager(info: AppVersion): UpdateOutcome {
+    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+      ?: return UpdateOutcome.Failure("DownloadManager unavailable")
+    val request = DownloadManager.Request(Uri.parse(resolveApkUrl(info))).apply {
+      setTitle(UPDATE_TITLE)
+      setDescription("Downloading update v${info.versionCode}")
+      setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+      setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "update.apk")
+    }
+    return UpdateOutcome.Downloading(manager.enqueue(request).toString())
+  }
+
+  /**
+   * Wraps the cached [apk] for ACTION_VIEW. Prefers a FileProvider content URI, since a
+   * file:// uri is blocked across processes on Android 7+; falls back to a plain file
+   * uri when the provider is unavailable so install still has a target.
+   */
+  fun preparedInstall(apk: File): InstalledApk {
+    val fileProviderUri = runCatching {
+      FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+    }.getOrNull()
+    if (fileProviderUri != null) return InstalledApk(apk, fileProviderUri, viaFileProvider = true)
+    return InstalledApk(apk, Uri.fromFile(apk), viaFileProvider = false)
+  }
+
+  /** Fires ACTION_VIEW so the system package installer offers [apk]. */
+  fun launchInstaller(apk: InstalledApk) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(apk.uri, APK_MIME)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (apk.viaFileProvider) {
+      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      context.grantUriPermission(context.packageName, apk.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(intent) }
+  }
+
+  private fun copyToFile(url: String, target: File) {
+    val connection = URI(url).toURL().openConnection() as HttpURLConnection
+    try {
+      connection.connectTimeout = 15_000
+      connection.readTimeout = 120_000
+      val status = connection.responseCode
+      if (status !in 200..299) throw IllegalStateException("HTTP $status")
+      connection.inputStream.use { input ->
+        target.parentFile?.mkdirs()
+        FileOutputStream(target).use { output -> input.copyTo(output) }
+      }
+    } finally {
+      connection.disconnect()
+    }
+  }
+
+  private fun cacheDirectory(): File = context.cacheDir ?: File(context.filesDir, "cache")
+
+  companion object {
+    const val APK_MIME = "application/vnd.android.package-archive"
+    const val UPDATE_TITLE = "Sandy update"
+  }
+}

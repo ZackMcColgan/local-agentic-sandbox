@@ -41,4 +41,34 @@ composeRule.onRoot().captureRoboImage()
     }
     composeRule.onRoot().captureRoboImage()
   }
+
+  /** Banner state: published version newer than the installed build. */
+  @Test fun updateBannerAvailable() {
+    composeRule.setContent {
+      OperatorTheme {
+        UpdateBanner(state = UpdateState.Available(versionCode = 3), onTap = {})
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
+  /** Banner state: the APK is downloading, so the action pill is hidden. */
+  @Test fun updateBannerDownloading() {
+    composeRule.setContent {
+      OperatorTheme {
+        UpdateBanner(state = UpdateState.Downloading, onTap = {})
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
+  /** Banner state: a failed download surfaces its message in the warning colour. */
+  @Test fun updateBannerFailed() {
+    composeRule.setContent {
+      OperatorTheme {
+        UpdateBanner(state = UpdateState.Failed("Download failed: HTTP 500"), onTap = {})
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
 }

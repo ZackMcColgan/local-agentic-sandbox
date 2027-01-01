@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.operator.android.data.AppUpdateController
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.VoiceSteer
@@ -37,8 +38,9 @@ class MainActivity : ComponentActivity() {
     val settings = OperatorSettings(applicationContext)
     val repository = OperatorRepository(settings)
     val voiceSteer = VoiceSteer(applicationContext)
+    val updateController = AppUpdateController(repository, applicationContext)
     val chatViewModel: ChatViewModel by viewModels {
-      ChatViewModelFactory(repository, voiceSteer) { approval ->
+      ChatViewModelFactory(repository, voiceSteer, updateController) { approval ->
         app.notifyApproval(approval.id, approval.tool, approval.riskReason)
       }
     }
@@ -53,11 +55,12 @@ class MainActivity : ComponentActivity() {
 private class ChatViewModelFactory(
   private val repository: OperatorRepository,
   private val voiceSteer: VoiceSteer,
+  private val updateController: AppUpdateController,
   private val notifier: (com.operator.android.data.Approval) -> Unit
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
-    ChatViewModel(repository, voiceSteer, notifier) as T
+    ChatViewModel(repository, voiceSteer, notifier, updateController, BuildConfig.VERSION_CODE) as T
 }
 
 /**

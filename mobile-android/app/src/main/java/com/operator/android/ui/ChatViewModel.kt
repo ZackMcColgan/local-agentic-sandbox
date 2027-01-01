@@ -2,12 +2,15 @@ package com.operator.android.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
+import com.operator.android.data.AppVersion
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.BrowserHandoff
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
+import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,7 +45,14 @@ data class ChatUiState(
   /** Slice 3: true while the voice-steer mic is transcribing. */
   val listening: Boolean = false,
   /** Redesign: model shown in the header pill; defaults to the sandbox chat default. */
-  val model: String = "operator"
+  val model: String = "operator",
+  /**
+   * In-app update state: non-null only when GET /api/app-version publishes a version
+   * newer than the installed build, driving the chat header's [UpdateBanner].
+   */
+  val update: UpdateState? = null,
+  /** True while the update APK is downloading; the banner stays visible but inert. */
+  val updateDownloading: Boolean = false
 )
 
 /**
@@ -53,11 +63,15 @@ data class ChatUiState(
  * the mic transcript is queued as a mid-turn steer, and the browser widget drives
  * POST /api/host/browser takeover/resume for the active thread.
  * The redesign adds a header model pill ([ChatUiState.model] via [setModel]).
+ * [updateController] drives the in-app update banner: [refreshUpdate] compares the
+ * published version with the installed build and [installUpdate] downloads it.
  */
 class ChatViewModel(
   private val repository: OperatorRepository,
   private val voiceSteer: VoiceSteer,
-  private val approvalNotifier: ((Approval) -> Unit)? = null
+  private val approvalNotifier: ((Approval) -> Unit)? = null,
+  private val updateController: AppUpdateController? = null,
+  private val installedVersionCode: Int = 0
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -137,6 +151,45 @@ class ChatViewModel(
     val trimmed = model.trim()
     if (trimmed.isEmpty()) return
     _state.update { it.copy(model = trimmed) }
+  }
+
+  /**
+   * In-app update check against GET /api/app-version. The banner appears only when the
+   * published versionCode is newer than the installed build; a failed check keeps the
+   * banner hidden rather than showing a broken one.
+   */
+  fun refreshUpdate() {
+    val controller = updateController ?: return
+    if (_state.value.updateDownloading) return
+    viewModelScope.launch {
+      controller.availableUpdate(installedVersionCode)
+        .onSuccess { published ->
+          _state.update { it.copy(update = updateStateFor(published, installedVersionCode)) }
+        }
+    }
+  }
+
+  /**
+   * Tapping the banner: downloads the published APK into the cache, then hands it to
+   * the system installer via ACTION_VIEW. Progress and failures are surfaced on the
+   * banner itself ([ChatUiState.update]).
+   */
+  fun installUpdate() {
+    val controller = updateController ?: return
+    if (_state.value.updateDownloading) return
+    _state.update { it.copy(updateDownloading = true) }
+    viewModelScope.launch {
+      when (val outcome = controller.downloadUpdate(installedVersionCode)) {
+        is UpdateOutcome.Downloaded -> {
+          controller.launchInstaller(controller.preparedInstall(outcome.file))
+          _state.update { current -> current.copy(updateDownloading = false) }
+        }
+        is UpdateOutcome.Downloading ->
+          _state.update { it.copy(update = UpdateState.Failed(outcome.message)) }
+        is UpdateOutcome.Failure ->
+          _state.update { it.copy(updateDownloading = false, update = UpdateState.Failed(outcome.message)) }
+      }
+    }
   }
 
   fun send(text: String) {
