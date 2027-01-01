@@ -76,6 +76,119 @@ fun relativeTime(updatedAt: String?, nowMillis: Long): String {
   }
 }
 
+/**
+ * Header pill showing the live context token count; rendered only when the backend
+ * reports usage (null context tokens keeps the header clean).
+ */
+@Composable
+fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
+  Surface(
+    shape = RoundedCornerShape(percent = 50),
+    color = OperatorPalette.SurfaceHigh,
+    modifier = modifier
+  ) {
+    Text(
+      "ctx ${tokens / 1000}k",
+      style = MaterialTheme.typography.labelMedium,
+      color = OperatorPalette.TextSecondary,
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+  }
+}
+
+/**
+ * Collapsible "Thought" chip: a one-line summary that expands to the reasoning
+ * detail when tapped. [expanded] is owned by the caller.
+ */
+@Composable
+fun ThoughtChip(
+  summary: String,
+  detail: String,
+  expanded: Boolean,
+  onToggle: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  Column(modifier.fillMaxWidth()) {
+    Surface(
+      shape = RoundedCornerShape(percent = 50),
+      color = OperatorPalette.SurfaceHigh,
+      modifier = Modifier.clickable(onClick = onToggle)
+    ) {
+      Text(
+        (if (expanded) "▾" else "▸") + " Thought: $summary",
+        style = MaterialTheme.typography.labelMedium,
+        color = OperatorPalette.TextSecondary,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+      )
+    }
+    if (expanded) {
+      Text(
+        detail,
+        style = MaterialTheme.typography.bodySmall,
+        color = OperatorPalette.TextSecondary,
+        modifier = Modifier.padding(top = 6.dp)
+      )
+    }
+  }
+}
+
+/**
+ * One tool phase row: status glyph (✓ done, • running), the tool name, and a
+ * trailing detail such as a call count ("4 calls") or diff stat ("+12 -3").
+ */
+@Composable
+fun ToolPhaseRow(
+  tool: String,
+  detail: String,
+  done: Boolean,
+  modifier: Modifier = Modifier
+) {
+  Row(modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    Text(
+      if (done) "✓" else "•",
+      style = MaterialTheme.typography.labelMedium,
+      color = if (done) OperatorPalette.Accent else OperatorPalette.Warn
+    )
+    Spacer(Modifier.width(8.dp))
+    Text(tool, style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextPrimary)
+    Spacer(Modifier.width(8.dp))
+    Text(detail, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+  }
+}
+
+/**
+ * Token footer under the transcript: throughput, context size, and cache-hit
+ * stats. Rendered only when the backend supplies at least one stat ([parts] empty
+ * hides the footer entirely).
+ */
+@Composable
+fun TokenFooter(parts: List<String>, modifier: Modifier = Modifier) {
+  if (parts.isEmpty()) return
+  Text(
+    parts.joinToString(" · "),
+    style = MaterialTheme.typography.labelSmall,
+    color = OperatorPalette.TextSecondary,
+    modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+  )
+}
+
+/** "Latest" pill that jumps the feed back to the newest message. */
+@Composable
+fun LatestPill(onClick: () -> Unit, modifier: Modifier = Modifier) {
+  Surface(
+    shape = RoundedCornerShape(percent = 50),
+    color = OperatorPalette.AccentSoft,
+    modifier = modifier.clickable(onClick = onClick)
+  ) {
+    Text(
+      "↓ Latest",
+      style = MaterialTheme.typography.labelSmall,
+      color = OperatorPalette.Accent,
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+    )
+  }
+}
+
 /** Rounded transparent-filled text field used by the composer and recents search. */
 @Composable
 fun SearchField(value: String, onValueChange: (String) -> Unit, placeholder: String) {

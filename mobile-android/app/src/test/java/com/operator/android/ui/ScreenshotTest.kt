@@ -66,6 +66,83 @@ class ScreenshotTest {
     composeRule.onRoot().captureRoboImage()
   }
 
+  /**
+   * Preview sample data for the chat goldens: the screen renders live
+   * [PhasedUiState] derived from the view model, so the tests inject a fixed
+   * sample covering every phased component to keep the goldens deterministic.
+   */
+  private fun previewState(running: Boolean = false) = PhasedUiState(
+    messages = listOf(
+      ChatBubble(
+        id = "m1",
+        role = "user",
+        content = "TASK: refactor the drawer truncation, add status dots, and verify the chat feed goldens end to end across the whole pipeline."
+      )
+    ),
+    thoughts = listOf(
+      ChatBubble(
+        id = "s-t1",
+        role = "thinking",
+        content = "checking the recents truncation fix\nRead RecentsScreen, compared sessionTitle against the stored titles, confirmed the ellipsis path before touching the feed."
+      )
+    ),
+    toolPhases = listOf(
+      ToolPhase("Explore", "5 calls", true),
+      ToolPhase("Edit ChatScreen.kt", "+42 -17", true),
+      ToolPhase("Run tests", if (running) "streaming…" else "31 tests pass", done = !running)
+    ),
+    approvals = listOf(
+      ApprovalUi(id = "a1", tool = "shell", riskReason = "git push origin develop", targetDomain = null)
+    ),
+    assistantReply =
+      "Done. The drawer rows truncate cleanly, status dots are live, and both goldens are recorded.",
+    contextTokens = 48_000L,
+    running = running,
+    model = "Pi Qwen4 35B",
+    tokenParts = listOf("48 tok/s", "ctx 48k", "cache 71%")
+  )
+
+  /** Phased chat with live sample data: brief bubble, thought chip, phase rows, approval, composer. */
+  @Test fun chat() {
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = previewState(),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
+  /** Phased chat while running: Steer/Stop controls and the Latest pill. */
+  @Test fun phased() {
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = previewState(running = true),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          showLatest = true
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage()
+  }
+
   @Test fun drawer() {
     composeRule.setContent {
       OperatorTheme {

@@ -35,6 +35,8 @@ data class ApprovalUi(
 
 data class ChatUiState(
   val messages: List<ChatBubble> = emptyList(),
+  /** Streamed [ChatEvent.Thinking] payloads rendered as collapsible Thought chips. */
+  val thoughts: List<ChatBubble> = emptyList(),
   val approvals: List<ApprovalUi> = emptyList(),
   val busy: Boolean = false,
   val error: String? = null,
@@ -125,7 +127,15 @@ class ChatViewModel(
    */
   fun startNewChat() {
     threadId = "thread-operator-android-${UUID.randomUUID()}"
-    _state.update { it.copy(messages = emptyList(), approvals = emptyList(), busy = false, error = null) }
+    _state.update {
+      it.copy(
+        messages = emptyList(),
+        thoughts = emptyList(),
+        approvals = emptyList(),
+        busy = false,
+        error = null
+      )
+    }
   }
 
   // Redesign: recents list for the searchable session sheet (GET /api/threads).
@@ -208,7 +218,19 @@ class ChatViewModel(
       repository.streamChat(threadId, trimmed).collect { event ->
         when (event) {
           is ChatEvent.Token -> appendToAssistant(event.text)
-          is ChatEvent.Thinking -> Unit
+          is ChatEvent.Thinking -> {
+            // Live reasoning surfaces as a collapsible thought chip, not hidden.
+            if (event.text.isNotBlank()) {
+              _state.update { current ->
+                val thought = ChatBubble(
+                  id = "s-${current.thoughts.size}-${current.messages.size}",
+                  role = "thinking",
+                  content = event.text
+                )
+                current.copy(thoughts = current.thoughts + thought)
+              }
+            }
+          }
           is ChatEvent.ApprovalRequired -> {
             // Slice 2: approvals arrive live over the chat SSE stream, not via polling.
             val approval = event.approval
@@ -249,6 +271,28 @@ class ChatViewModel(
           }
         }
     }
+  }
+
+  /** Mid-turn steer of raw draft text (distinct from the mic transcript path). */
+  fun steerDraft(text: String) {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return
+    viewModelScope.launch { repository.steer(threadId, trimmed) }
+  }
+
+  /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
+  fun stopTurn() {
+    _state.update { current ->
+      val messages = current.messages.toMutableList()
+      val lastIndex = messages.lastIndex
+      // Stop settles the streamed reply at whatever text has arrived so nothing
+      // stays stuck pending after the run is aborted server-side.
+      if (lastIndex >= 0 && messages[lastIndex].pending) {
+        messages[lastIndex] = messages[lastIndex].copy(pending = false)
+      }
+      current.copy(busy = false, messages = messages)
+    }
+    viewModelScope.launch { repository.stopTurn(threadId) }
   }
 
   fun decide(approval: ApprovalUi, approved: Boolean) {

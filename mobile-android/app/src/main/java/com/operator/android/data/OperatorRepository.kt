@@ -209,6 +209,15 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }
 
+  /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
+  suspend fun stopTurn(threadId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+      openJson("POST", path, JSONObject().put("action", "stop").toString())
+      Unit
+    }
+  }
+
   /** Streams chat completion events over SSE. Never throws; failures arrive as [ChatEvent.Failure]. */
   fun streamChat(threadId: String, userMessage: String): Flow<ChatEvent> = flow {
     val connection = connect("POST", "/api/chat")
