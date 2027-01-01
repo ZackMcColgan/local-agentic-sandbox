@@ -105,6 +105,46 @@ export interface PiToolRegistryOptions {
   executors?: PiToolExecutors;
 }
 
+export const OPPI_VENDOR_EXTENSION_PATH = path.resolve(__dirname, "vendor", "oppi.ts");
+const OPPI_EDIT_SNIPPET_CHARS = 3_000;
+
+const OPPI_PATH_ALIASES: Record<string, string> = {
+  file_path: "path",
+  filePath: "path",
+  filename: "path",
+  file: "path",
+  absolute_path: "path",
+};
+
+function applyOppiAliases(
+  raw: Record<string, unknown>,
+  aliases: Record<string, string>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw };
+  for (const [aliasKey, canonicalKey] of Object.entries(aliases)) {
+    if (out[canonicalKey] === undefined && out[aliasKey] !== undefined) {
+      out[canonicalKey] = out[aliasKey];
+    }
+  }
+  return out;
+}
+
+function countOppiLines(text: string): number {
+  return text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
+
+/** Builds a compact oppi-style changed-lines diff snippet (- old, + new) after an edit. */
+export function formatOppiEditDiff(oldText: string, newText: string, startLine: number): string {
+  const oldLines = oldText.split(/\r?\n/);
+  const newLines = newText.split(/\r?\n/);
+  const out: string[] = [`@@ -${startLine},${oldLines.length} +${startLine},${newLines.length} @@`];
+  for (const line of oldLines) out.push(`- ${line}`);
+  for (const line of newLines) out.push(`+ ${line}`);
+  const full = out.join("\n");
+  if (full.length <= OPPI_EDIT_SNIPPET_CHARS) return full;
+  return `${full.slice(0, OPPI_EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]`;
+}
+
 function defaultHostRead(args: { path: string; startLine?: number; endLine?: number }) {
   const content = fs.readFileSync(args.path, "utf8");
   if (typeof args.startLine === "number" || typeof args.endLine === "number") {
@@ -123,7 +163,14 @@ function defaultHostRead(args: { path: string; startLine?: number; endLine?: num
 function defaultHostWrite(args: { path: string; content: string }) {
   fs.mkdirSync(path.dirname(args.path), { recursive: true });
   fs.writeFileSync(args.path, args.content, "utf8");
-  return { path: args.path, bytes: Buffer.byteLength(args.content, "utf8") };
+  const bytes = Buffer.byteLength(args.content, "utf8");
+  const lines = countOppiLines(args.content);
+  return {
+    path: args.path,
+    bytes,
+    lines,
+    summary: `Wrote ${args.path} (${lines} line${lines === 1 ? "" : "s"}, ${bytes} bytes).`,
+  };
 }
 
 function defaultHostEdit(args: { path: string; oldText: string; newText: string }) {
@@ -132,16 +179,33 @@ function defaultHostEdit(args: { path: string; oldText: string; newText: string 
   if (idx === -1) {
     throw new Error(`oldText not found in ${args.path}`);
   }
+  const secondIdx = raw.indexOf(args.oldText, idx + 1);
+  if (secondIdx !== -1) {
+    throw new Error(`oldText matched more than once in ${args.path}; provide more context`);
+  }
+  const startLine = raw.slice(0, idx).split(/\r?\n/).length;
   const updated = raw.slice(0, idx) + args.newText + raw.slice(idx + args.oldText.length);
   fs.writeFileSync(args.path, updated, "utf8");
-  return { path: args.path, replaced: true };
+  const diff = formatOppiEditDiff(args.oldText, args.newText, startLine);
+  return {
+    path: args.path,
+    replaced: true,
+    diff,
+    summary: `Edited ${args.path} (1 replacement). Changed lines (- old, + new):\n${diff}`,
+  };
 }
 
 function defaultHostReadImage(args: { path: string }) {
   const buf = fs.readFileSync(args.path);
   const ext = path.extname(args.path).toLowerCase().replace(/^\./, "") || "png";
   const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
-  return { path: args.path, mime, bytes: buf.length, base64: buf.toString("base64") };
+  return {
+    path: args.path,
+    mime,
+    bytes: buf.length,
+    base64: buf.toString("base64"),
+    summary: `Image ${args.path} [${mime}, ${buf.length} bytes]`,
+  };
 }
 
 function emitToolEvent(
@@ -284,7 +348,13 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
     "host_read",
     "Read a file from the host workspace with optional line range.",
     { path: "string", startLine: "number?", endLine: "number?" },
-    async (args) => {
+    async (rawArgs) => {
+      const args = applyOppiAliases(rawArgs, {
+        ...OPPI_PATH_ALIASES,
+        start_line: "startLine",
+        offset: "startLine",
+        end_line: "endLine",
+      });
       const filePath = String(args.path ?? "");
       const startLine = typeof args.startLine === "number" ? args.startLine : undefined;
       const endLine = typeof args.endLine === "number" ? args.endLine : undefined;
@@ -297,9 +367,15 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
 
   const hostWrite = wrapTool(
     "host_write",
-    "Write a file to the host workspace.",
+    "Write a file to the host workspace. Returns lines and bytes written.",
     { path: "string", content: "string" },
-    async (args) => {
+    async (rawArgs) => {
+      const args = applyOppiAliases(rawArgs, {
+        ...OPPI_PATH_ALIASES,
+        contents: "content",
+        text: "content",
+        data: "content",
+      });
       const filePath = String(args.path ?? "");
       const content = String(args.content ?? "");
       const data = ex.hostWrite
@@ -311,9 +387,18 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
 
   const hostEdit = wrapTool(
     "host_edit",
-    "Replace an exact string inside a host file.",
+    "Replace an exact string inside a host file and return the changed lines (- old, + new).",
     { path: "string", oldText: "string", newText: "string" },
-    async (args) => {
+    async (rawArgs) => {
+      const args = applyOppiAliases(rawArgs, {
+        ...OPPI_PATH_ALIASES,
+        old_string: "oldText",
+        new_string: "newText",
+        old_str: "oldText",
+        new_str: "newText",
+        old: "oldText",
+        new: "newText",
+      });
       const filePath = String(args.path ?? "");
       const oldText = String(args.oldText ?? "");
       const newText = String(args.newText ?? "");
@@ -328,7 +413,11 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
     "host_shell",
     "Run a shell command in the host workspace.",
     { command: "string", cwd: "string?", timeoutMs: "number?" },
-    async (args, ctx) => {
+    async (rawArgs, ctx) => {
+      const args = applyOppiAliases(rawArgs, {
+        cmd: "command",
+        script: "command",
+      });
       if (!ex.hostShell) {
         return {
           ok: false,
