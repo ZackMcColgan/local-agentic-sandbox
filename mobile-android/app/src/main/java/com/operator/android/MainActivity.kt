@@ -60,8 +60,8 @@ class MainActivity : ComponentActivity() {
     val chatViewModel: ChatViewModel by viewModels {
       ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
     }
-    // Deep link from a notification: tapping it opens the source thread.
-    intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+    // Deep link from a notification: validate threadId before opening.
+    validatedThreadId(intent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
     }
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
     val chatViewModel: ChatViewModel by viewModels {
       ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
     }
-    intent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+    validatedThreadId(intent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
     }
@@ -94,6 +94,15 @@ class MainActivity : ComponentActivity() {
   companion object {
     const val EXTRA_THREAD_ID = "threadId"
     const val EXTRA_ACTION_ID = "actionId"
+
+    private val THREAD_ID_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    /** Validates deep-link thread ids to reject path traversal, whitespace, or control chars. */
+    internal fun validatedThreadId(raw: String?): String? {
+      val trimmed = raw?.trim() ?: return null
+      if (trimmed.isEmpty() || trimmed.contains("..")) return null
+      return if (THREAD_ID_PATTERN.matches(trimmed)) trimmed else null
+    }
   }
 }
 

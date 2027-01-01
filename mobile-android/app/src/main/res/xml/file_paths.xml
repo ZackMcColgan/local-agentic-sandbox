@@ -5,5 +5,5 @@
   StrictMode blocks file:// across processes), so the app cache must be declared.
 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <cache-path name="update_cache" path="." />
+  <cache-path name="update_cache" path="updates/" />
 </paths>

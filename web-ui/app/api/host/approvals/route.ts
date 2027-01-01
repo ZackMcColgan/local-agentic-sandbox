@@ -13,9 +13,14 @@ import {
   notifyBrowserLiveState,
 } from "@/lib/hostMode";
 import { getHostSettings, setHostSettings } from "@/lib/hostSettings";
+import { verifyOperatorAuth } from "@/lib/operatorAuth";
 import { ThreadStore, isTemporaryThreadId } from "@/lib/threads/threadStore";
 
 export async function GET(req: Request) {
+  const auth = verifyOperatorAuth(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   try {
     const { searchParams } = new URL(req.url);
     const threadId = searchParams.get("threadId") || undefined;
@@ -30,6 +35,10 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const auth = verifyOperatorAuth(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   try {
     const body = await req.json();
     const approvalId = body.approvalId;
