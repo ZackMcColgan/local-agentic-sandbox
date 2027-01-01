@@ -1,0 +1,495 @@
+package com.operator.android.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.operator.android.data.BoardItem
+import com.operator.android.data.HostSettingsSummary
+import com.operator.android.data.MorningSummary
+import com.operator.android.data.OperatorRepository
+import com.operator.android.data.OperatorSettings
+import com.operator.android.data.ProjectInfo
+import com.operator.android.data.WorkspaceNode
+import com.operator.android.data.probeHost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Top-level destinations reachable from the Operator navigation drawer. */
+enum class OperatorDestination(val label: String) {
+  Chat("Chat"),
+  Board("Board"),
+  Morning("Morning"),
+  Projects("Projects"),
+  Workspace("Workspace"),
+  Settings("Settings")
+}
+
+@Composable
+private fun ScreenHeader(
+  title: String,
+  onOpenDrawer: () -> Unit,
+  onRefresh: (() -> Unit)? = null
+) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 4.dp, vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    IconButton(onClick = onOpenDrawer, modifier = Modifier.size(48.dp)) {
+      Icon(Icons.Default.Menu, contentDescription = "Open drawer", tint = OperatorPalette.TextPrimary)
+    }
+    Text(
+      title,
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      color = OperatorPalette.TextPrimary,
+      modifier = Modifier.weight(1f)
+    )
+    if (onRefresh != null) {
+      IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
+        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = OperatorPalette.TextSecondary)
+      }
+    }
+  }
+}
+
+/** Board screen wired to GET /api/board. */
+@Composable
+fun BoardScreen(
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var items by remember { mutableStateOf<List<BoardItem>>(emptyList()) }
+  var loading by remember { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun reload() {
+    loading = true
+    error = null
+    scope.launch {
+      repository.fetchBoard()
+        .onSuccess { items = it }
+        .onFailure { error = it.message ?: "Failed to load board" }
+      loading = false
+    }
+  }
+
+  LaunchedEffect(Unit) { reload() }
+
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Board", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (loading && items.isEmpty()) {
+      Text("Loading board…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+      items(items, key = { it.id }) { item ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            StatusDot(item.status)
+            Spacer(Modifier.width(8.dp))
+            Text(
+              item.key.ifBlank { item.id },
+              style = MaterialTheme.typography.labelMedium,
+              color = OperatorPalette.Accent
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+              item.status,
+              style = MaterialTheme.typography.labelSmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+          Spacer(Modifier.height(4.dp))
+          Text(item.title, style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
+          if (item.brief.isNotBlank()) {
+            Text(
+              item.brief,
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+          Spacer(Modifier.height(8.dp))
+          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        }
+      }
+    }
+  }
+}
+
+/** Morning report screen wired to GET /api/morning-report. */
+@Composable
+fun MorningScreen(
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var report by remember { mutableStateOf<MorningSummary?>(null) }
+  var loading by remember { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun reload() {
+    loading = true
+    error = null
+    scope.launch {
+      repository.fetchMorningReport()
+        .onSuccess { report = it }
+        .onFailure { error = it.message ?: "Failed to load morning report" }
+      loading = false
+    }
+  }
+
+  LaunchedEffect(Unit) { reload() }
+
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Morning Report", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (loading && report == null) {
+      Text("Loading report…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    }
+    report?.let { summary ->
+      Column(
+        Modifier
+          .weight(1f)
+          .verticalScroll(rememberScrollState())
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+      ) {
+        Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
+          Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Total: ${summary.totalTasks}", color = OperatorPalette.TextPrimary)
+            Text("Done: ${summary.completed}", color = OperatorPalette.Accent)
+            Text("Active: ${summary.active}", color = OperatorPalette.Warn)
+            Text("Failed: ${summary.failed}", color = MaterialTheme.colorScheme.error)
+          }
+        }
+        Text(
+          summary.summaryText,
+          style = MaterialTheme.typography.bodyMedium,
+          color = OperatorPalette.TextPrimary
+        )
+      }
+    }
+  }
+}
+
+/** Projects screen wired to GET /api/projects. */
+@Composable
+fun ProjectsScreen(
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var projects by remember { mutableStateOf<List<ProjectInfo>>(emptyList()) }
+  var loading by remember { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun reload() {
+    loading = true
+    error = null
+    scope.launch {
+      repository.fetchProjects()
+        .onSuccess { projects = it }
+        .onFailure { error = it.message ?: "Failed to load projects" }
+      loading = false
+    }
+  }
+
+  LaunchedEffect(Unit) { reload() }
+
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Projects", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (loading && projects.isEmpty()) {
+      Text("Loading projects…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+      items(projects, key = { it.id }) { project ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(project.name, style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+            Text(
+              if (project.allowlisted) "Allowlisted" else "Restricted",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (project.allowlisted) OperatorPalette.Accent else OperatorPalette.TextSecondary
+            )
+          }
+          Text(project.rootPath, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+          Text("Branch: ${project.baseBranch}", style = MaterialTheme.typography.labelSmall, color = OperatorPalette.TextSecondary)
+          Spacer(Modifier.height(8.dp))
+          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        }
+      }
+    }
+  }
+}
+
+/** Workspace file explorer wired to GET /api/explorer/tree and GET /api/explorer/read. */
+@Composable
+fun WorkspaceScreen(
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var currentPath by remember { mutableStateOf("") }
+  var nodes by remember { mutableStateOf<List<WorkspaceNode>>(emptyList()) }
+  var selectedFile by remember { mutableStateOf<String?>(null) }
+  var fileContent by remember { mutableStateOf<String?>(null) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun loadDir(path: String) {
+    selectedFile = null
+    fileContent = null
+    error = null
+    scope.launch {
+      repository.fetchWorkspaceTree(path)
+        .onSuccess {
+          currentPath = path
+          nodes = it
+        }
+        .onFailure { error = it.message ?: "Failed to load workspace" }
+    }
+  }
+
+  LaunchedEffect(Unit) { loadDir("") }
+
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Workspace", onOpenDrawer = onOpenDrawer, onRefresh = { loadDir(currentPath) })
+    if (currentPath.isNotEmpty() || selectedFile != null) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+          if (selectedFile != null) {
+            selectedFile = null
+            fileContent = null
+          } else {
+            val parent = currentPath.substringBeforeLast('/', "")
+            loadDir(parent)
+          }
+        }) {
+          Text("Up")
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+          selectedFile ?: "/$currentPath",
+          style = MaterialTheme.typography.labelMedium,
+          color = OperatorPalette.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (fileContent != null) {
+      Text(
+        fileContent.orEmpty(),
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        color = OperatorPalette.TextPrimary,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(16.dp)
+      )
+    } else {
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        items(nodes, key = { it.path }) { node ->
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .defaultMinSize(minHeight = 48.dp)
+              .clickable {
+                if (node.isDirectory) {
+                  loadDir(node.path)
+                } else {
+                  selectedFile = node.path
+                  scope.launch {
+                    repository.fetchWorkspaceFile(node.path)
+                      .onSuccess { fileContent = it }
+                      .onFailure { error = it.message ?: "Failed to read file" }
+                  }
+                }
+              }
+              .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              if (node.isDirectory) "[DIR]" else "[FILE]",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (node.isDirectory) OperatorPalette.Accent else OperatorPalette.TextSecondary
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(node.name, style = MaterialTheme.typography.bodyMedium, color = OperatorPalette.TextPrimary)
+          }
+          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        }
+      }
+    }
+  }
+}
+
+/** Settings screen wired to OperatorSettings + GET/POST /api/settings/host. */
+@Composable
+fun SettingsScreen(
+  settings: OperatorSettings,
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var baseUrl by remember { mutableStateOf(settings.baseUrl) }
+  var probeStatus by remember { mutableStateOf<String?>(null) }
+  var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun loadServerSettings() {
+    error = null
+    scope.launch {
+      repository.fetchHostSettings()
+        .onSuccess { hostSettings = it }
+        .onFailure { error = it.message }
+    }
+  }
+
+  LaunchedEffect(Unit) { loadServerSettings() }
+
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Settings", onOpenDrawer = onOpenDrawer, onRefresh = ::loadServerSettings)
+    Column(
+      Modifier
+        .weight(1f)
+        .verticalScroll(rememberScrollState())
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+      Text("Sandbox Server URL", style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextSecondary)
+      Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
+        SearchField(value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "http://192.168.50.254:3000")
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+          settings.baseUrl = baseUrl
+          probeStatus = "Saved endpoint"
+          loadServerSettings()
+        }) {
+          Text("Save")
+        }
+        OutlinedButton(onClick = {
+          scope.launch {
+            val ok = withContext(Dispatchers.IO) { probeHost(baseUrl) }
+            probeStatus = if (ok) "Reachable" else "Unreachable"
+          }
+        }) {
+          Text("Test connection")
+        }
+      }
+      probeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.Accent) }
+      error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+
+      hostSettings?.let { hs ->
+        HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        Text("Host Runner (${hs.runnerState})", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("Host access enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+          Switch(
+            checked = hs.hostAccessEnabled,
+            onCheckedChange = { checked ->
+              scope.launch {
+                repository.updateHostSettings(hostAccessEnabled = checked)
+                  .onSuccess { hostSettings = it }
+                  .onFailure { error = it.message }
+              }
+            }
+          )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("Browser lane enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+          Switch(
+            checked = hs.browserEnabled,
+            onCheckedChange = { checked ->
+              scope.launch {
+                repository.updateHostSettings(browserEnabled = checked)
+                  .onSuccess { hostSettings = it }
+                  .onFailure { error = it.message }
+              }
+            }
+          )
+        }
+      }
+    }
+  }
+}

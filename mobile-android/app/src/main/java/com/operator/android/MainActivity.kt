@@ -19,7 +19,10 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -29,11 +32,17 @@ import com.operator.android.data.AppUpdateController
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.VoiceSteer
+import com.operator.android.ui.BoardScreen
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
+import com.operator.android.ui.MorningScreen
+import com.operator.android.ui.OperatorDestination
 import com.operator.android.ui.OperatorDrawer
 import com.operator.android.ui.OperatorPalette
 import com.operator.android.ui.OperatorTheme
+import com.operator.android.ui.ProjectsScreen
+import com.operator.android.ui.SettingsScreen
+import com.operator.android.ui.WorkspaceScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -67,7 +76,7 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       OperatorTheme {
-        OperatorShell(chatViewModel)
+        OperatorShell(chatViewModel, settings, repository)
       }
     }
   }
@@ -124,12 +133,17 @@ private class ChatViewModelFactory(
  * collides with the clock.
  */
 @Composable
-private fun OperatorShell(chatViewModel: ChatViewModel) {
+private fun OperatorShell(
+  chatViewModel: ChatViewModel,
+  settings: OperatorSettings,
+  repository: OperatorRepository
+) {
   val drawerState = rememberDrawerState(DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
   val chatState by chatViewModel.state.collectAsState()
+  var destination by remember { mutableStateOf(OperatorDestination.Chat) }
 
   ModalNavigationDrawer(
     drawerState = drawerState,
@@ -146,24 +160,42 @@ private fun OperatorShell(chatViewModel: ChatViewModel) {
           onOpen = { session ->
             chatViewModel.openSession(session.id)
             chatViewModel.loadHistory()
+            destination = OperatorDestination.Chat
             scope.launch { drawerState.close() }
           },
           onNewChat = {
             chatViewModel.startNewChat()
+            destination = OperatorDestination.Chat
+            scope.launch { drawerState.close() }
+          },
+          onTempChat = {
+            chatViewModel.startTemporaryChat()
+            destination = OperatorDestination.Chat
+            scope.launch { drawerState.close() }
+          },
+          selectedDestination = destination,
+          onSelectDestination = { next ->
+            destination = next
             scope.launch { drawerState.close() }
           }
         )
       }
     }
   ) {
-    // No bottomBar: navigation lives in the modal drawer, so nothing reserves the
-    // bottom of the scaffold and the chat surface takes the whole content area.
+    val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
     Scaffold { contentPadding ->
-      ChatScreen(
-        chatViewModel,
-        onOpenDrawer = { scope.launch { drawerState.open() } },
-        contentPadding = contentPadding
-      )
+      when (destination) {
+        OperatorDestination.Chat -> ChatScreen(
+          chatViewModel,
+          onOpenDrawer = openDrawer,
+          contentPadding = contentPadding
+        )
+        OperatorDestination.Board -> BoardScreen(repository, openDrawer, contentPadding)
+        OperatorDestination.Morning -> MorningScreen(repository, openDrawer, contentPadding)
+        OperatorDestination.Projects -> ProjectsScreen(repository, openDrawer, contentPadding)
+        OperatorDestination.Workspace -> WorkspaceScreen(repository, openDrawer, contentPadding)
+        OperatorDestination.Settings -> SettingsScreen(settings, repository, openDrawer, contentPadding)
+      }
     }
   }
 }

@@ -1,6 +1,9 @@
 package com.operator.android.ui
 
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,7 +69,11 @@ data class PhasedUiState(
   val running: Boolean = false,
   val busy: Boolean = false,
   val model: String = "operator",
-  val tokenParts: List<String> = emptyList()
+  val tokenParts: List<String> = emptyList(),
+  val browserActive: Boolean = false,
+  val browserMessage: String? = null,
+  val isTemporary: Boolean = false,
+  val attachedFiles: List<String> = emptyList()
 )
 
 /**
@@ -84,7 +91,11 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     assistantReply = "",
     running = state.busy,
     busy = state.busy,
-    model = state.model
+    model = state.model,
+    browserActive = state.browserActive,
+    browserMessage = state.browserMessage,
+    isTemporary = state.isTemporary,
+    attachedFiles = state.attachedFiles
   )
 }
 
@@ -108,6 +119,8 @@ fun PhasedChatContent(
   onSteer: (String) -> Unit,
   onStop: () -> Unit,
   onLatest: () -> Unit,
+  onBrowserTakeover: () -> Unit = {},
+  onBrowserResume: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -153,6 +166,51 @@ fun PhasedChatContent(
         Spacer(Modifier.width(8.dp))
         ContextTokensPill(tokens)
       }
+      if (state.isTemporary) {
+        Spacer(Modifier.width(8.dp))
+        Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.SurfaceHigh) {
+          Text(
+            "Temp",
+            style = MaterialTheme.typography.labelSmall,
+            color = OperatorPalette.Warn,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+          )
+        }
+      }
+    }
+
+    // Browser takeover live control bar.
+    if (state.browserActive || !state.browserMessage.isNullOrBlank()) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = OperatorPalette.Surface,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+      ) {
+        Row(
+          Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            state.browserMessage ?: if (state.browserActive) "Browser takeover active" else "Browser idle",
+            style = MaterialTheme.typography.bodySmall,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          Spacer(Modifier.width(8.dp))
+          OutlinedButton(onClick = if (state.browserActive) onBrowserResume else onBrowserTakeover) {
+            Text(if (state.browserActive) "Resume" else "Take over")
+          }
+        }
+      }
+    }
+
+    if (state.attachedFiles.isNotEmpty()) {
+      Text(
+        "Attached: " + state.attachedFiles.joinToString(", "),
+        style = MaterialTheme.typography.labelSmall,
+        color = OperatorPalette.Accent,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+      )
     }
 
     if (toastMessage != null) {
@@ -314,6 +372,26 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   val context = LocalContext.current
   var latestSignal by remember { mutableStateOf(0L) }
   var attachToast by remember { mutableStateOf<String?>(null) }
+  val filePicker =
+    rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      val resolver = context.contentResolver
+      val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+      var displayName = "attachment"
+      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) displayName = cursor.getString(idx) ?: displayName
+        }
+      }
+      val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+      if (bytes != null) {
+        viewModel.uploadAttachment(displayName, mimeType, bytes)
+        attachToast = "Uploading $displayName…"
+      } else {
+        attachToast = "Could not read selected file"
+      }
+    }
 
   LaunchedEffect(attachToast) {
     val message = attachToast ?: return@LaunchedEffect
@@ -324,12 +402,14 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     state = phasedUiStateFrom(state),
     onApprove = { viewModel.decide(it, true) },
     onDeny = { viewModel.decide(it, false) },
-    onAttach = { attachToast = "File picker coming soon" },
+    onAttach = { filePicker.launch("*/*") },
     onMic = viewModel::listenAndSteer,
     onSend = { viewModel.send(it) },
     onSteer = { viewModel.steerDraft(it) },
     onStop = { viewModel.stopTurn() },
     onLatest = { latestSignal += 1L },
+    onBrowserTakeover = viewModel::takeOverBrowser,
+    onBrowserResume = viewModel::resumeBrowser,
     showLatest = state.messages.size > 1,
     latestSignal = latestSignal,
     toastMessage = attachToast

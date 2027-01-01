@@ -312,3 +312,48 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MiB
+
+/**
+ * Multipart file upload (POST /api/files) used by the Android & web chat composers.
+ * Confines uploads strictly inside <workspace>/uploads with sanitized filenames.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    const formData = await request.formData();
+    const file = formData.get("file");
+    if (!file || !(file instanceof File)) {
+      return NextResponse.json({ error: "Missing multipart 'file' field" }, { status: 400 });
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      return NextResponse.json({ error: "File exceeds 10 MiB upload limit" }, { status: 413 });
+    }
+    const rawName = path.basename(file.name || "upload.bin");
+    const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "upload.bin";
+    const workspaceRoot = process.env.WORKSPACE_DIR?.trim() || path.resolve(process.cwd(), "workspace");
+    const uploadsDir = path.join(workspaceRoot, "uploads");
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const storedName = `${Date.now()}-${safeName}`;
+    const targetPath = path.join(uploadsDir, storedName);
+    if (!isStrictlyInsideRoot(uploadsDir, targetPath)) {
+      return NextResponse.json({ error: "Invalid upload destination" }, { status: 400 });
+    }
+    const buf = Buffer.from(await file.arrayBuffer());
+    fs.writeFileSync(targetPath, buf);
+    return NextResponse.json(
+      {
+        ok: true,
+        name: safeName,
+        path: `uploads/${storedName}`,
+        size: buf.byteLength,
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Upload failed" },
+      { status: 500 }
+    );
+  }
+}

@@ -30,8 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
 
-/** Mock destinations shown under the drawer header; clicks are no-ops for now. */
-val DrawerNavItems = listOf("Chat", "Board", "Morning Workspace", "Settings")
+/** Navigation destinations wired in OperatorShell. */
+val DrawerNavItems = OperatorDestination.entries.map { it.label }
 
 /** Recents filter pills; Temp mirrors the server temp-thread id prefix. */
 enum class RecentsFilter { All, Running, Pinned, Temp }
@@ -74,6 +74,9 @@ fun OperatorDrawer(
   onRefresh: () -> Unit,
   onOpen: (Session) -> Unit,
   onNewChat: () -> Unit = {},
+  onTempChat: () -> Unit = {},
+  selectedDestination: OperatorDestination = OperatorDestination.Chat,
+  onSelectDestination: (OperatorDestination) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   Column(
@@ -89,19 +92,42 @@ fun OperatorDrawer(
       color = OperatorPalette.TextPrimary,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)
     )
-    Surface(
-      shape = RoundedCornerShape(24.dp),
-      color = OperatorPalette.AccentSoft,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable { onNewChat() }
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      Text(
-        "+ New chat",
-        style = MaterialTheme.typography.labelLarge,
-        color = OperatorPalette.Accent,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = OperatorPalette.AccentSoft,
+        modifier = Modifier.weight(1f).clickable { onNewChat() }
+      ) {
+        Text(
+          "+ New chat",
+          style = MaterialTheme.typography.labelLarge,
+          color = OperatorPalette.Accent,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+        )
+      }
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = OperatorPalette.SurfaceHigh,
+        modifier = Modifier.clickable { onTempChat() }
+      ) {
+        Text(
+          "Temp",
+          style = MaterialTheme.typography.labelLarge,
+          color = OperatorPalette.Warn,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+        )
+      }
+    }
+    OperatorDestination.entries.forEach { dest ->
+      DrawerNavRow(
+        label = dest.label,
+        selected = dest == selectedDestination,
+        onClick = { onSelectDestination(dest) }
       )
     }
-    DrawerNavItems.forEach { label -> DrawerNavRow(label) }
     Box(Modifier.fillMaxWidth().weight(1f)) {
       RecentsScreen(
         sessions = sessions,
@@ -114,17 +140,21 @@ fun OperatorDrawer(
   }
 }
 
-/** A single drawer navigation row; the click is a deliberate no-op mock. */
+/** A single wired drawer navigation row. */
 @Composable
-private fun DrawerNavRow(label: String) {
+private fun DrawerNavRow(label: String, selected: Boolean, onClick: () -> Unit) {
   Row(
     Modifier
       .fillMaxWidth()
-      .clickable { }
+      .clickable(onClick = onClick)
       .padding(horizontal = 20.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    Text(label, style = MaterialTheme.typography.bodyLarge, color = OperatorPalette.TextPrimary)
+    Text(
+      label,
+      style = MaterialTheme.typography.bodyLarge,
+      color = if (selected) OperatorPalette.Accent else OperatorPalette.TextPrimary
+    )
   }
 }
 
