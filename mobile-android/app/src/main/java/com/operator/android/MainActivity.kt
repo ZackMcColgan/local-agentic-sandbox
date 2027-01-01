@@ -10,14 +10,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -64,7 +73,7 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun handleDeepLink(targetIntent: Intent) {
-    targetIntent.getStringExtra(EXTRA_THREAD_ID)?.let { threadId ->
+    validatedThreadId(targetIntent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
     }
@@ -85,7 +94,7 @@ class MainActivity : ComponentActivity() {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    // Deep link from a notification: tapping it opens the source thread.
+    // Deep link from a notification: validate threadId before opening.
     handleDeepLink(intent)
     setContent {
       OperatorTheme {
@@ -105,6 +114,15 @@ class MainActivity : ComponentActivity() {
   companion object {
     const val EXTRA_THREAD_ID = "threadId"
     const val EXTRA_ACTION_ID = "actionId"
+
+    private val THREAD_ID_PATTERN = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    /** Validates deep-link thread ids to reject path traversal, whitespace, or control chars. */
+    internal fun validatedThreadId(raw: String?): String? {
+      val trimmed = raw?.trim() ?: return null
+      if (trimmed.isEmpty() || trimmed.contains("..")) return null
+      return if (THREAD_ID_PATTERN.matches(trimmed)) trimmed else null
+    }
   }
 }
 
@@ -151,10 +169,14 @@ internal fun OperatorShellFrame(
 ) {
   val drawerState = rememberDrawerState(initialDrawerValue)
   val scope = rememberCoroutineScope()
-  val resolvedNavActions = if (navActions.isEmpty()) {
-    mapOf("Chat" to { scope.launch { drawerState.close() }; Unit })
-  } else {
-    navActions
+  val resolvedNavActions = buildMap<String, () -> Unit> {
+    put("Chat") { scope.launch { drawerState.close() } }
+    navActions.forEach { (label, action) ->
+      put(label) {
+        action()
+        scope.launch { drawerState.close() }
+      }
+    }
   }
 
   ModalNavigationDrawer(
@@ -304,4 +326,56 @@ private fun OperatorShell(
       OperatorDestination.Settings -> SettingsScreen(settings, repository, openDrawer, contentPadding)
     }
   }
+}
+
+@Composable
+internal fun OperatorSettingsDialog(
+  initialBaseUrl: String,
+  initialApiToken: String,
+  onDismiss: () -> Unit,
+  onSave: (baseUrl: String, apiToken: String) -> Unit
+) {
+  var baseUrl by remember(initialBaseUrl) { mutableStateOf(initialBaseUrl) }
+  var apiToken by remember(initialApiToken) { mutableStateOf(initialApiToken) }
+  var showToken by remember { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Settings") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+          value = baseUrl,
+          onValueChange = { baseUrl = it },
+          label = { Text("Server URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+          value = apiToken,
+          onValueChange = { apiToken = it },
+          label = { Text("Operator API Token") },
+          placeholder = { Text("Optional X-Operator-Token") },
+          singleLine = true,
+          visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+          trailingIcon = {
+            TextButton(onClick = { showToken = !showToken }) {
+              Text(if (showToken) "Hide" else "Show")
+            }
+          },
+          modifier = Modifier.fillMaxWidth()
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = { onSave(baseUrl, apiToken) }) {
+        Text("Save")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    }
+  )
 }

@@ -14,9 +14,17 @@ class OperatorSettings(context: Context) {
       prefs.edit().putString(KEY_BASE_URL, value.trim().trimEnd('/')).apply()
     }
 
+  /** Optional API token sent via X-Operator-Token / Authorization: Bearer for host routes. */
+  var apiToken: String
+    get() = prefs.getString(KEY_API_TOKEN, "")!!
+    set(value) {
+      prefs.edit().putString(KEY_API_TOKEN, value.trim()).apply()
+    }
+
   companion object {
     const val DEFAULT_BASE_URL = "http://192.168.50.254:3000"
     private const val KEY_BASE_URL = "base_url"
+    private const val KEY_API_TOKEN = "api_token"
   }
 }
 
