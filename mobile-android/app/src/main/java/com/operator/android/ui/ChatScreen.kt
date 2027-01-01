@@ -128,7 +128,7 @@ private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier)
 }
 
 /**
- * Phased chat surface: 48dp drawer button + Sandy header with server model pill
+ * Phased chat surface: 48dp drawer button + header with server model pill
  * and optional context-token pill, error banner bound to [PhasedUiState.error],
  * emerald user bubbles with expand, segmented assistant replies with copyable
  * code cards, collapsible Thought chip per turn, live tool phase rows, approval
@@ -167,7 +167,7 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Header: 48dp drawer hamburger + Sandy wordmark + server model pill + context-tokens pill.
+    // Header: 48dp drawer hamburger + app wordmark + server model pill + context-tokens pill.
     Row(
       Modifier
         .fillMaxWidth()

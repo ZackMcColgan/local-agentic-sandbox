@@ -77,7 +77,7 @@ fun filterSessions(
 }
 
 /**
- * Drawer shell content: Sandy header, New chat button, wired nav rows (no
+ * Drawer shell content: header, New chat button, wired nav rows (no
  * unbuilt no-op rows), then the recents list below. Applies both
  * [statusBarsPadding] and [navigationBarsPadding] for edge-to-edge safety.
  */
