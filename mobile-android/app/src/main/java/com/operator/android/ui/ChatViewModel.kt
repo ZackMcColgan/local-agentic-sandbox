@@ -2,8 +2,12 @@ package com.operator.android.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.operator.android.data.Approval
+import com.operator.android.data.BrowserActionResult
+import com.operator.android.data.BrowserHandoff
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.OperatorRepository
+import com.operator.android.data.VoiceSteer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,16 +33,26 @@ data class ChatUiState(
   val messages: List<ChatBubble> = emptyList(),
   val approvals: List<ApprovalUi> = emptyList(),
   val busy: Boolean = false,
-  val error: String? = null
+  val error: String? = null,
+  /** Slice 3: live browser takeover widget state surfaced on the chat screen. */
+  val browserMessage: String? = null,
+  val browserActive: Boolean = false,
+  val browserHandoffId: String? = null,
+  /** Slice 3: true while the voice-steer mic is transcribing. */
+  val listening: Boolean = false
 )
 
 /**
  * Chat session view-model: streaming chat with live approvals pushed over SSE.
  * When [approvalNotifier] is set (wired from [OperatorApplication]), each streamed
  * approval also raises a system notification - Slice 2 of the Operator Android plan.
+ * Slice 3 adds browser takeover controls and voice steering onto this session:
+ * the mic transcript is queued as a mid-turn steer, and the browser widget drives
+ * POST /api/host/browser takeover/resume for the active thread.
  */
 class ChatViewModel(
   private val repository: OperatorRepository,
+  private val voiceSteer: VoiceSteer,
   private val approvalNotifier: ((Approval) -> Unit)? = null
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
@@ -108,6 +122,78 @@ class ChatViewModel(
   fun decide(approval: ApprovalUi, approved: Boolean) {
     _state.update { current -> current.copy(approvals = current.approvals.filter { it.id != approval.id }) }
     viewModelScope.launch { repository.decideApproval(approval.id, approved) }
+  }
+
+  /** Slice 3: enter browser takeover for this session (POST action=takeover). */
+  fun takeOverBrowser() {
+    applyBrowserAction("takeover")
+  }
+
+  /** Slice 3: hand control back to the agent (POST action=resume). */
+  fun resumeBrowser() {
+    applyBrowserAction("resume")
+  }
+
+  private fun applyBrowserAction(action: String) {
+    _state.update { it.copy(browserMessage = null) }
+    viewModelScope.launch {
+      val result = repository.browserAction(
+        threadId = threadId,
+        action = action,
+        handoffId = if (action == "resume") _state.value.browserHandoffId else null
+      )
+      _state.update { current ->
+        when (result) {
+          is BrowserActionResult.Success -> current.copy(
+            browserMessage = result.message,
+            browserActive = action == "takeover",
+            browserHandoffId = result.handoff?.id ?: current.browserHandoffId
+          )
+          is BrowserActionResult.Failure -> current.copy(
+            browserMessage = result.message,
+            browserActive = if (action == "takeover") current.browserActive else false
+          )
+        }
+      }
+    }
+  }
+
+  /**
+   * Slice 3: start dictation; the transcript is queued as a mid-turn steer via
+   * POST /api/threads/{id}/steer so it reaches the agent without waiting for a turn end.
+   */
+  fun listenAndSteer() {
+    _state.update { it.copy(listening = true, error = null) }
+    voiceSteer.start(
+      onResult = { transcript ->
+        _state.update { it.copy(listening = false) }
+        viewModelScope.launch {
+          repository.steer(threadId, transcript)
+            .onSuccess {
+              _state.update {
+                it.copy(
+                  messages = it.messages + ChatBubble(
+                    id = "v-${it.messages.size}",
+                    role = "user",
+                    content = "Steer: $transcript"
+                  )
+                )
+              }
+            }
+            .onFailure { failure ->
+              _state.update { it.copy(error = "Steer failed: ${failure.message}") }
+            }
+        }
+      },
+      onFailure = { message ->
+        _state.update { it.copy(listening = false, error = message) }
+      }
+    )
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    voiceSteer.stop()
   }
 
   private fun appendToAssistant(delta: String) {
