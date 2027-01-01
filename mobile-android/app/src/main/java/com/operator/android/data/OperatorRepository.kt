@@ -35,6 +35,25 @@ data class Session(
   val updatedAt: String?
 )
 
+/**
+ * Browser takeover handoff payload from POST /api/host/browser.
+ * Slice 3 surfaces the live browser state on the chat screen.
+ */
+data class BrowserHandoff(
+  val id: String,
+  val code: String,
+  val reason: String,
+  val url: String?,
+  val title: String?,
+  val headed: Boolean
+)
+
+/** Result of a browser takeover/resume action against the sandbox API. */
+sealed class BrowserActionResult {
+  data class Success(val handoff: BrowserHandoff?, val message: String) : BrowserActionResult()
+  data class Failure(val message: String) : BrowserActionResult()
+}
+
 /** HTTP client for the Operator sandbox API at 192.168.50.254. */
 class OperatorRepository(private val settings: OperatorSettings) {
 
@@ -84,6 +103,54 @@ class OperatorRepository(private val settings: OperatorSettings) {
         Unit
       }
     }
+
+  /**
+   * Slice 3 browser takeover: POST /api/host/browser.
+   * [action] is "takeover" or "resume"; never throws, failures come back as [BrowserActionResult.Failure].
+   */
+  suspend fun browserAction(
+    threadId: String,
+    action: String,
+    handoffId: String? = null
+  ): BrowserActionResult = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject()
+        .put("threadId", threadId)
+        .put("action", action)
+      if (!handoffId.isNullOrBlank()) body.put("handoffId", handoffId)
+      val json = openJson("POST", "/api/host/browser", body.toString())
+      val handoff = json.optJSONObject("handoff")?.let { parseHandoff(it) }
+      val message = when {
+        json.optBoolean("success", false) && action == "takeover" ->
+          handoff?.url?.let { "Takeover active at $it" } ?: "Takeover active in the headed browser window"
+        json.optBoolean("success", false) -> "Browser session resumed"
+        else -> json.optString("error").ifEmpty { "Browser action failed" }
+      }
+      if (json.optBoolean("success", false)) BrowserActionResult.Success(handoff, message)
+      else BrowserActionResult.Failure(message)
+    }.getOrElse { BrowserActionResult.Failure(it.message ?: "Network error") }
+  }
+
+  private fun parseHandoff(json: JSONObject): BrowserHandoff = BrowserHandoff(
+    id = json.optString("id"),
+    code = json.optString("code"),
+    reason = json.optString("reason"),
+    url = json.optString("url").ifEmpty { null },
+    title = json.optString("title").ifEmpty { null },
+    headed = json.optBoolean("headed", true)
+  )
+
+  /**
+   * Slice 3 mid-turn voice steer: POST /api/threads/{id}/steer.
+   * The transcript is queued as a steer into the active turn; never throws.
+   */
+  suspend fun steer(threadId: String, text: String): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}/steer"
+      openJson("POST", path, JSONObject().put("text", text).toString())
+      Unit
+    }
+  }
 
   /** Streams chat completion events over SSE. Never throws; failures arrive as [ChatEvent.Failure]. */
   fun streamChat(threadId: String, userMessage: String): Flow<ChatEvent> = flow {

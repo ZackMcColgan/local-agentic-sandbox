@@ -24,6 +24,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.Session
+import com.operator.android.data.VoiceSteer
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
 import com.operator.android.ui.SessionsScreen
@@ -36,9 +37,11 @@ class MainActivity : ComponentActivity() {
     val app = application as OperatorApplication
     val settings = OperatorSettings(applicationContext)
     val repository = OperatorRepository(settings)
+    val voiceSteer = VoiceSteer(applicationContext)
     val chatViewModel: ChatViewModel by viewModels {
       ChatViewModelFactory(
-        repository
+        repository,
+        voiceSteer
       ) { approval -> app.notifyApproval(approval.id, approval.tool, approval.riskReason) }
     }
     setContent {
@@ -51,11 +54,12 @@ class MainActivity : ComponentActivity() {
 
 private class ChatViewModelFactory(
   private val repository: OperatorRepository,
+  private val voiceSteer: com.operator.android.data.VoiceSteer,
   private val notifier: (com.operator.android.data.Approval) -> Unit
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
-    ChatViewModel(repository, notifier) as T
+    ChatViewModel(repository, voiceSteer, notifier) as T
 }
 
 private enum class Tab { Chat, Sessions }

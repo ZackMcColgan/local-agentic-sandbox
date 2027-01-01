@@ -54,6 +54,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
     }
   ) { padding ->
     Column(Modifier.padding(padding).fillMaxSize()) {
+      BrowserTakeoverWidget(
+        browserActive = state.browserActive,
+        browserMessage = state.browserMessage,
+        onTakeOver = viewModel::takeOverBrowser,
+        onResume = viewModel::resumeBrowser
+      )
       if (state.approvals.isNotEmpty()) {
         Column(Modifier.padding(horizontal = 12.dp)) {
           state.approvals.forEach { approval ->
@@ -92,7 +98,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
           modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(8.dp))
-        if (state.busy) {
+        if (state.busy || state.listening) {
           CircularProgressIndicator()
         } else {
           Button(
@@ -102,6 +108,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
             },
             enabled = draft.isNotBlank()
           ) { Text("Send") }
+        }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = viewModel::listenAndSteer) {
+          Text(if (state.listening) "Listening…" else "Mic")
         }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = { viewModel.refreshApprovals() }) { Text("Sync") }
@@ -127,6 +137,39 @@ private fun ChatBubbleCard(message: ChatBubble) {
       )
       Spacer(Modifier.height(4.dp))
       Text(message.content.ifEmpty { if (message.pending) "…" else "" })
+    }
+  }
+}
+
+/**
+ * Slice 3 browser takeover widget: shows the live browser handoff state for this
+ * session with Take Over / Resume controls bound to POST /api/host/browser.
+ */
+@Composable
+private fun BrowserTakeoverWidget(
+  browserActive: Boolean,
+  browserMessage: String?,
+  onTakeOver: () -> Unit,
+  onResume: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  Card(
+    modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+  ) {
+    Column(Modifier.padding(12.dp)) {
+      Text(
+        if (browserActive) "Browser: owner in control" else "Browser: agent in control",
+        style = MaterialTheme.typography.titleSmall
+      )
+      browserMessage?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall)
+      }
+      Spacer(Modifier.height(8.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onTakeOver, enabled = !browserActive) { Text("Take Over") }
+        OutlinedButton(onClick = onResume, enabled = browserActive) { Text("Resume Agent") }
+      }
     }
   }
 }
