@@ -3444,107 +3444,108 @@ export function ChatStream({
               className="chat-scroll-fade flex-1 min-h-0 overflow-y-auto px-4 pt-[16px] pb-4 sm:px-6 sm:pt-4 sm:pb-6 bg-white dark:bg-black relative"
             >
               <div className="chat-track max-w-[840px] w-full mx-auto space-y-5 pb-16 sm:pb-20">
-              {unifiedMessages.length === 0 && (
-                <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
-                  <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
-                    <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
-                  </div>
-                  <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
-                    {isTemporary ? "Temporary chat" : "Start an autonomous session"}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                    {isTemporary
-                      ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
-                      : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
-                  </p>
-                  {onToggleTemporary && (
-                    <button
-                      type="button"
-                      data-testid="temp-mode-toggle"
-                      aria-pressed={isTemporary}
-                      onClick={() => onToggleTemporary(!isTemporary)}
-                      style={
-                        isTemporary
-                          ? {
-                              borderColor: "var(--accent-violet-temp)",
-                              color: "var(--accent-violet-temp)",
-                              backgroundColor:
-                                "color-mix(in oklab, var(--accent-violet-temp) 14%, transparent)",
-                            }
-                          : undefined
-                      }
-                      className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
-                        isTemporary
-                          ? ""
-                          : "border-dashed border-stone-400 dark:border-[#262626] bg-transparent text-stone-700 dark:text-[#9ca3af] hover:bg-stone-100 dark:hover:bg-[#111111]"
-                      }`}
-                    >
-                      <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>
-                        {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {unifiedMessages.map((m, idx) => {
-                const isStreamingMsg = Boolean(
-                  m.status === "streaming" ||
-                  (isLoading && m.id === activeAssistantMsgIdRef.current)
-                );
-                const isTaskHost = idx === lastLinkedTaskMsgIndex;
-                return (
-                  <ChatMessageItem
-                    key={m.id}
-                    message={m}
-                    idx={idx}
-                    copiedMessageId={copiedMessageId === m.id ? m.id : null}
-                    lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
-                    lastAssistantIndex={lastAssistantIndex}
-                    activeTask={isTaskHost ? activeTask : null}
-                    builderActivity={isTaskHost ? effectiveBuilderActivity : null}
-                    liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
-                    liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
-                    isLoading={isLoading}
-                    isStoppingTask={isTaskHost ? isStoppingTask : false}
-                    activeAssistantMsgId={activeAssistantMsgIdRef.current}
-                    completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
-                    expandedTraces={expandedTraces}
-                    expandedProofs={expandedProofs}
-                    hasResolvedDetachedTurn={hasResolvedDetachedTurn && idx === lastAssistantIndex}
-                    activeModel={activeModel}
-                    onPreviewImage={setPreviewModalImage}
-                    onCopyToClipboard={copyToClipboard}
-                    onRetry={handleRetry}
-                    onToggleProof={toggleProof}
-                    onToggleTraces={toggleTraces}
-                    onStopTask={onStopTask}
-                    onRunControlAction={handleRunControlAction}
-                    onDeployRun={onDeployRun}
-                    onOpenCanvasDiff={handleOpenCanvasDiff}
-                  />
-                );
-              })}
-
-              {/* Single stream fallback when liveTurnTraces arrived before an assistant
-                  message exists in messages (e.g. severed stream before assistant row lands).
-                  Never duplicates traces already rendered on the tail assistant message. */}
-              {liveTurnTraces.length > 0 &&
-                !unifiedMessages.some(
-                  (m) =>
-                    m.role === "assistant" &&
-                    (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
-                ) && (
-                  <div className="w-full max-w-[840px]">
-                    <ActivityTimeline
-                      traces={liveTurnTraces}
-                      isStreaming={isTurnLive}
-                      onOpenCanvasDiff={handleOpenCanvasDiff}
-                    />
+                {unifiedMessages.length === 0 && (
+                  <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
+                    <div className="h-12 w-12 rounded-2xl bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-600 dark:text-zinc-400 mb-4 border border-slate-200/80 dark:border-zinc-800">
+                      <Sparkles className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+                    </div>
+                    <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
+                      {isTemporary ? "Temporary chat" : "Start an autonomous session"}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                      {isTemporary
+                        ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
+                        : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
+                    </p>
+                    {onToggleTemporary && (
+                      <button
+                        type="button"
+                        data-testid="temp-mode-toggle"
+                        aria-pressed={isTemporary}
+                        onClick={() => onToggleTemporary(!isTemporary)}
+                        style={
+                          isTemporary
+                            ? {
+                                borderColor: "var(--accent-violet-temp)",
+                                color: "var(--accent-violet-temp)",
+                                backgroundColor:
+                                  "color-mix(in oklab, var(--accent-violet-temp) 14%, transparent)",
+                              }
+                            : undefined
+                        }
+                        className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
+                          isTemporary
+                            ? ""
+                            : "border-dashed border-stone-400 dark:border-[#262626] bg-transparent text-stone-700 dark:text-[#9ca3af] hover:bg-stone-100 dark:hover:bg-[#111111]"
+                        }`}
+                      >
+                        <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
 
+                {unifiedMessages.map((m, idx) => {
+                  const isStreamingMsg = Boolean(
+                    m.status === "streaming" ||
+                    (isLoading && m.id === activeAssistantMsgIdRef.current)
+                  );
+                  const isTaskHost = idx === lastLinkedTaskMsgIndex;
+                  return (
+                    <ChatMessageItem
+                      key={m.id}
+                      message={m}
+                      idx={idx}
+                      copiedMessageId={copiedMessageId === m.id ? m.id : null}
+                      lastLinkedTaskMsgIndex={lastLinkedTaskMsgIndex}
+                      lastAssistantIndex={lastAssistantIndex}
+                      activeTask={isTaskHost ? activeTask : null}
+                      builderActivity={isTaskHost ? effectiveBuilderActivity : null}
+                      liveTraces={isTaskHost ? liveTraces : EMPTY_LIVE_TRACES}
+                      liveTurnTraces={isStreamingMsg ? liveTurnTraces : EMPTY_LIVE_TRACES}
+                      isLoading={isLoading}
+                      isStoppingTask={isTaskHost ? isStoppingTask : false}
+                      activeAssistantMsgId={activeAssistantMsgIdRef.current}
+                      completedTurnMsgId={completedTurnMsgId === m.id ? m.id : null}
+                      expandedTraces={expandedTraces}
+                      expandedProofs={expandedProofs}
+                      hasResolvedDetachedTurn={
+                        hasResolvedDetachedTurn && idx === lastAssistantIndex
+                      }
+                      activeModel={activeModel}
+                      onPreviewImage={setPreviewModalImage}
+                      onCopyToClipboard={copyToClipboard}
+                      onRetry={handleRetry}
+                      onToggleProof={toggleProof}
+                      onToggleTraces={toggleTraces}
+                      onStopTask={onStopTask}
+                      onRunControlAction={handleRunControlAction}
+                      onDeployRun={onDeployRun}
+                      onOpenCanvasDiff={handleOpenCanvasDiff}
+                    />
+                  );
+                })}
+
+                {/* Single stream fallback when liveTurnTraces arrived before an assistant
+                  message exists in messages (e.g. severed stream before assistant row lands).
+                  Never duplicates traces already rendered on the tail assistant message. */}
+                {liveTurnTraces.length > 0 &&
+                  !unifiedMessages.some(
+                    (m) =>
+                      m.role === "assistant" &&
+                      (m.status === "streaming" || m.id === activeAssistantMsgIdRef.current)
+                  ) && (
+                    <div className="w-full max-w-[840px]">
+                      <ActivityTimeline
+                        traces={liveTurnTraces}
+                        isStreaming={isTurnLive}
+                        onOpenCanvasDiff={handleOpenCanvasDiff}
+                      />
+                    </div>
+                  )}
 
                 {unifiedMessages.map((m, idx) => {
                   const isStreamingMsg = Boolean(
