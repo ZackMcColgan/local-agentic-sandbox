@@ -2369,6 +2369,43 @@ const MAPPING_RULES: MappingRule[] = [
       p.includes("apiPathGuards.test.ts"),
     tests: ["tests/apiPathGuards.test.ts"],
   },
+  {
+    match: (p) =>
+      p.includes("lib/board/boardOrchestrator") ||
+      p.includes("lib/board/boardStore") ||
+      p.includes("lib/board/boardControlStore") ||
+      p.includes("app/api/board/drain/route") ||
+      p.includes("boardDrainBudgetCap.test.ts"),
+    tests: ["tests/boardDrainBudgetCap.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("lib/traceNormalizer") ||
+      p.includes("lib/activityTimeline") ||
+      p.includes("traceNormalizer.test.ts"),
+    tests: ["tests/traceNormalizer.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("components/PhasedBuildView") ||
+      p.includes("lib/traceNormalizer") ||
+      p.includes("components/ActivityTimeline") ||
+      p.includes("components/BuildsView") ||
+      p.includes("components/TaskTimelineControls") ||
+      p.includes("components/chat/messageRender") ||
+      p.includes("phasedBuildView.test.ts"),
+    tests: ["tests/phasedBuildView.test.ts"],
+  },
+  {
+    match: (p) =>
+      p.includes("components/PhasedBuildView") ||
+      p.includes("lib/traceNormalizer") ||
+      p.includes("components/ActivityTimeline") ||
+      p.includes("components/BuildsView") ||
+      p.includes("components/TaskTimelineControls") ||
+      p.includes("phasedBuildView.spec.ts"),
+    tests: ["tests/e2e/phasedBuildView.spec.ts"],
+  },
 ];
 
 /**

@@ -51,7 +51,11 @@ import { buildUnifiedTurnStreamModel } from "../../lib/unifiedStream";
 import { formatFileSize } from "../../lib/chat/attachments";
 import { CompactionPill } from "./compactionPill";
 import { StreamingMarkdownLeaf } from "./StreamingMarkdownLeaf";
-import { ThinkingPreviewBlock, ActivityTimeline } from "../ActivityTimeline";
+import {
+  ThinkingPreviewBlock,
+  ActivityTimeline,
+  PHASED_VIEW_MIN_TRACES,
+} from "../ActivityTimeline";
 import { StintCard } from "../StintCard";
 import {
   extractTraceError,
@@ -381,6 +385,12 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
     return rows;
   }, [streamModel.traces]);
 
+  const pauseStopInActivePhase = Boolean(
+    isTaskHostMessage &&
+    activeTask &&
+    streamModel.isStreaming &&
+    streamModel.traces.length >= PHASED_VIEW_MIN_TRACES
+  );
   const isActiveTaskStream = Boolean(
     isTaskHostMessage &&
     activeTask &&
@@ -788,6 +798,17 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                         taskStatusLabel={streamModel.taskStatusLabel}
                         isStreaming={streamModel.isStreaming}
                         hasContent={streamModel.hasSummaryContent}
+                        prUrl={isTaskHostMessage ? activeTask?.prUrl : undefined}
+                        testSummary={
+                          isTaskHostMessage
+                            ? (activeTask?.testSummary ?? streamModel.stintInput?.testSummary)
+                            : streamModel.stintInput?.testSummary
+                        }
+                        onPauseRun={
+                          pauseStopInActivePhase ? () => onRunControlAction("pause") : undefined
+                        }
+                        onStopRun={pauseStopInActivePhase ? onStopTask : undefined}
+                        isStopping={isStoppingTask}
                         onOpenCanvasDiff={onOpenCanvasDiff}
                       />
                     )}
@@ -807,6 +828,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
                   onRestartRun={() => onRunControlAction("restart")}
                   onDeployRun={onDeployRun}
                   isStopping={isStoppingTask}
+                  hidePauseStop={pauseStopInActivePhase}
                 />
               )}
             </div>

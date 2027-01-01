@@ -34,6 +34,8 @@ export interface TaskTimelineControlsProps {
   onDeployRun?: (taskId: string) => Promise<void> | void;
   selfDeployEnabled?: boolean;
   isStopping?: boolean;
+  /** Suppress Pause/Stop here when PhasedBuildView renders them once inside the active phase. */
+  hidePauseStop?: boolean;
 }
 
 /**
@@ -51,6 +53,7 @@ export function TaskTimelineControls({
   onDeployRun,
   selfDeployEnabled,
   isStopping = false,
+  hidePauseStop = false,
 }: TaskTimelineControlsProps) {
   const [fetchedSelfDeployEnabled, setFetchedSelfDeployEnabled] = useState<boolean>(false);
   const [deliverableCode, setDeliverableCode] = useState<string | null>(null);
@@ -108,7 +111,7 @@ export function TaskTimelineControls({
     task.deploymentUrl ||
     (isCompleted && task.completionStamp) ||
     deliverableFile ||
-    (isRunning && (onPauseRun || onStopRun)) ||
+    (isRunning && !hidePauseStop && (onPauseRun || onStopRun)) ||
     ((isPaused || isParked) && (onResumeRun || onRestartRun)) ||
     (isBlocked && onRestartRun) ||
     (isCompleted && onDeployRun)
@@ -297,7 +300,7 @@ export function TaskTimelineControls({
           );
         })()}
 
-      {isRunning && (onPauseRun || onStopRun) && (
+      {isRunning && !hidePauseStop && (onPauseRun || onStopRun) && (
         <div className="flex items-center gap-2">
           {onPauseRun && (
             <button
