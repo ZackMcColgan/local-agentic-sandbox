@@ -10,7 +10,15 @@ import { POST as threadsPOST } from "../app/api/threads/route";
 import { ThreadStore } from "../lib/threads/threadStore";
 import { OvernightSupervisor } from "../lib/subagents/supervisor";
 import type { TaskManifest } from "../lib/subagents/types";
-import { evaluateEvidenceCompletion, hasFinalCompletionClaim } from "../lib/evidenceCompletion";
+import {
+  collectGitStatusEvidence,
+  evaluateEvidenceCompletion,
+  hasFinalCompletionClaim,
+  isScreenshotPath,
+  MAX_AUTO_EVIDENCE_ENTRIES,
+  parseGitStatusPaths,
+  resolveAutoEvidence,
+} from "../lib/evidenceCompletion";
 
 interface SseEvent {
   type?: string;
@@ -112,6 +120,106 @@ describe("Evidence completion gate — unit checks", () => {
   it("detects FINAL and completion claim wording", () => {
     assert.equal(hasFinalCompletionClaim("FINAL: everything is fixed."), true);
     assert.equal(hasFinalCompletionClaim("Still investigating logs."), false);
+  });
+});
+
+describe("Evidence completion gate — git status auto-registration", () => {
+  it("parseGitStatusPaths normalizes staged, unstaged, quoted, renamed, and untracked entries", () => {
+    const out = [
+      "M  src/app.ts",
+      " M web-ui/lib/evidenceCompletion.ts",
+      'AM "spaces and \\"quote\\".png"',
+      "R  old/path.ts -> new/path.ts",
+      "?? screenshots/before-after.PNG",
+      "",
+      "  ",
+    ].join("\r\n");
+    assert.deepEqual(parseGitStatusPaths(out), [
+      "src/app.ts",
+      "web-ui/lib/evidenceCompletion.ts",
+      'spaces and "quote".png',
+      "new/path.ts",
+      "screenshots/before-after.PNG",
+    ]);
+    assert.deepEqual(parseGitStatusPaths(""), []);
+  });
+
+  it("isScreenshotPath matches image extensions and rejects source files", () => {
+    assert.equal(isScreenshotPath("shots/proof.png"), true);
+    assert.equal(isScreenshotPath("C:\\tmp\\proof.jpeg"), true);
+    assert.equal(isScreenshotPath("docs/diagram.svg"), true);
+    assert.equal(isScreenshotPath("lib/app.ts"), false);
+    assert.equal(isScreenshotPath("report.json"), false);
+  });
+
+  it("collectGitStatusEvidence registers changed files and screenshots from status output", () => {
+    const out = "?? lib/a.ts\n M lib/b.ts\n?? shots/proof.png\n";
+    const evidence = collectGitStatusEvidence(out);
+    assert.deepEqual(evidence.changedFiles, ["lib/a.ts", "lib/b.ts", "shots/proof.png"]);
+    assert.deepEqual(evidence.screenshots, ["shots/proof.png"]);
+    assert.equal(evidence.truncated, false);
+  });
+
+  it("collectGitStatusEvidence caps entries and reports truncation", () => {
+    const lines = Array.from(
+      { length: MAX_AUTO_EVIDENCE_ENTRIES + 25 },
+      (_, i) => `?? generated/file-${i}.txt`
+    );
+    const evidence = collectGitStatusEvidence(lines.join("\n"), "", 50);
+    assert.equal(evidence.changedFiles.length, 50);
+    assert.equal(evidence.truncated, true);
+  });
+
+  it("collectGitStatusEvidence returns empty evidence for a clean or non-git repo", () => {
+    const evidence = collectGitStatusEvidence("", path.join(os.tmpdir(), "definitely-not-a-git-root"));
+    assert.deepEqual(evidence.changedFiles, []);
+    assert.deepEqual(evidence.screenshots, []);
+    assert.equal(evidence.truncated, false);
+  });
+
+  it("evaluateEvidenceCompletion auto-registers git status files as completed evidence", () => {
+    const res = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      claimText: "FINAL: done.",
+      gitStatusOutput: " M lib/evidenceCompletion.ts\n?? shots/after.png\n",
+    });
+    assert.equal(res.satisfied, true);
+    assert.equal(res.status, "completed");
+    assert.equal(res.autoRegistered?.changedFiles, 2);
+    assert.equal(res.autoRegistered?.screenshots, 1);
+    assert.ok(res.evidenceItems.includes("lib/evidenceCompletion.ts"));
+    assert.ok(res.evidenceItems.includes("shots/after.png"));
+    assert.equal(res.evidenceCount, 2);
+  });
+
+  it("auto-registration dedupes against caller-supplied evidence", () => {
+    const merged = resolveAutoEvidence({
+      changedFiles: ["lib/a.ts", "lib/a.ts"],
+      screenshots: ["shots/after.png"],
+      gitStatusOutput: "?? lib/a.ts\n?? shots/after.png\n?? lib/b.ts\n",
+    });
+    assert.deepEqual(merged.changedFiles, ["lib/a.ts", "shots/after.png", "lib/b.ts"]);
+    assert.deepEqual(merged.screenshots, ["shots/after.png"]);
+    assert.deepEqual(merged.autoRegistered, { changedFiles: 1, screenshots: 0 });
+  });
+
+  it("autoEvidenceFromGitStatus:false opts out of git status collection", () => {
+    const res = evaluateEvidenceCompletion({
+      evidenceRequired: true,
+      gitStatusOutput: "?? lib/a.ts\n",
+      autoEvidenceFromGitStatus: false,
+    });
+    assert.equal(res.satisfied, false);
+    assert.equal(res.status, "needs-evidence");
+    assert.deepEqual(res.autoRegistered, { changedFiles: 0, screenshots: 0 });
+  });
+
+  it("git auto-registration leaves the opt-in gate off when evidenceRequired is unset", () => {
+    const res = evaluateEvidenceCompletion({ gitStatusOutput: "?? lib/a.ts\n" });
+    assert.equal(res.required, false);
+    assert.equal(res.satisfied, true);
+    assert.equal(res.status, "completed");
+    assert.equal(res.evidenceCount, 1);
   });
 });
 
