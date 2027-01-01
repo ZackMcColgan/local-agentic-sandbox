@@ -71,7 +71,10 @@ describe("ChatStream REASONING card dedupe by id", () => {
   it("keeps distinct message ids as separate REASONING cards", async () => {
     // 2 traces each keeps combined traces > 3 so content-level merge is skipped
     // and the only remaining dedupe rule is the id rule under test.
-    const traces = [{ id: 1, tool: "shell_exec" }, { id: 2, tool: "shell_exec" }] as ChatMessage["traces"];
+    const traces = [
+      { id: 1, tool: "shell_exec" },
+      { id: 2, tool: "shell_exec" },
+    ] as unknown as ChatMessage["traces"];
     const a: ChatMessage = {
       id: "assistant-1",
       role: "assistant",
@@ -92,7 +95,11 @@ describe("ChatStream REASONING card dedupe by id", () => {
     await render([a, b]);
 
     const panels = container.querySelectorAll('[data-testid="thinking-panel"]');
-    assert.equal(panels.length, 2, `Expected 2 REASONING cards for 2 distinct ids, found ${panels.length}`);
+    assert.equal(
+      panels.length,
+      2,
+      `Expected 2 REASONING cards for 2 distinct ids, found ${panels.length}`
+    );
   });
 
   it("still drops consecutive duplicate content across distinct ids", async () => {
