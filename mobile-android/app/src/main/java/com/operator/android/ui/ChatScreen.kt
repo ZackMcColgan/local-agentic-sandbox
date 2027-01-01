@@ -1,27 +1,38 @@
 package com.operator.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,154 +40,254 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.systemBars
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/** Primary chat surface wired to the sandbox API at 192.168.50.254. */
+val MODEL_OPTIONS = listOf("operator", "gpt-5.2", "claude-4.5", "llama-4-scout")
+
+/** Primary chat surface: emerald header with model pill, chat bubbles, rounded composer. */
 @Composable
 fun ChatScreen(viewModel: ChatViewModel) {
   val state by viewModel.state.collectAsState()
   val listState = rememberLazyListState()
   var draft by remember { mutableStateOf("") }
+  var modelPickerOpen by remember { mutableStateOf(false) }
+  var recentsOpen by remember { mutableStateOf(false) }
+  val sessions by viewModel.sessions.collectAsState()
+  val sessionsLoading by viewModel.sessionsLoading.collectAsState()
 
-  LaunchedEffect(Unit) {
-    viewModel.refreshApprovals()
-    viewModel.loadHistory()
-  }
+  val insets = WindowInsets.systemBars.asPaddingValues()
+
+  LaunchedEffect(Unit) { viewModel.refreshApprovals() }
   LaunchedEffect(state.messages.size) {
     if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
   }
 
-  val insets = WindowInsets.systemBars.asPaddingValues()
-  Scaffold(
-    topBar = {
-      // enableEdgeToEdge draws behind the status bar: pad the header by the
-      // real status-bar inset so the title never sits under the clock/battery.
-      Column(Modifier.fillMaxWidth().padding(top = insets.calculateTopPadding(), start = 12.dp, end = 12.dp, bottom = 4.dp)) {
-        Text("Operator", style = MaterialTheme.typography.titleLarge)
-        Text("Session ${viewModel.threadId.takeLast(10)}", style = MaterialTheme.typography.bodySmall)
+  // enableEdgeToEdge draws behind the system bars, so pad the whole surface by the
+  // real insets: status bar above the header, navigation bar below the composer.
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background)
+      .padding(insets)
+  ) {
+    // Header: Operator wordmark + live model pill + session id.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          "Operator",
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = OperatorPalette.TextPrimary
+        )
+        Spacer(Modifier.width(10.dp))
+        Surface(
+          shape = RoundedCornerShape(percent = 50),
+          color = OperatorPalette.AccentSoft,
+          modifier = Modifier.clickable { modelPickerOpen = !modelPickerOpen }
+        ) {
+          Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(OperatorPalette.Accent))
+            Spacer(Modifier.width(6.dp))
+            Text(state.model, style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
+          }
+        }
       }
-    },
-    // Outer scaffold in OperatorApp reserves the bottom NavigationBar height;
-    // consume system insets for the status bar only so nothing draws under it.
-    contentWindowInsets = WindowInsets.systemBars.only(WindowInsetsSides.Top)
-  ) { padding ->
-    // Apply the outer scaffold insets (status bar + bottom NavigationBar) so the
-    // composer row is never clipped behind the bottom nav.
-    Column(Modifier.padding(padding).fillMaxSize()) {
-      BrowserTakeoverWidget(
-        browserActive = state.browserActive,
-        browserMessage = state.browserMessage,
-        onTakeOver = viewModel::takeOverBrowser,
-        onResume = viewModel::resumeBrowser
+      Text(
+        "Session ${viewModel.threadId.takeLast(10)}",
+        style = MaterialTheme.typography.bodySmall,
+        color = OperatorPalette.Accent,
+        modifier = Modifier
+          .padding(top = 2.dp)
+          .clip(RoundedCornerShape(6.dp))
+          .clickable {
+            recentsOpen = !recentsOpen
+            viewModel.loadSessions()
+          }
       )
-      if (state.approvals.isNotEmpty()) {
-        Column(Modifier.padding(horizontal = 12.dp)) {
-          state.approvals.forEach { approval ->
-            ApprovalCard(
-              approval = approval,
-              onApprove = { viewModel.decide(approval, true) },
-              onReject = { viewModel.decide(approval, false) },
-              modifier = Modifier.padding(bottom = 8.dp)
+    }
+
+    // Redesign: recents search list sheet (GET /api/threads, client-side search).
+    if (recentsOpen) {
+      RecentsScreen(
+        sessions = sessions,
+        loading = sessionsLoading,
+        error = state.error,
+        onRefresh = viewModel::loadSessions,
+        onOpen = { session ->
+          recentsOpen = false
+          viewModel.openSession(session.id)
+          viewModel.loadHistory()
+        }
+      )
+    }
+
+    // Model pill dropdown: pick the active model label.
+    if (modelPickerOpen) {
+      Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = OperatorPalette.SurfaceHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+      ) {
+        Column(Modifier.padding(8.dp)) {
+          MODEL_OPTIONS.forEach { model ->
+            Text(
+              model,
+              style = MaterialTheme.typography.bodyMedium,
+              color = if (model == state.model) OperatorPalette.Accent else OperatorPalette.TextPrimary,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable {
+                  viewModel.setModel(model)
+                  modelPickerOpen = false
+                }
+                .padding(horizontal = 10.dp, vertical = 10.dp)
             )
           }
         }
       }
-      LazyColumn(
-        state = listState,
-        modifier = Modifier.weight(1f).fillMaxWidth(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        items(state.messages, key = { it.id }) { message ->
-          ChatBubbleCard(message)
+    }
+
+    BrowserTakeoverWidget(
+      browserActive = state.browserActive,
+      browserMessage = state.browserMessage,
+      onTakeOver = viewModel::takeOverBrowser,
+      onResume = viewModel::resumeBrowser
+    )
+
+    if (state.approvals.isNotEmpty()) {
+      Column(Modifier.padding(horizontal = 16.dp)) {
+        state.approvals.forEach { approval ->
+          ApprovalCard(
+            approval = approval,
+            onApprove = { viewModel.decide(approval, true) },
+            onReject = { viewModel.decide(approval, false) },
+            modifier = Modifier.padding(bottom = 8.dp)
+          )
         }
       }
-      state.error?.let { error ->
-        Text(
-          error,
-          color = MaterialTheme.colorScheme.error,
-          style = MaterialTheme.typography.bodySmall,
-          modifier = Modifier.padding(horizontal = 12.dp)
-        )
+    }
+
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      items(state.messages, key = { it.id }) { message ->
+        ChatBubbleRow(message)
       }
-      Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        // Weight-based row: the text field takes the remaining width and the
-        // trailing actions stay fixed, so the row never overflows on narrow screens.
-        OutlinedTextField(
-          value = draft,
-          onValueChange = { draft = it },
-          placeholder = { Text("Message Operator") },
-          modifier = Modifier.weight(1f)
+    }
+
+    state.error?.let { error ->
+      Text(
+        error,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(horizontal = 16.dp)
+      )
+    }
+
+    // Rounded composer: text field + circular mic + circular send.
+    Surface(
+      shape = RoundedCornerShape(28.dp),
+      color = OperatorPalette.Surface,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+      Row(
+        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Box(Modifier.weight(1f).heightIn(min = 40.dp), contentAlignment = Alignment.CenterStart) {
+          SearchField(value = draft, onValueChange = { draft = it }, placeholder = "Message Operator")
+        }
+        Spacer(Modifier.width(8.dp))
+        ComposerIconButton(
+          label = if (state.listening) "…live" else "Mic",
+          accentWhenActive = state.listening,
+          onClick = viewModel::listenAndSteer
         )
         Spacer(Modifier.width(8.dp))
-        if (state.busy || state.listening) {
-          CircularProgressIndicator()
+        if (state.busy) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(24.dp),
+            color = OperatorPalette.Accent,
+            strokeWidth = 2.dp
+          )
         } else {
-          Button(
+          ComposerIconButton(
+            label = "Send",
+            accentWhenActive = draft.isNotBlank(),
             onClick = {
               viewModel.send(draft)
               draft = ""
-            },
-            enabled = draft.isNotBlank()
-          ) { Text("Send") }
+            }
+          )
         }
-        // Slice 3 mic: RECORD_AUDIO is a dangerous permission (revocable in
-        // Settings), so check/request it at runtime before dictation.
-        val micPermissionLauncher = rememberLauncherForActivityResult(
-          ActivityResultContracts.RequestPermission()
-        ) { granted ->
-          if (granted) viewModel.listenAndSteer()
-        }
-        val context = LocalContext.current
-        OutlinedButton(onClick = {
-          if (androidx.core.content.ContextCompat.checkSelfPermission(
-              context,
-              Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-          ) {
-            viewModel.listenAndSteer()
-          } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-          }
-        }) {
-          Text(if (state.listening) "Listening…" else "Mic")
-        }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = { viewModel.refreshApprovals() }) { Text("Sync") }
       }
     }
   }
 }
 
+/** Circular composer action button (mic / send) with emerald fill when active. */
 @Composable
-private fun ChatBubbleCard(message: ChatBubble) {
-  Card(
-    colors = if (message.role == "user") {
-      CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-    } else {
-      CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    },
-    modifier = Modifier.fillMaxWidth(0.92f)
+private fun ComposerIconButton(label: String, accentWhenActive: Boolean, onClick: () -> Unit) {
+  Surface(
+    shape = CircleShape,
+    color = if (accentWhenActive) OperatorPalette.Accent else OperatorPalette.SurfaceHigh,
+    modifier = Modifier.size(44.dp).clickable(onClick = onClick)
   ) {
-    Column(Modifier.padding(12.dp)) {
+    Box(contentAlignment = Alignment.Center) {
       Text(
-        if (message.role == "user") "You" else "Operator",
-        style = MaterialTheme.typography.labelMedium
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (accentWhenActive) OperatorPalette.OnAccent else OperatorPalette.Accent,
+        textAlign = TextAlign.Center
       )
-      Spacer(Modifier.height(4.dp))
-      Text(message.content.ifEmpty { if (message.pending) "…" else "" })
+    }
+  }
+}
+
+/** One chat bubble: user messages align right in emerald, assistant left in surface. */
+@Composable
+private fun ChatBubbleRow(message: ChatBubble) {
+  val user = message.role == "user"
+  Row(
+    Modifier.fillMaxWidth(),
+    horizontalArrangement = if (user) Arrangement.End else Arrangement.Start
+  ) {
+    Surface(
+      shape = RoundedCornerShape(
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomStart = if (user) 18.dp else 6.dp,
+        bottomEnd = if (user) 6.dp else 18.dp
+      ),
+      color = if (user) OperatorPalette.AccentDeep else OperatorPalette.SurfaceHigh,
+      modifier = Modifier.widthIn(max = 300.dp)
+    ) {
+      Column(Modifier.padding(12.dp)) {
+        Text(
+          if (user) "You" else "Operator",
+          style = MaterialTheme.typography.labelMedium,
+          color = if (user) OperatorPalette.Accent else OperatorPalette.TextSecondary
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+          message.content.ifEmpty { if (message.pending) "…" else "" },
+          style = MaterialTheme.typography.bodyMedium,
+          color = OperatorPalette.TextPrimary
+        )
+      }
     }
   }
 }
@@ -193,17 +304,19 @@ private fun BrowserTakeoverWidget(
   onResume: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  Card(
-    modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = OperatorPalette.SurfaceHigh,
+    modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
   ) {
     Column(Modifier.padding(12.dp)) {
       Text(
         if (browserActive) "Browser: owner in control" else "Browser: agent in control",
-        style = MaterialTheme.typography.titleSmall
+        style = MaterialTheme.typography.titleSmall,
+        color = OperatorPalette.TextPrimary
       )
       browserMessage?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall)
+        Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
       }
       Spacer(Modifier.height(8.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -221,19 +334,20 @@ private fun ApprovalCard(
   onReject: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  Card(
-    modifier = modifier.fillMaxWidth(),
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = OperatorPalette.AccentSoft,
+    modifier = modifier.fillMaxWidth()
   ) {
     Column(Modifier.padding(12.dp)) {
-      Text("Approval: ${approval.tool}", style = MaterialTheme.typography.titleSmall)
-      Text(approval.riskReason, style = MaterialTheme.typography.bodySmall)
+      Text("Approval: ${approval.tool}", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.Warn)
+      Text(approval.riskReason, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextPrimary)
       approval.targetDomain?.let {
-        Text("Domain: $it", style = MaterialTheme.typography.bodySmall)
+        Text("Domain: $it", style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
       }
       Spacer(Modifier.height(8.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onApprove) { Text("Approve") }
+        OutlinedButton(onClick = onApprove) { Text("Approve") }
         OutlinedButton(onClick = onReject) { Text("Reject") }
       }
     }
