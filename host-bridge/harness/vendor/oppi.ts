@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * Vendored reference extension: oppi (Pi coding-agent extension).
  *
