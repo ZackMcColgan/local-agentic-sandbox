@@ -1,0 +1,215 @@
+package com.operator.android
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import com.operator.android.data.Approval
+
+/**
+ * Slice 4 notifications: every operator-facing event becomes a system notification.
+ * Three channels, created up front from [OperatorApplication.onCreate]:
+ *  - operator-approvals (HIGH): approval needed -> "Approve once" / "Not now" actions
+ *    wired to the approvals API (POST /api/host/approvals).
+ *  - operator-progress (LOW): live progress while a run is busy -> Steer / Stop actions.
+ *  - operator-messages (DEFAULT): message complete with a reply preview, build complete
+ *    with "Open Thread View" and "PR" actions.
+ */
+class Notifications(
+  private val context: Context,
+  private val onApprove: (String) -> Unit,
+  private val onStop: (String) -> Unit
+) {
+  private val manager: NotificationManager
+    get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+  private val handler = Handler(Looper.getMainLooper())
+
+  /** Creates all channels; safe to call repeatedly (createNotificationChannel is idempotent). */
+  fun ensureChannels() {
+    manager.createNotificationChannel(
+      NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply {
+        description = "Tool approvals waiting for operator decision"
+      }
+    )
+    manager.createNotificationChannel(
+      NotificationChannel(CHANNEL_PROGRESS, "Live progress", NotificationManager.IMPORTANCE_LOW).apply {
+        description = "Ongoing run progress with Steer and Stop"
+      }
+    )
+    manager.createNotificationChannel(
+      NotificationChannel(CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        description = "Message and build completion notices"
+      }
+    )
+  }
+
+  /** Approval needed: Approve once -> approvals API; Not now -> dismiss the notice. */
+  fun approval(
+    approval: Approval,
+    onNotNow: (String) -> Unit = { cancel(it.hashCode()) }
+  ) {
+    if (!granted()) return
+    val approveIntent = actionIntent("approve", approval.id)
+    val notNowIntent = actionIntent("notnow", approval.id)
+    val summary = approval.riskReason.ifBlank { "Awaiting decision in Operator" }
+    val notification = NotificationCompat.Builder(context, CHANNEL_APPROVALS)
+      .setSmallIcon(android.R.drawable.ic_dialog_alert)
+      .setContentTitle("Approval: ${approval.tool}")
+      .setContentText(summary)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+      .setContentIntent(openThread(approval.threadId))
+      .setAutoCancel(true)
+      .addAction(android.R.drawable.ic_menu_view, "Approve once", approveIntent)
+      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Not now", notNowIntent)
+      .build()
+    handler.post { manager.notify(approval.id.hashCode(), notification) }
+  }
+
+  /** Live progress while the run is busy; replaced in place so the shade stays tidy. */
+  fun progressStarted(threadId: String) {
+    if (!granted()) return
+    val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+      .setSmallIcon(android.R.drawable.ic_menu_info_details)
+      .setContentTitle("Operator is working")
+      .setContentText("Streaming response…")
+      .setContentIntent(openThread(threadId))
+      .setOngoing(true)
+      .setAutoCancel(false)
+      .setOnlyAlertOnce(true)
+      .addAction(android.R.drawable.ic_menu_edit, "Steer", openThread(threadId))
+      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent(threadId))
+      .build()
+    handler.post { manager.notify(PROGRESS_NOTIFICATION_ID, notification) }
+  }
+
+  /** Keeps the progress notification fresh as streamed text arrives. */
+  fun progressUpdated(threadId: String, streamed: String) {
+    if (!granted()) return
+    val preview = streamed.take(PROGRESS_PREVIEW_CHARS).replace('\n', ' ').trim()
+    val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+      .setSmallIcon(android.R.drawable.ic_menu_info_details)
+      .setContentTitle("Operator is working")
+      .setContentText(preview.ifBlank { "Streaming response…" })
+      .setContentIntent(openThread(threadId))
+      .setOngoing(true)
+      .setAutoCancel(false)
+      .setOnlyAlertOnce(true)
+      .addAction(android.R.drawable.ic_menu_edit, "Steer", openThread(threadId))
+      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent(threadId))
+      .build()
+    handler.post { manager.notify(PROGRESS_NOTIFICATION_ID, notification) }
+  }
+
+  /** Run finished: clears the ongoing progress notification. */
+  fun progressFinished() {
+    handler.post { manager.cancel(PROGRESS_NOTIFICATION_ID) }
+  }
+
+  /**
+   * Message complete with a reply preview; tapping opens the thread that produced it.
+   */
+  fun messageComplete(threadId: String, reply: String) {
+    if (!granted()) return
+    val preview = reply.take(PROGRESS_PREVIEW_CHARS).replace('\n', ' ').trim()
+    val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+      .setSmallIcon(android.R.drawable.ic_dialog_email)
+      .setContentTitle("Response ready")
+      .setContentText(preview.ifBlank { "Open the thread to read the reply." })
+      .setContentIntent(openThread(threadId))
+      .setAutoCancel(true)
+      .build()
+    handler.post { manager.notify(threadId.hashCode(), notification) }
+  }
+
+  /** Build complete with Open Thread View and PR actions. */
+  fun buildComplete(threadId: String) {
+    if (!granted()) return
+    val openIntent = PendingIntent.getActivity(
+      context,
+      threadId.hashCode(),
+      Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
+      },
+      PendingIntent.FLAG_IMMUTABLE
+    )
+    val prIntent = PendingIntent.getActivity(
+      context,
+      threadId.hashCode() + 1,
+      Intent(Intent.ACTION_VIEW, android.net.Uri.parse(REPO_PULLS_URL)),
+      PendingIntent.FLAG_IMMUTABLE
+    )
+    val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+      .setSmallIcon(android.R.drawable.ic_menu_manage)
+      .setContentTitle("Build complete")
+      .setContentText("Open the thread view or review pull requests.")
+      .setContentIntent(openIntent)
+      .setAutoCancel(true)
+      .addAction(android.R.drawable.ic_menu_view, "Open Thread View", openIntent)
+      .addAction(android.R.drawable.ic_menu_view, "PR", prIntent)
+      .build()
+    handler.post { manager.notify(threadId.hashCode() + 2, notification) }
+  }
+
+  fun cancel(id: Int) {
+    handler.post { manager.cancel(id) }
+  }
+
+  private fun granted(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+      context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+
+  /** A PendingIntent that fires an action at [NotificationActionReceiver] with [id] as extra. */
+  private fun actionIntent(action: String, id: String): PendingIntent {
+    val intent = Intent(context, NotificationActionReceiver::class.java)
+      .setAction("${BuildConfig.APPLICATION_ID}.action.$action")
+      .putExtra(MainActivity.EXTRA_ACTION_ID, id)
+    return PendingIntent.getBroadcast(context, "${action}:${id}".hashCode(), intent, PendingIntent.FLAG_IMMUTABLE)
+  }
+
+  /**
+   * "Stop" carries the thread id in its own extra so [NotificationActionReceiver]
+   * aborts the right run even if the app process died before the callbacks exist.
+   */
+  private fun stopIntent(threadId: String): PendingIntent {
+    val intent = Intent(context, NotificationActionReceiver::class.java)
+      .setAction("${BuildConfig.APPLICATION_ID}.action.stop")
+      .putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
+    return PendingIntent.getBroadcast(
+      context,
+      "stop:${threadId}".hashCode(),
+      intent,
+      PendingIntent.FLAG_IMMUTABLE
+    )
+  }
+
+  /** Tapping a notification body: opens the app on the thread that raised it. */
+  private fun openThread(threadId: String): PendingIntent =
+    PendingIntent.getActivity(
+      context,
+      threadId.hashCode(),
+      Intent(context, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+        putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
+      },
+      PendingIntent.FLAG_IMMUTABLE
+    )
+
+  companion object {
+    const val CHANNEL_APPROVALS = "operator-approvals"
+    const val CHANNEL_PROGRESS = "operator-progress"
+    const val CHANNEL_MESSAGES = "operator-messages"
+    const val PROGRESS_NOTIFICATION_ID = 1_001
+    private const val PROGRESS_PREVIEW_CHARS = 80
+    private const val REPO_PULLS_URL = "https://github.com/ZackMcColgan/local-agentic-sandbox/pulls"
+  }
+}

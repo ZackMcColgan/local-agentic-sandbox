@@ -12,6 +12,7 @@ import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
+import com.operator.android.Notifications
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,7 +74,8 @@ class ChatViewModel(
   private val voiceSteer: VoiceSteer,
   private val approvalNotifier: ((Approval) -> Unit)? = null,
   private val updateController: AppUpdateController? = null,
-  private val installedVersionCode: Int = 0
+  private val installedVersionCode: Int = 0,
+  private val notifiers: Notifications? = null
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -214,10 +216,14 @@ class ChatViewModel(
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
       )
     }
+    notifiers?.progressStarted(threadId)
     viewModelScope.launch {
       repository.streamChat(threadId, trimmed).collect { event ->
         when (event) {
-          is ChatEvent.Token -> appendToAssistant(event.text)
+          is ChatEvent.Token -> {
+            appendToAssistant(event.text)
+            notifiers?.progressUpdated(threadId, event.text)
+          }
           is ChatEvent.Thinking -> {
             // Live reasoning surfaces as a collapsible thought chip, not hidden.
             if (event.text.isNotBlank()) {
@@ -247,7 +253,14 @@ class ChatViewModel(
             }
             approvalNotifier?.invoke(approval)
           }
-          is ChatEvent.Done -> finishAssistant(event.content)
+          is ChatEvent.Done -> {
+            finishAssistant(event.content)
+            notifiers?.let {
+              it.progressFinished()
+              it.messageComplete(threadId, event.content)
+              it.buildComplete(threadId)
+            }
+          }
           is ChatEvent.Failure -> {
             _state.update { it.copy(busy = false, error = event.message) }
             refreshApprovals()
@@ -292,6 +305,7 @@ class ChatViewModel(
       }
       current.copy(busy = false, messages = messages)
     }
+    notifiers?.progressFinished()
     viewModelScope.launch { repository.stopTurn(threadId) }
   }
 
