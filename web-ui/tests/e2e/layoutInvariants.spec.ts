@@ -143,7 +143,7 @@ test.describe("Layout Invariants & Visual Baselines", () => {
     const headerBox = await header.boundingBox();
     expect(headerBox).not.toBeNull();
     if (!headerBox) return;
-    expect(headerBox.height).toBeGreaterThanOrEqual(56);
+    expect(headerBox.height).toBeGreaterThanOrEqual(48);
 
     const children = header.locator(":scope > *");
     const count = await children.count();

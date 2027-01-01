@@ -11,7 +11,7 @@ function readComponent(relPath: string): string {
 
 describe("UI-087: queue deck scroller + steer deck remove & clear-all", () => {
   it("keeps Clear all outside the horizontal chips scroller on queue and steer decks", () => {
-    const src = readComponent("components/ChatStream.tsx");
+    const src = readComponent("components/UnifiedComposer.tsx");
 
     // Queue deck: outer deck should NOT have overflow-x-auto; inner chips container should
     const queueDeckMatch = src.match(/data-testid="chat-queue-deck"[^>]*className="([^"]+)"/);
@@ -26,10 +26,8 @@ describe("UI-087: queue deck scroller + steer deck remove & clear-all", () => {
       src.indexOf('data-testid="chat-queue-clear-all"')
     );
     assert.ok(
-      queueBlock.includes(
-        "flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto scrollbar-none"
-      ),
-      "queue chips container should be the horizontal scroller (overflow-x-auto scrollbar-none)"
+      queueBlock.includes("flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto no-scrollbar"),
+      "queue chips container should be the horizontal scroller (overflow-x-auto no-scrollbar)"
     );
 
     // Steer deck: outer deck should NOT have overflow-x-auto; inner chips container should
@@ -44,21 +42,22 @@ describe("UI-087: queue deck scroller + steer deck remove & clear-all", () => {
   });
 
   it("renders per-chip remove button and Clear all on steer deck", () => {
-    const src = readComponent("components/ChatStream.tsx");
+    const composerSrc = readComponent("components/UnifiedComposer.tsx");
+    const chatSrc = readComponent("components/ChatStream.tsx");
     assert.ok(
-      src.includes("aria-label={`Remove steer item ${idx + 1}`}"),
+      composerSrc.includes("aria-label={`Remove steer item ${idx + 1}`}"),
       "steer chip should render per-item remove button with aria-label"
     );
     assert.ok(
-      src.includes('data-testid="chat-steer-clear-all"'),
+      composerSrc.includes('data-testid="chat-steer-clear-all"'),
       "steer deck should render Clear all button with data-testid=chat-steer-clear-all"
     );
     assert.ok(
-      src.includes("setPendingSteers((prev) => prev.filter((_, i) => i !== idx))"),
+      chatSrc.includes("setPendingSteers((prev) => prev.filter((_, i) => i !== idx))"),
       "removing a steer item should drop only that index"
     );
     assert.ok(
-      src.includes("setPendingSteers([])"),
+      chatSrc.includes("setPendingSteers([])"),
       "Clear all on steer deck should empty pendingSteers"
     );
   });
@@ -117,12 +116,16 @@ describe("UI-085: drawer menu text contrast", () => {
   });
 });
 
-describe("UI-084: chat header room", () => {
-  it("gives the chat header bar min-h-[56px] and vertical padding", () => {
+describe("UI-084: chat header PR1 2-tier geometry", () => {
+  it("gives Row 1 header exact 48px height and Row 2 contextual strip 36px height", () => {
     const src = readComponent("components/ChatStream.tsx");
     assert.ok(
-      src.includes("sticky top-0 z-30 min-h-[56px] py-1.5"),
-      "ChatStream header should have min-h-[56px] and py-1.5"
+      src.includes("h-12 min-h-[48px]"),
+      "ChatStream Row 1 header should be exact 48px height (h-12 min-h-[48px])"
+    );
+    assert.ok(
+      src.includes("h-[36px] min-h-[36px] max-h-[36px]"),
+      "ChatStream Row 2 contextual strip should be exact 36px height"
     );
   });
 });

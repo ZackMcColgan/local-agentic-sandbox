@@ -54,7 +54,7 @@ describe("Lane C UI Polish", () => {
     );
     assert.match(
       chatStream,
-      /<header className="[^"]*(?:\bh-12\b|min-h-\[56px\])[^"]*\bborder-b\b/,
+      /<header\b[^>]*className="[^"]*(?:\bh-12\b|min-h-\[56px\])[^"]*\bborder-b\b/,
       "ChatStream header must use h-12 or min-h-[56px] and border-b"
     );
     assert.match(

@@ -5,6 +5,10 @@ import { deriveNowLineState, type NowLineInput } from "../lib/turnSpeed";
 
 export type NowLineBarProps = Omit<NowLineInput, "nowMs"> & {
   nowMs?: number;
+  /** "bar" renders full-width bar; "strip" renders inline inside the 36px Row 2 header strip. */
+  variant?: "bar" | "strip";
+  /** When false, unmounts settled/idle turns so Row 2 unmounts when idle. Defaults to true. */
+  showWhenSettled?: boolean;
 };
 
 export function NowLineBar(props: NowLineBarProps) {
@@ -19,6 +23,16 @@ export function NowLineBar(props: NowLineBarProps) {
   const effectiveNowMs = props.nowMs ?? tickedNowMs;
   const state = deriveNowLineState({ ...props, nowMs: effectiveNowMs });
   if (!state.visible) return null;
+
+  const showWhenSettled = props.showWhenSettled ?? true;
+  if (
+    !showWhenSettled &&
+    !state.isStreaming &&
+    !state.stallLabel &&
+    state.outcomeTone !== "error"
+  ) {
+    return null;
+  }
 
   const dotClass = state.stallLabel
     ? "bg-rose-500"
@@ -38,10 +52,15 @@ export function NowLineBar(props: NowLineBarProps) {
       ? "text-rose-700 dark:text-rose-400"
       : "text-zinc-700 dark:text-zinc-300";
 
+  const isStrip = props.variant === "strip";
   return (
     <div
       data-testid="header-now-line"
-      className="w-full bg-zinc-50 dark:bg-black border-b border-zinc-200 dark:border-zinc-900 px-3 py-1.5 flex items-center justify-between gap-3 text-[11px] font-mono shrink-0"
+      className={
+        isStrip
+          ? "flex items-center justify-between gap-2 text-[11px] font-mono min-w-0 flex-1 shrink-0"
+          : "w-full bg-zinc-50 dark:bg-black border-b border-zinc-200 dark:border-zinc-900 px-3 py-1.5 flex items-center justify-between gap-3 text-[11px] font-mono shrink-0"
+      }
     >
       <div className="flex items-center gap-2 min-w-0">
         <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />

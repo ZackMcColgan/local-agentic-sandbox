@@ -470,10 +470,16 @@ async function openBrowserSurfaceAndVerifyLayout(
   await page.goto("/");
   await page.waitForSelector("header");
 
-  // Open single browser surface via BrowserDockPill
+  // Open single browser surface: strip renders when pending approval/handoff (or live/tainted/takeover reported by chat);
+  // idle threads (including mock scenarios whose EventSource only starts once BrowserLivePanel mounts) collapse to globe icon (PR1).
   const dockPill = page.getByTestId("browser-dock-pill");
-  await expect(dockPill).toBeVisible({ timeout: 6000 });
-  await dockPill.click();
+  const globeBtn = page.getByTestId("browser-dock-globe-btn");
+  const trigger =
+    opts.expectedState === "waiting_approval" || opts.expectedState === "handoff"
+      ? dockPill
+      : globeBtn;
+  await expect(trigger).toBeVisible({ timeout: 6000 });
+  await trigger.click();
 
   const panel = page.getByTestId("browser-live-panel");
   await expect(panel).toBeVisible();

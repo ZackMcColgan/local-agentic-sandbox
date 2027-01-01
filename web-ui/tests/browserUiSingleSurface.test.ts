@@ -284,9 +284,13 @@ describe("Browser UI Single Surface — Component Rendering & Deduplication Inva
       src.includes('!String(a.tool || "").startsWith("browser_")'),
       "browser approvals must be suppressed from chat when single BrowserLivePanel is open"
     );
+    const composerSrc = fs.readFileSync(
+      path.resolve(__dirname, "../components/UnifiedComposer.tsx"),
+      "utf8"
+    );
     assert.ok(
-      src.includes("<BrowserDockPill"),
-      "ChatStream must mount single BrowserDockPill above composer"
+      src.includes("<UnifiedComposer") && composerSrc.includes("<BrowserDockPill"),
+      "ChatStream must mount UnifiedComposer which mounts single BrowserDockPill above composer"
     );
     assert.ok(
       !src.includes('data-testid="browser-profile-pill"'),

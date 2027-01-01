@@ -167,8 +167,11 @@ export function deriveNowLineState(input: NowLineInput): NowLineState {
       );
       actionLabel = row.label.endsWith("…") ? row.label : `${row.label}…`;
     } else if (input.streamStatus && input.streamStatus.trim()) {
-      const cleaned = input.streamStatus.trim();
-      actionLabel = cleaned.endsWith("…") ? cleaned : `${cleaned}…`;
+      const cleaned = input.streamStatus
+        .trim()
+        .replace(/(?:\.{3}|…)+$/, "")
+        .trim();
+      actionLabel = cleaned ? `${cleaned}…` : "Working…";
     }
   } else if (input.taskStatus === "failed" || input.taskStatus === "crashed") {
     outcomeTone = "error";
