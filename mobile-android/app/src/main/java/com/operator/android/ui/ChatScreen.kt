@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -145,11 +146,11 @@ fun PhasedChatContent(
   onSteer: (String) -> Unit,
   onStop: () -> Unit,
   onLatest: () -> Unit,
+  modifier: Modifier = Modifier,
   onOpenDrawer: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
-  toastMessage: String? = null,
-  modifier: Modifier = Modifier
+  toastMessage: String? = null
 ) {
   val listState = rememberLazyListState()
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
@@ -385,7 +386,7 @@ private fun Set<String>.toggleId(id: String): Set<String> =
 fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPadding: PaddingValues) {
   val state by viewModel.state.collectAsState()
   val context = LocalContext.current
-  var latestSignal by remember { mutableStateOf(0L) }
+  var latestSignal by remember { mutableLongStateOf(0L) }
   var attachToast by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(attachToast) {
