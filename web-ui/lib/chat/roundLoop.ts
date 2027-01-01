@@ -3922,6 +3922,7 @@ export async function runChatTurn(
         .filter((a) => a.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(a.name))
         .map((a) => a.name);
       const evidenceCheck = evaluateEvidenceCompletion({
+        taskKind: "code",
         evidenceRequired: true,
         claimText: cleanedContent,
         changedFiles: turnChangedFiles,
