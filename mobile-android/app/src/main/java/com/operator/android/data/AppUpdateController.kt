@@ -9,9 +9,36 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.MessageDigest
+
+/** Computes lowercase SHA-256 hex digest of [file]. */
+internal fun sha256Hex(file: File): String {
+  val digest = MessageDigest.getInstance("SHA-256")
+  FileInputStream(file).use { input ->
+    val buffer = ByteArray(8192)
+    while (true) {
+      val read = input.read(buffer)
+      if (read <= 0) break
+      digest.update(buffer, 0, read)
+    }
+  }
+  return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** Verifies [file] against [expectedSha256] when provided; returns error message on mismatch. */
+internal fun verifyApkSha256(file: File, expectedSha256: String?): String? {
+  val expected = expectedSha256?.trim()?.lowercase().orEmpty()
+  if (expected.isEmpty()) return null
+  if (!Regex("^[a-f0-9]{64}$").matches(expected)) {
+    return "Invalid APK SHA-256 metadata"
+  }
+  val actual = sha256Hex(file)
+  return if (actual == expected) null else "APK SHA-256 verification failed"
+}
 
 /** Outcome of an update action, phrased as the message the banner shows. */
 sealed class UpdateOutcome {
@@ -68,9 +95,14 @@ class AppUpdateController(
    */
   suspend fun download(info: AppVersion): UpdateOutcome = withContext(Dispatchers.IO) {
     try {
-      val target = File(cacheDirectory(), "app-update-${info.versionCode}.apk")
+      val target = File(updatesDirectory(), "app-update-${info.versionCode}.apk")
       if (target.exists()) target.delete()
       copyToFile(resolveApkUrl(info), target)
+      val verifyError = verifyApkSha256(target, info.sha256)
+      if (verifyError != null) {
+        target.delete()
+        return@withContext UpdateOutcome.Failure(verifyError)
+      }
       UpdateOutcome.Downloaded(target)
     } catch (error: Exception) {
       UpdateOutcome.Failure(error.message ?: "Download failed")
@@ -124,6 +156,11 @@ class AppUpdateController(
     try {
       connection.connectTimeout = 15_000
       connection.readTimeout = 120_000
+      val token = repository.authToken().trim()
+      if (token.isNotEmpty()) {
+        connection.setRequestProperty("X-Operator-Token", token)
+        connection.setRequestProperty("Authorization", "Bearer $token")
+      }
       val status = connection.responseCode
       if (status !in 200..299) throw IllegalStateException("HTTP $status")
       connection.inputStream.use { input ->
@@ -134,6 +171,8 @@ class AppUpdateController(
       connection.disconnect()
     }
   }
+
+  private fun updatesDirectory(): File = File(cacheDirectory(), "updates")
 
   private fun cacheDirectory(): File = context.cacheDir ?: File(context.filesDir, "cache")
 

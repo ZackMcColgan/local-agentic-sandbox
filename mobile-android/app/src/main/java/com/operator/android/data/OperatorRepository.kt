@@ -180,7 +180,8 @@ data class Session(
 /** In-app update metadata served by GET /api/app-version. */
 data class AppVersion(
   val versionCode: Int,
-  val apkUrl: String
+  val apkUrl: String,
+  val sha256: String? = null
 )
 
 /**
@@ -325,7 +326,8 @@ class OperatorRepository(private val settings: OperatorSettings) {
       val json = openJson("GET", "/api/app-version", null)
       AppVersion(
         versionCode = json.optInt("versionCode", 0),
-        apkUrl = json.optString("apkUrl")
+        apkUrl = json.optString("apkUrl"),
+        sha256 = json.optString("sha256").trim().ifEmpty { null }
       )
     }
   }
@@ -418,6 +420,9 @@ class OperatorRepository(private val settings: OperatorSettings) {
     return JSONObject(text)
   }
 
+  /** Returns the configured operator API token, or blank when unset. */
+  fun authToken(): String = settings.apiToken
+
   private fun connect(method: String, path: String): HttpURLConnection {
     val url = URI(settings.baseUrl + path).toURL()
     return (url.openConnection() as HttpURLConnection).apply {
@@ -425,6 +430,11 @@ class OperatorRepository(private val settings: OperatorSettings) {
       connectTimeout = 15_000
       readTimeout = 120_000
       setRequestProperty("Accept", "text/event-stream, application/json")
+      val token = settings.apiToken.trim()
+      if (token.isNotEmpty()) {
+        setRequestProperty("X-Operator-Token", token)
+        setRequestProperty("Authorization", "Bearer $token")
+      }
       if (method == "POST") setRequestProperty("Content-Type", "application/json")
     }
   }
