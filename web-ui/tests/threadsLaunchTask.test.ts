@@ -53,6 +53,47 @@ describe("Threads API — launchTask Behavioral Test Suite (Weather SVG Scenario
       assert.deepEqual(receivedManifest.milestones, []);
       assert.equal(receivedManifest.status, "active");
       assert.ok(receivedManifest.goal.includes("weather"));
+      assert.equal(
+        receivedManifest.evidenceRequired,
+        true,
+        "launchTask defaults evidenceRequired to true for code tasks"
+      );
+    } finally {
+      OvernightSupervisor.prototype.executeTaskWithRecovery = originalExecute;
+    }
+  });
+
+  it("Case 1b: evidenceRequired defaults on unless explicitly disabled", async () => {
+    let receivedManifest = null as TaskManifest | null;
+    const originalExecute = OvernightSupervisor.prototype.executeTaskWithRecovery;
+    OvernightSupervisor.prototype.executeTaskWithRecovery = async function (task: TaskManifest) {
+      receivedManifest = task;
+      return task;
+    };
+
+    try {
+      const req = new Request("http://localhost:3000/api/threads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "Refactor the parser",
+          action: "launchTask",
+          evidenceRequired: false,
+        }),
+      });
+
+      const res = await POST(req);
+      assert.ok(res.status === 200 || res.status === 201, `Expected 200/201 but got ${res.status}`);
+      const data = await res.json();
+      const task = data.task as TaskManifest;
+      assert.notEqual(
+        task.evidenceRequired,
+        true,
+        "Explicit evidenceRequired=false must disable the default"
+      );
+      if (receivedManifest) {
+        assert.notEqual(receivedManifest.evidenceRequired, true);
+      }
     } finally {
       OvernightSupervisor.prototype.executeTaskWithRecovery = originalExecute;
     }

@@ -85,7 +85,8 @@ export async function POST(req: Request) {
       }
 
       const effectiveHostAccess = requestedHostAccess && !isScheduledOrSubagent;
-      const evidenceRequired = body.evidenceRequired === true;
+      // Default-on: code tasks require completion evidence unless explicitly disabled.
+      const evidenceRequired = body.evidenceRequired !== false;
       const evidenceArtifacts = sanitizeEvidenceArtifacts(body.evidenceArtifacts);
       const visualVerificationRequired = body.visualVerificationRequired === true;
       const visualCriteria = Array.isArray(body.visualCriteria)
