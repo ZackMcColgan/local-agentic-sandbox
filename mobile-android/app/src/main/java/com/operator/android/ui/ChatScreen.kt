@@ -50,18 +50,18 @@ import androidx.compose.ui.unit.dp
 
 val MODEL_OPTIONS = listOf("operator", "gpt-5.2", "claude-4.5", "llama-4-scout")
 
-/** Primary chat surface: emerald header with model pill, chat bubbles, rounded composer. */
+/**
+ * Primary chat surface: emerald header with model pill, chat bubbles, rounded composer.
+ * Navigation is handled by the app-level modal drawer ([onOpenDrawer]); the recents
+ * list lives there, not in an inline sheet or a bottom bar. [contentPadding] is the
+ * Scaffold-provided padding passed through by the app shell.
+ */
 @Composable
-fun ChatScreen(viewModel: ChatViewModel) {
+fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPadding: PaddingValues) {
   val state by viewModel.state.collectAsState()
   val listState = rememberLazyListState()
   var draft by remember { mutableStateOf("") }
   var modelPickerOpen by remember { mutableStateOf(false) }
-  var recentsOpen by remember { mutableStateOf(false) }
-  val sessions by viewModel.sessions.collectAsState()
-  val sessionsLoading by viewModel.sessionsLoading.collectAsState()
-
-  val insets = WindowInsets.systemBars.asPaddingValues()
 
   LaunchedEffect(Unit) { viewModel.refreshApprovals() }
   LaunchedEffect(state.messages.size) {
@@ -69,12 +69,13 @@ fun ChatScreen(viewModel: ChatViewModel) {
   }
 
   // enableEdgeToEdge draws behind the system bars, so pad the whole surface by the
-  // real insets: status bar above the header, navigation bar below the composer.
+  // Scaffold-provided content padding: status bar above the header, navigation bar
+  // below the composer. (contentPadding carries the system-bars insets.)
   Column(
     Modifier
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
-      .padding(insets)
+      .padding(contentPadding)
   ) {
     // Header: Operator wordmark + live model pill + session id.
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -101,33 +102,29 @@ fun ChatScreen(viewModel: ChatViewModel) {
           }
         }
       }
-      Text(
-        "Session ${viewModel.threadId.takeLast(10)}",
-        style = MaterialTheme.typography.bodySmall,
-        color = OperatorPalette.Accent,
+      // Drawer trigger: the recents list is drawer content, not an inline sheet.
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
           .padding(top = 2.dp)
           .clip(RoundedCornerShape(6.dp))
           .clickable {
-            recentsOpen = !recentsOpen
             viewModel.loadSessions()
+            onOpenDrawer()
           }
-      )
-    }
-
-    // Redesign: recents search list sheet (GET /api/threads, client-side search).
-    if (recentsOpen) {
-      RecentsScreen(
-        sessions = sessions,
-        loading = sessionsLoading,
-        error = state.error,
-        onRefresh = viewModel::loadSessions,
-        onOpen = { session ->
-          recentsOpen = false
-          viewModel.openSession(session.id)
-          viewModel.loadHistory()
-        }
-      )
+      ) {
+        Text(
+          "☰ Sessions",
+          style = MaterialTheme.typography.bodySmall,
+          color = OperatorPalette.Accent
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+          viewModel.threadId.takeLast(10),
+          style = MaterialTheme.typography.bodySmall,
+          color = OperatorPalette.TextSecondary
+        )
+      }
     }
 
     // Model pill dropdown: pick the active model label.

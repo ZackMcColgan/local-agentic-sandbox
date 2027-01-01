@@ -7,11 +7,13 @@ import androidx.compose.ui.graphics.Color
 
 /**
  * Operator brand palette: a dark emerald theme used app-wide.
- * Backgrounds are near-black emerald, surfaces are deep emerald containers,
- * and the accent is a bright emerald green for user bubbles and primary actions.
+ * Backgrounds are pure black (0xFF0000) for OLED displays, where an unlit pixel
+ * costs no power and no visible glow around text; surfaces are deep emerald
+ * containers, and the accent is a bright emerald green for user bubbles and
+ * primary actions.
  */
 object OperatorPalette {
-  val Background = Color(0xFF050F0B)
+  val Background = Color(0xFF000000)
   val Surface = Color(0xFF0A1C14)
   val SurfaceHigh = Color(0xFF10291E)
   val Accent = Color(0xFF00C878)
