@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -60,14 +62,19 @@ class AppUpdateController(
     return download(published)
   }
 
-  /** Copies the APK into the app cache; returns [UpdateOutcome.Downloaded] on success. */
-  suspend fun download(info: AppVersion): UpdateOutcome = try {
-    val target = File(cacheDirectory(), "app-update-${info.versionCode}.apk")
-    if (target.exists()) target.delete()
-    copyToFile(resolveApkUrl(info), target)
-    UpdateOutcome.Downloaded(target)
-  } catch (error: Exception) {
-    UpdateOutcome.Failure(error.message ?: "Download failed")
+  /**
+   * Copies the APK into the app cache on [Dispatchers.IO] so the blocking copy never
+   * runs on the caller's (Main) dispatcher; returns [UpdateOutcome.Downloaded] on success.
+   */
+  suspend fun download(info: AppVersion): UpdateOutcome = withContext(Dispatchers.IO) {
+    try {
+      val target = File(cacheDirectory(), "app-update-${info.versionCode}.apk")
+      if (target.exists()) target.delete()
+      copyToFile(resolveApkUrl(info), target)
+      UpdateOutcome.Downloaded(target)
+    } catch (error: Exception) {
+      UpdateOutcome.Failure(error.message ?: "Download failed")
+    }
   }
 
   /**
