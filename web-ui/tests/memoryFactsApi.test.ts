@@ -56,7 +56,7 @@ describe("/api/memory - GET/POST facts route", () => {
   });
 
   it("POST with delete: true removes the fact", async () => {
-    const { GET, POST } = await import("../app/api/memory/route.js");
+    const { POST } = await import("../app/api/memory/route.js");
     const res = await POST(
       new Request("http://localhost/api/memory", {
         method: "POST",
