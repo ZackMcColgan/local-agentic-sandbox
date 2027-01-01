@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import NextImage from "next/image";
@@ -3545,52 +3545,6 @@ export function ChatStream({
                   </div>
                 )}
 
-              {/* Browser Handoff Banner (ONLY when BrowserLivePanel is closed — single-surface deduplication) */}
-              {browserHandoff && !showBrowserLivePanel && (
-                <div
-                  data-testid="browser-handoff-banner"
-                  className="w-full max-w-[840px] rounded-2xl border border-amber-500/40 bg-stone-50 dark:bg-zinc-900 p-4 shadow-sm space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 rounded-full bg-amber-500 shrink-0"
-                      />
-                      <div className="text-sm font-semibold text-stone-900 dark:text-zinc-100 truncate">
-                        {browserHandoff.code === "OWNER_TAKEOVER"
-                          ? "You're in control"
-                          : "Paused for you"}
-                      </div>
-                    </div>
-                    <h3 className="text-base font-bold text-slate-800 dark:text-zinc-200 mb-1">
-                      {isTemporary ? "Temporary chat" : "Start an autonomous session"}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-                      {isTemporary
-                        ? "Never saved to history, traces, browser-ops logs, or memory. Approvals still work. Browser uses an ephemeral profile."
-                        : "Ask questions, inspect the air-gapped sandbox, or build autonomous software artifacts."}
-                    </p>
-                    {onToggleTemporary && (
-                      <button
-                        type="button"
-                        data-testid="temp-mode-toggle"
-                        aria-pressed={isTemporary}
-                        onClick={() => onToggleTemporary(!isTemporary)}
-                        className={`mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-full border text-xs font-semibold transition-colors ${
-                          isTemporary
-                            ? "border-amber-500/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-950 dark:text-amber-200"
-                            : "border-dashed border-stone-400 dark:border-zinc-600 bg-transparent text-stone-700 dark:text-zinc-300 hover:bg-stone-100 dark:hover:bg-zinc-900"
-                        }`}
-                      >
-                        <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                        <span>
-                          {isTemporary ? "Temporary chat ON (turn off)" : "Start temporary chat"}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
 
                 {unifiedMessages.map((m, idx) => {
                   const isStreamingMsg = Boolean(
