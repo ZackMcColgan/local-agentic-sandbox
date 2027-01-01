@@ -37,6 +37,16 @@ android {
   kotlinOptions {
     jvmTarget = "17"
   }
+
+  lint {
+    // UnusedMaterial3ScaffoldPaddingParameter: Scaffold contentPadding that is
+    // never consumed by Scaffold's internal padding is dead weight - fail the build.
+    abortOnError = true
+    checkReleaseBuilds = true
+    // Compose Material3 check: fail when a Scaffold contentPadding parameter is
+    // declared but never consumed inside Scaffold's own padding handling.
+    enable += "UnusedMaterial3ScaffoldPaddingParameter"
+  }
 }
 
 dependencies {
