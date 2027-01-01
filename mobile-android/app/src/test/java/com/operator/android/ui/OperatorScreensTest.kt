@@ -1,0 +1,141 @@
+package com.operator.android.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import com.operator.android.data.BoardItem
+import com.operator.android.data.HostSettingsSummary
+import com.operator.android.data.MorningSummary
+import com.operator.android.data.ProjectInfo
+import com.operator.android.data.WorkspaceNode
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxxhdpi")
+class OperatorScreensTest {
+  @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+  @Test fun boardScreen() {
+    composeRule.setContent {
+      OperatorTheme {
+        BoardScreenContent(
+          items = listOf(
+            BoardItem(id = "1", key = "OP-101", title = "Wire Android screens", status = "running", brief = "Connect Board, Morning, Projects, Workspace, and Settings."),
+            BoardItem(id = "2", key = "OP-102", title = "Verify multipart upload auth", status = "done", brief = "Require X-Operator-Token on POST /api/files.")
+          ),
+          loading = false,
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("OP-101").assertIsDisplayed()
+    composeRule.onNodeWithText("Wire Android screens").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenBoard.png")
+  }
+
+  @Test fun morningScreen() {
+    composeRule.setContent {
+      OperatorTheme {
+        MorningScreenContent(
+          report = MorningSummary(
+            totalTasks = 12,
+            completed = 9,
+            active = 2,
+            failed = 1,
+            summaryText = "Overnight build finished 9 of 12 tasks cleanly; 1 retry queued."
+          ),
+          loading = false,
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("Total: 12").assertIsDisplayed()
+    composeRule.onNodeWithText("Done: 9").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenMorning.png")
+  }
+
+  @Test fun projectsScreen() {
+    composeRule.setContent {
+      OperatorTheme {
+        ProjectsScreenContent(
+          projects = listOf(
+            ProjectInfo(id = "p1", name = "local-agentic-sandbox", rootPath = "/workspace/repo", baseBranch = "develop", allowlisted = true),
+            ProjectInfo(id = "p2", name = "mobile-android", rootPath = "/workspace/mobile-android", baseBranch = "main", allowlisted = false)
+          ),
+          loading = false,
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("local-agentic-sandbox").assertIsDisplayed()
+    composeRule.onNodeWithText("Allowlisted").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenProjects.png")
+  }
+
+  @Test fun workspaceScreen() {
+    composeRule.setContent {
+      OperatorTheme {
+        WorkspaceScreenContent(
+          currentPath = "web-ui/app",
+          nodes = listOf(
+            WorkspaceNode(name = "api", path = "web-ui/app/api", isDirectory = true),
+            WorkspaceNode(name = "layout.tsx", path = "web-ui/app/layout.tsx", isDirectory = false)
+          ),
+          selectedFile = null,
+          fileContent = null,
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onNavigateUp = {},
+          onSelectNode = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("[DIR]").assertIsDisplayed()
+    composeRule.onNodeWithText("layout.tsx").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenWorkspace.png")
+  }
+
+  @Test fun settingsScreen() {
+    composeRule.setContent {
+      OperatorTheme {
+        SettingsScreenContent(
+          baseUrl = "http://192.168.50.254:3000",
+          onBaseUrlChange = {},
+          probeStatus = "Reachable",
+          hostSettings = HostSettingsSummary(
+            hostAccessEnabled = true,
+            browserEnabled = true,
+            browserHeadedDefault = false,
+            runnerState = "connected"
+          ),
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onSaveUrl = {},
+          onTestConnection = {},
+          onToggleHostAccess = {},
+          onToggleBrowserLane = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("Sandbox Server URL").assertIsDisplayed()
+    composeRule.onNodeWithText("Host Runner (connected)").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenSettings.png")
+  }
+}

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { verifyOperatorAuth } from "@/lib/operatorAuth";
 import fs from "fs";
 import path from "path";
 import { resolveThreadsDir } from "@/lib/threads/threadStore";
@@ -320,6 +321,10 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MiB
  * Confines uploads strictly inside <workspace>/uploads with sanitized filenames.
  */
 export async function POST(request: NextRequest) {
+  const auth = verifyOperatorAuth(request);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   try {
     const formData = await request.formData();
     const file = formData.get("file");
@@ -331,7 +336,8 @@ export async function POST(request: NextRequest) {
     }
     const rawName = path.basename(file.name || "upload.bin");
     const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "upload.bin";
-    const workspaceRoot = process.env.WORKSPACE_DIR?.trim() || path.resolve(process.cwd(), "workspace");
+    const workspaceRoot =
+      process.env.WORKSPACE_DIR?.trim() || path.resolve(process.cwd(), "workspace");
     const uploadsDir = path.join(workspaceRoot, "uploads");
     fs.mkdirSync(uploadsDir, { recursive: true });
     const storedName = `${Date.now()}-${safeName}`;

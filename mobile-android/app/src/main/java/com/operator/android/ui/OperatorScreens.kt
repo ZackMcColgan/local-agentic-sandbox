@@ -96,38 +96,23 @@ private fun ScreenHeader(
   }
 }
 
-/** Board screen wired to GET /api/board. */
+/** Stateless Board UI used by [BoardScreen] and Roborazzi screenshot tests. */
 @Composable
-fun BoardScreen(
-  repository: OperatorRepository,
+fun BoardScreenContent(
+  items: List<BoardItem>,
+  loading: Boolean,
+  error: String?,
   onOpenDrawer: () -> Unit,
-  contentPadding: PaddingValues
+  onRefresh: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
-  var items by remember { mutableStateOf<List<BoardItem>>(emptyList()) }
-  var loading by remember { mutableStateOf(true) }
-  var error by remember { mutableStateOf<String?>(null) }
-  val scope = rememberCoroutineScope()
-
-  fun reload() {
-    loading = true
-    error = null
-    scope.launch {
-      repository.fetchBoard()
-        .onSuccess { items = it }
-        .onFailure { error = it.message ?: "Failed to load board" }
-      loading = false
-    }
-  }
-
-  LaunchedEffect(Unit) { reload() }
-
   Column(
     Modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
       .padding(contentPadding)
   ) {
-    ScreenHeader("Board", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
+    ScreenHeader("Board", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
     error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
     if (loading && items.isEmpty()) {
       Text("Loading board…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
@@ -169,14 +154,14 @@ fun BoardScreen(
   }
 }
 
-/** Morning report screen wired to GET /api/morning-report. */
+/** Board screen wired to GET /api/board. */
 @Composable
-fun MorningScreen(
+fun BoardScreen(
   repository: OperatorRepository,
   onOpenDrawer: () -> Unit,
   contentPadding: PaddingValues
 ) {
-  var report by remember { mutableStateOf<MorningSummary?>(null) }
+  var items by remember { mutableStateOf<List<BoardItem>>(emptyList()) }
   var loading by remember { mutableStateOf(true) }
   var error by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
@@ -185,22 +170,42 @@ fun MorningScreen(
     loading = true
     error = null
     scope.launch {
-      repository.fetchMorningReport()
-        .onSuccess { report = it }
-        .onFailure { error = it.message ?: "Failed to load morning report" }
+      repository.fetchBoard()
+        .onSuccess { items = it }
+        .onFailure { error = it.message ?: "Failed to load board" }
       loading = false
     }
   }
 
   LaunchedEffect(Unit) { reload() }
 
+  BoardScreenContent(
+    items = items,
+    loading = loading,
+    error = error,
+    onOpenDrawer = onOpenDrawer,
+    onRefresh = ::reload,
+    contentPadding = contentPadding
+  )
+}
+
+/** Stateless Morning Report UI used by [MorningScreen] and Roborazzi screenshot tests. */
+@Composable
+fun MorningScreenContent(
+  report: MorningSummary?,
+  loading: Boolean,
+  error: String?,
+  onOpenDrawer: () -> Unit,
+  onRefresh: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp)
+) {
   Column(
     Modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
       .padding(contentPadding)
   ) {
-    ScreenHeader("Morning Report", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
+    ScreenHeader("Morning Report", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
     error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
     if (loading && report == null) {
       Text("Loading report…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
@@ -231,6 +236,83 @@ fun MorningScreen(
   }
 }
 
+/** Morning report screen wired to GET /api/morning-report. */
+@Composable
+fun MorningScreen(
+  repository: OperatorRepository,
+  onOpenDrawer: () -> Unit,
+  contentPadding: PaddingValues
+) {
+  var report by remember { mutableStateOf<MorningSummary?>(null) }
+  var loading by remember { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+
+  fun reload() {
+    loading = true
+    error = null
+    scope.launch {
+      repository.fetchMorningReport()
+        .onSuccess { report = it }
+        .onFailure { error = it.message ?: "Failed to load morning report" }
+      loading = false
+    }
+  }
+
+  LaunchedEffect(Unit) { reload() }
+
+  MorningScreenContent(
+    report = report,
+    loading = loading,
+    error = error,
+    onOpenDrawer = onOpenDrawer,
+    onRefresh = ::reload,
+    contentPadding = contentPadding
+  )
+}
+
+/** Stateless Projects UI used by [ProjectsScreen] and Roborazzi screenshot tests. */
+@Composable
+fun ProjectsScreenContent(
+  projects: List<ProjectInfo>,
+  loading: Boolean,
+  error: String?,
+  onOpenDrawer: () -> Unit,
+  onRefresh: () -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp)
+) {
+  Column(
+    Modifier
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(contentPadding)
+  ) {
+    ScreenHeader("Projects", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (loading && projects.isEmpty()) {
+      Text("Loading projects…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+      items(projects, key = { it.id }) { project ->
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(project.name, style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+            Text(
+              if (project.allowlisted) "Allowlisted" else "Restricted",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (project.allowlisted) OperatorPalette.Accent else OperatorPalette.TextSecondary
+            )
+          }
+          Text(project.rootPath, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+          Text("Branch: ${project.baseBranch}", style = MaterialTheme.typography.labelSmall, color = OperatorPalette.TextSecondary)
+          Spacer(Modifier.height(8.dp))
+          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        }
+      }
+    }
+  }
+}
+
 /** Projects screen wired to GET /api/projects. */
 @Composable
 fun ProjectsScreen(
@@ -256,31 +338,83 @@ fun ProjectsScreen(
 
   LaunchedEffect(Unit) { reload() }
 
+  ProjectsScreenContent(
+    projects = projects,
+    loading = loading,
+    error = error,
+    onOpenDrawer = onOpenDrawer,
+    onRefresh = ::reload,
+    contentPadding = contentPadding
+  )
+}
+
+/** Stateless Workspace UI used by [WorkspaceScreen] and Roborazzi screenshot tests. */
+@Composable
+fun WorkspaceScreenContent(
+  currentPath: String,
+  nodes: List<WorkspaceNode>,
+  selectedFile: String?,
+  fileContent: String?,
+  error: String?,
+  onOpenDrawer: () -> Unit,
+  onRefresh: () -> Unit,
+  onNavigateUp: () -> Unit,
+  onSelectNode: (WorkspaceNode) -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp)
+) {
   Column(
     Modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
       .padding(contentPadding)
   ) {
-    ScreenHeader("Projects", onOpenDrawer = onOpenDrawer, onRefresh = ::reload)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-    if (loading && projects.isEmpty()) {
-      Text("Loading projects…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    ScreenHeader("Workspace", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
+    if (currentPath.isNotEmpty() || selectedFile != null) {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = onNavigateUp) {
+          Text("Up")
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+          selectedFile ?: "/$currentPath",
+          style = MaterialTheme.typography.labelMedium,
+          color = OperatorPalette.TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
     }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-      items(projects, key = { it.id }) { project ->
-        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(project.name, style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (fileContent != null) {
+      Text(
+        fileContent,
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        color = OperatorPalette.TextPrimary,
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(16.dp)
+      )
+    } else {
+      LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        items(nodes, key = { it.path }) { node ->
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .defaultMinSize(minHeight = 48.dp)
+              .clickable { onSelectNode(node) }
+              .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
             Text(
-              if (project.allowlisted) "Allowlisted" else "Restricted",
+              if (node.isDirectory) "[DIR]" else "[FILE]",
               style = MaterialTheme.typography.labelSmall,
-              color = if (project.allowlisted) OperatorPalette.Accent else OperatorPalette.TextSecondary
+              color = if (node.isDirectory) OperatorPalette.Accent else OperatorPalette.TextSecondary
             )
+            Spacer(Modifier.width(10.dp))
+            Text(node.name, style = MaterialTheme.typography.bodyMedium, color = OperatorPalette.TextPrimary)
           }
-          Text(project.rootPath, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
-          Text("Branch: ${project.baseBranch}", style = MaterialTheme.typography.labelSmall, color = OperatorPalette.TextSecondary)
-          Spacer(Modifier.height(8.dp))
           HorizontalDivider(color = OperatorPalette.SurfaceHigh)
         }
       }
@@ -318,79 +452,93 @@ fun WorkspaceScreen(
 
   LaunchedEffect(Unit) { loadDir("") }
 
+  WorkspaceScreenContent(
+    currentPath = currentPath,
+    nodes = nodes,
+    selectedFile = selectedFile,
+    fileContent = fileContent,
+    error = error,
+    onOpenDrawer = onOpenDrawer,
+    onRefresh = { loadDir(currentPath) },
+    onNavigateUp = {
+      if (selectedFile != null) {
+        selectedFile = null
+        fileContent = null
+      } else {
+        loadDir(currentPath.substringBeforeLast('/', ""))
+      }
+    },
+    onSelectNode = { node ->
+      if (node.isDirectory) {
+        loadDir(node.path)
+      } else {
+        selectedFile = node.path
+        scope.launch {
+          repository.fetchWorkspaceFile(node.path)
+            .onSuccess { fileContent = it }
+            .onFailure { error = it.message ?: "Failed to read file" }
+        }
+      }
+    },
+    contentPadding = contentPadding
+  )
+}
+
+/** Stateless Settings UI used by [SettingsScreen] and Roborazzi screenshot tests. */
+@Composable
+fun SettingsScreenContent(
+  baseUrl: String,
+  onBaseUrlChange: (String) -> Unit,
+  probeStatus: String?,
+  hostSettings: HostSettingsSummary?,
+  error: String?,
+  onOpenDrawer: () -> Unit,
+  onRefresh: () -> Unit,
+  onSaveUrl: () -> Unit,
+  onTestConnection: () -> Unit,
+  onToggleHostAccess: (Boolean) -> Unit,
+  onToggleBrowserLane: (Boolean) -> Unit,
+  contentPadding: PaddingValues = PaddingValues(0.dp)
+) {
   Column(
     Modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
       .padding(contentPadding)
   ) {
-    ScreenHeader("Workspace", onOpenDrawer = onOpenDrawer, onRefresh = { loadDir(currentPath) })
-    if (currentPath.isNotEmpty() || selectedFile != null) {
-      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedButton(onClick = {
-          if (selectedFile != null) {
-            selectedFile = null
-            fileContent = null
-          } else {
-            val parent = currentPath.substringBeforeLast('/', "")
-            loadDir(parent)
-          }
-        }) {
-          Text("Up")
-        }
-        Spacer(Modifier.width(10.dp))
-        Text(
-          selectedFile ?: "/$currentPath",
-          style = MaterialTheme.typography.labelMedium,
-          color = OperatorPalette.TextSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis
-        )
+    ScreenHeader("Settings", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
+    Column(
+      Modifier
+        .weight(1f)
+        .verticalScroll(rememberScrollState())
+        .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+      Text("Sandbox Server URL", style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextSecondary)
+      Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
+        SearchField(value = baseUrl, onValueChange = onBaseUrlChange, placeholder = "http://192.168.50.254:3000")
       }
-    }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-    if (fileContent != null) {
-      Text(
-        fileContent.orEmpty(),
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        color = OperatorPalette.TextPrimary,
-        modifier = Modifier
-          .weight(1f)
-          .fillMaxWidth()
-          .verticalScroll(rememberScrollState())
-          .padding(16.dp)
-      )
-    } else {
-      LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-        items(nodes, key = { it.path }) { node ->
-          Row(
-            Modifier
-              .fillMaxWidth()
-              .defaultMinSize(minHeight = 48.dp)
-              .clickable {
-                if (node.isDirectory) {
-                  loadDir(node.path)
-                } else {
-                  selectedFile = node.path
-                  scope.launch {
-                    repository.fetchWorkspaceFile(node.path)
-                      .onSuccess { fileContent = it }
-                      .onFailure { error = it.message ?: "Failed to read file" }
-                  }
-                }
-              }
-              .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              if (node.isDirectory) "[DIR]" else "[FILE]",
-              style = MaterialTheme.typography.labelSmall,
-              color = if (node.isDirectory) OperatorPalette.Accent else OperatorPalette.TextSecondary
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(node.name, style = MaterialTheme.typography.bodyMedium, color = OperatorPalette.TextPrimary)
-          }
-          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onSaveUrl) {
+          Text("Save")
+        }
+        OutlinedButton(onClick = onTestConnection) {
+          Text("Test connection")
+        }
+      }
+      probeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.Accent) }
+      error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+
+      hostSettings?.let { hs ->
+        HorizontalDivider(color = OperatorPalette.SurfaceHigh)
+        Text("Host Runner (${hs.runnerState})", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("Host access enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+          Switch(checked = hs.hostAccessEnabled, onCheckedChange = onToggleHostAccess)
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("Browser lane enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
+          Switch(checked = hs.browserEnabled, onCheckedChange = onToggleBrowserLane)
         }
       }
     }
@@ -422,74 +570,39 @@ fun SettingsScreen(
 
   LaunchedEffect(Unit) { loadServerSettings() }
 
-  Column(
-    Modifier
-      .fillMaxSize()
-      .background(OperatorPalette.Background)
-      .padding(contentPadding)
-  ) {
-    ScreenHeader("Settings", onOpenDrawer = onOpenDrawer, onRefresh = ::loadServerSettings)
-    Column(
-      Modifier
-        .weight(1f)
-        .verticalScroll(rememberScrollState())
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-      Text("Sandbox Server URL", style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextSecondary)
-      Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
-        SearchField(value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "http://192.168.50.254:3000")
+  SettingsScreenContent(
+    baseUrl = baseUrl,
+    onBaseUrlChange = { baseUrl = it },
+    probeStatus = probeStatus,
+    hostSettings = hostSettings,
+    error = error,
+    onOpenDrawer = onOpenDrawer,
+    onRefresh = ::loadServerSettings,
+    onSaveUrl = {
+      settings.baseUrl = baseUrl
+      probeStatus = "Saved endpoint"
+      loadServerSettings()
+    },
+    onTestConnection = {
+      scope.launch {
+        val ok = withContext(Dispatchers.IO) { probeHost(baseUrl) }
+        probeStatus = if (ok) "Reachable" else "Unreachable"
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = {
-          settings.baseUrl = baseUrl
-          probeStatus = "Saved endpoint"
-          loadServerSettings()
-        }) {
-          Text("Save")
-        }
-        OutlinedButton(onClick = {
-          scope.launch {
-            val ok = withContext(Dispatchers.IO) { probeHost(baseUrl) }
-            probeStatus = if (ok) "Reachable" else "Unreachable"
-          }
-        }) {
-          Text("Test connection")
-        }
+    },
+    onToggleHostAccess = { checked ->
+      scope.launch {
+        repository.updateHostSettings(hostAccessEnabled = checked)
+          .onSuccess { hostSettings = it }
+          .onFailure { error = it.message }
       }
-      probeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.Accent) }
-      error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-
-      hostSettings?.let { hs ->
-        HorizontalDivider(color = OperatorPalette.SurfaceHigh)
-        Text("Host Runner (${hs.runnerState})", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("Host access enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
-          Switch(
-            checked = hs.hostAccessEnabled,
-            onCheckedChange = { checked ->
-              scope.launch {
-                repository.updateHostSettings(hostAccessEnabled = checked)
-                  .onSuccess { hostSettings = it }
-                  .onFailure { error = it.message }
-              }
-            }
-          )
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("Browser lane enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
-          Switch(
-            checked = hs.browserEnabled,
-            onCheckedChange = { checked ->
-              scope.launch {
-                repository.updateHostSettings(browserEnabled = checked)
-                  .onSuccess { hostSettings = it }
-                  .onFailure { error = it.message }
-              }
-            }
-          )
-        }
+    },
+    onToggleBrowserLane = { checked ->
+      scope.launch {
+        repository.updateHostSettings(browserEnabled = checked)
+          .onSuccess { hostSettings = it }
+          .onFailure { error = it.message }
       }
-    }
-  }
+    },
+    contentPadding = contentPadding
+  )
 }
