@@ -115,7 +115,11 @@ private fun OperatorApp(chatViewModel: ChatViewModel, repository: OperatorReposi
         loading = sessionsLoading,
         error = sessionsError,
         onRefresh = ::refreshSessions,
-        onOpen = { tab = Tab.Chat }
+        // Opening a session switches to chat and loads that session's history.
+        onOpen = { session ->
+          chatViewModel.openSession(session.id)
+          tab = Tab.Chat
+        }
       )
     }
   }

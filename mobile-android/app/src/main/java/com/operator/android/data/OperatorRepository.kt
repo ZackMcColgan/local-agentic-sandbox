@@ -54,8 +54,30 @@ sealed class BrowserActionResult {
   data class Failure(val message: String) : BrowserActionResult()
 }
 
+/** Past chat message stored on a thread (GET /api/threads/{id}). */
+data class StoredMessage(
+  val id: String,
+  val role: String,
+  val content: String
+)
+
 /** HTTP client for the Operator sandbox API at 192.168.50.254. */
 class OperatorRepository(private val settings: OperatorSettings) {
+
+  /** Loads prior messages for a thread from GET /api/threads/{id}; unknown threads yield an empty list. */
+  suspend fun fetchThreadMessages(threadId: String): Result<List<StoredMessage>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}", null)
+      val thread = json.optJSONObject("thread") ?: org.json.JSONObject()
+      val messages = thread.optJSONArray("messages") ?: org.json.JSONArray()
+      (0 until messages.length()).mapNotNull { index ->
+        val message = messages.getJSONObject(index)
+        val id = message.optString("id")
+        if (id.isBlank()) null
+        else StoredMessage(id = id, role = message.optString("role"), content = message.optString("content"))
+      }
+    }
+  }
 
   suspend fun fetchSessions(limit: Int = 50): Result<List<Session>> = withContext(Dispatchers.IO) {
     runCatching {
