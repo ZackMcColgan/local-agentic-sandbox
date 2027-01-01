@@ -160,9 +160,14 @@ export function collectGitStatusEvidence(
   maxEntries = MAX_AUTO_EVIDENCE_ENTRIES
 ): GitStatusEvidence {
   const output =
-    typeof statusOutput === "string" && statusOutput.trim() ? statusOutput : runGitStatusPorcelain(repoRoot || "");
+    typeof statusOutput === "string" && statusOutput.trim()
+      ? statusOutput
+      : runGitStatusPorcelain(repoRoot || "");
   const raw = parseGitStatusPaths(output);
-  const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? Math.floor(maxEntries) : MAX_AUTO_EVIDENCE_ENTRIES;
+  const limit =
+    Number.isFinite(maxEntries) && maxEntries > 0
+      ? Math.floor(maxEntries)
+      : MAX_AUTO_EVIDENCE_ENTRIES;
   const paths = normalizeEvidenceList(raw).slice(0, limit);
   return {
     changedFiles: paths,
@@ -178,7 +183,9 @@ export function resolveAutoEvidence(input: EvidenceCompletionInput): {
   autoRegistered: { changedFiles: number; screenshots: number };
 } {
   const providedFiles = normalizeEvidenceList(input.changedFiles as readonly unknown[] | undefined);
-  const providedScreenshots = normalizeEvidenceList(input.screenshots as readonly unknown[] | undefined);
+  const providedScreenshots = normalizeEvidenceList(
+    input.screenshots as readonly unknown[] | undefined
+  );
   const auto =
     input.autoEvidenceFromGitStatus === false
       ? { changedFiles: [] as string[], screenshots: [] as string[], truncated: false }

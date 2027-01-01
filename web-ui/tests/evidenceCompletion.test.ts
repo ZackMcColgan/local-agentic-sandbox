@@ -171,7 +171,10 @@ describe("Evidence completion gate — git status auto-registration", () => {
   });
 
   it("collectGitStatusEvidence returns empty evidence for a clean or non-git repo", () => {
-    const evidence = collectGitStatusEvidence("", path.join(os.tmpdir(), "definitely-not-a-git-root"));
+    const evidence = collectGitStatusEvidence(
+      "",
+      path.join(os.tmpdir(), "definitely-not-a-git-root")
+    );
     assert.deepEqual(evidence.changedFiles, []);
     assert.deepEqual(evidence.screenshots, []);
     assert.equal(evidence.truncated, false);
