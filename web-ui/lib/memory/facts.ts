@@ -34,7 +34,8 @@ export function loadFacts(customPath?: string): MemoryFact[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
-      (f) => f && typeof f.id === "string" && typeof f.key === "string" && typeof f.value === "string"
+      (f) =>
+        f && typeof f.id === "string" && typeof f.key === "string" && typeof f.value === "string"
     );
   } catch {
     return [];
@@ -47,10 +48,13 @@ export function saveFacts(facts: MemoryFact[], customPath?: string): void {
 }
 
 export function upsertFact(key: string, value: string, customPath?: string): MemoryFact[] {
-  if (typeof key !== "string" || !key.trim()) throw new Error("Fact key must be a non-empty string");
+  if (typeof key !== "string" || !key.trim())
+    throw new Error("Fact key must be a non-empty string");
   if (typeof value !== "string") throw new Error("Fact value must be a string");
   if (value.length > MAX_FACT_VALUE_CHARS) {
-    throw new Error(`Fact value exceeds ${MAX_FACT_VALUE_CHARS}-character cap (${value.length} characters)`);
+    throw new Error(
+      `Fact value exceeds ${MAX_FACT_VALUE_CHARS}-character cap (${value.length} characters)`
+    );
   }
   const facts = loadFacts(customPath);
   const existing = facts.find((f) => f.key === key.trim());
