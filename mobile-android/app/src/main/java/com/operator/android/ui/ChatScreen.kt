@@ -1,6 +1,11 @@
 package com.operator.android.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -388,6 +393,14 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   val context = LocalContext.current
   var latestSignal by remember { mutableLongStateOf(0L) }
   var attachToast by remember { mutableStateOf<String?>(null) }
+  val recordAudioPermission =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        viewModel.listenAndSteer()
+      } else {
+        attachToast = "Microphone permission required for voice steering"
+      }
+    }
 
   LaunchedEffect(attachToast) {
     val message = attachToast ?: return@LaunchedEffect
@@ -399,7 +412,15 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onApprove = { viewModel.decide(it, true) },
     onDeny = { viewModel.decide(it, false) },
     onAttach = { attachToast = "File picker coming soon" },
-    onMic = viewModel::listenAndSteer,
+    onMic = {
+      if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+      ) {
+        viewModel.listenAndSteer()
+      } else {
+        recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    },
     onSend = { viewModel.send(it) },
     onSteer = { viewModel.steerDraft(it) },
     onStop = { viewModel.stopTurn() },
