@@ -9,6 +9,12 @@ export interface EvidenceArtifacts {
 export interface EvidenceCompletionInput {
   /** Backward-compatible opt-in gate; defaults to false (off). */
   evidenceRequired?: boolean;
+  /**
+   * False-done guard for code tasks: when set to "code", screenshots and
+   * artifact entries alone no longer satisfy the gate — at least one changed
+   * file (recorded changedFiles or git-status auto-registration) is required.
+   */
+  taskKind?: "code" | "visual" | "other";
   /** Optional assistant/task summary text (for context/diagnostics). */
   claimText?: string;
   /** Changed/created file paths recorded during execution. */
@@ -35,6 +41,8 @@ export interface EvidenceCompletionResult {
   evidenceItems: string[];
   /** How many entries were auto-registered from git status (changed files vs screenshots). */
   autoRegistered?: { changedFiles: number; screenshots: number };
+  /** True when the false-done guard for code tasks fired (changed file missing). */
+  falseDoneGuard?: boolean;
   reason?: string;
 }
 
@@ -230,6 +238,29 @@ export function evaluateEvidenceCompletion(
       evidenceItems: combined,
       autoRegistered,
     };
+  }
+
+  // False-done guard: a code task cannot be marked completed on screenshots or
+  // artifact entries alone — at least one changed file (recorded or
+  // git-status auto-registered) must back the completion claim.
+  if (input.taskKind === "code") {
+    const changedFileEvidence = normalizeEvidenceList([
+      ...autoEvidence.changedFiles,
+      ...(input.evidenceArtifacts?.files || []),
+    ]);
+    if (changedFileEvidence.length === 0) {
+      return {
+        required: true,
+        satisfied: false,
+        status: "needs-evidence",
+        evidenceCount: combined.length,
+        evidenceItems: combined,
+        autoRegistered,
+        falseDoneGuard: true,
+        reason:
+          "Code task completion requires changed files: only screenshots/artifact entries were recorded; no changed files were recorded.",
+      };
+    }
   }
 
   if (combined.length > 0) {
