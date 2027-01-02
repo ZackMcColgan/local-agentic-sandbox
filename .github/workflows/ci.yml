@@ -112,8 +112,20 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
-          set -o pipefail
-          npx c8 --reporter=text --reporter=json-summary --reports-dir=coverage npx tsx --test 'tests/**/*.test.ts' 2>&1 | tee coverage-output.txt
+          set +e
+          npx --yes c8@10.1.3 \
+            --reporter=text \
+            --reporter=json-summary \
+            --reporter=html \
+            --reports-dir=coverage \
+            --include="lib/**/*.ts" \
+            --include="app/api/**/*.ts" \
+            --exclude="**/*.test.ts" \
+            --exclude="tests/**" \
+            npx tsx --test --test-timeout=30000 --test-force-exit 'tests/**/*.test.ts' 2>&1 | tee coverage-output.txt
+          TEST_EXIT=${PIPESTATUS[0]}
+          echo "Coverage test runner exit code: $TEST_EXIT (visibility-only job)"
+          test -f coverage/coverage-summary.json
 
       - name: Build Coverage Summary
         working-directory: web-ui
@@ -129,7 +141,7 @@ jobs:
               print(f'{key}: {pct}%')
             " > coverage-summary.txt
           else
-            echo "Coverage not generated - see coverage-output.txt for vitest errors" > coverage-summary.txt
+            echo "Coverage not generated - see coverage-output.txt for c8/test errors" > coverage-summary.txt
             echo "lines: n/a" >> coverage-summary.txt
             echo "statements: n/a" >> coverage-summary.txt
             echo "functions: n/a" >> coverage-summary.txt
@@ -155,7 +167,7 @@ jobs:
           $SUMMARY
           \`\`\`
           Full HTML report available in the \`coverage-report\` artifact.
-          _Visibility only â€” not a merge gate._"
+          _Visibility only — not a merge gate._"
           gh pr comment ${{ github.event.pull_request.number }} --body "$BODY"
 
   docker-build-and-scout:
