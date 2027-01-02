@@ -15,7 +15,7 @@ describe("POST/GET /api/files 50 MB upload limit and image MIME support", () => 
       Object.defineProperty(oversizedFile, "size", { value: 50 * 1024 * 1024 + 1 });
 
       const fakeReq = {
-        headers: new Headers(),
+        headers: new Headers({ "content-type": "multipart/form-data; boundary=---test" }),
         formData: async () => ({
           get: (key: string) => (key === "file" ? oversizedFile : null),
         }),

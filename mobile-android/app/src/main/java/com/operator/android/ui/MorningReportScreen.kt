@@ -744,12 +744,41 @@ private fun MorningSectionBlock(
       )
     }
     is MarkdownBlock.DiagramBlock -> {
-      DiagramFallbackCard(
+      MermaidOrDiagramCard(
         language = block.language,
         code = block.code,
         diagramType = block.diagramType,
         onOpenFullscreen = onOpenFullscreen
       )
+    }
+    is MarkdownBlock.Callout -> {
+      CalloutCard(type = block.type, title = block.title, body = block.body)
+    }
+    is MarkdownBlock.ChecklistItem -> {
+      ChecklistItemRow(indent = block.indent, checked = block.checked, text = block.text)
+    }
+    is MarkdownBlock.Collapsible -> {
+      CollapsibleCard(
+        summary = block.summary,
+        body = block.body,
+        initiallyOpen = block.initiallyOpen,
+        onOpenFullscreen = onOpenFullscreen
+      )
+    }
+    is MarkdownBlock.ChartBlock -> {
+      RichChartCard(spec = block.spec, rawCode = block.code)
+    }
+    is MarkdownBlock.DiffBlock -> {
+      DiffBlockCard(code = block.code)
+    }
+    is MarkdownBlock.MathBlock -> {
+      MathBlockCard(latex = block.latex)
+    }
+    is MarkdownBlock.LinkPreview -> {
+      LinkPreviewCard(title = block.title, url = block.url, domain = block.domain)
+    }
+    is MarkdownBlock.ImageGallery -> {
+      ImageGalleryCard(images = block.images, onOpenFullscreen = onOpenFullscreen)
     }
     MarkdownBlock.HorizontalRule -> {
       HorizontalDivider(
