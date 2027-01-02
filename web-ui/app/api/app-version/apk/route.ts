@@ -30,6 +30,8 @@ export async function GET() {
     headers: {
       "Content-Type": APK_MIME,
       "Content-Length": String(apk.byteLength),
+      "Content-Disposition": 'attachment; filename="operator-android.apk"',
+      "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
     },
   });

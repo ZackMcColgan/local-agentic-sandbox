@@ -219,6 +219,15 @@ internal fun BrowserLiveModalSheet(
   }
 }
 
+/** Verifies minimum length and JPEG SOI/marker magic bytes before bitmap decoding. */
+internal fun isValidJpegFrame(bytes: ByteArray?): Boolean {
+  if (bytes == null || bytes.size < 4) return false
+  val b0 = bytes[0].toInt() and 0xFF
+  val b1 = bytes[1].toInt() and 0xFF
+  val b2 = bytes[2].toInt() and 0xFF
+  return b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF
+}
+
 /**
  * Stateless OLED dark Browser Live View content (reused by both the live ModalBottomSheet
  * and Roborazzi screenshot tests).
@@ -238,7 +247,8 @@ internal fun BrowserLiveSheetContent(
   onViewportTap: (Int, Int) -> Unit = { _, _ -> },
   onViewportScroll: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
   onSendText: (String) -> Unit = {},
-  onSendSpecialKey: (BrowserSpecialKey) -> Unit = {}
+  onSendSpecialKey: (BrowserSpecialKey) -> Unit = {},
+  initialFullscreen: Boolean = false
 ) {
   val hasPendingApproval = browserApprovals.isNotEmpty()
   val isTakeover = liveState.takeoverActive || liveState.sessionState == BrowserSessionState.OWNER_TAKEOVER
@@ -246,6 +256,7 @@ internal fun BrowserLiveSheetContent(
   val canSendInput = liveState.sessionActive && (isTakeover || isHandoff) && !liveState.privacyBlurred
   var touchMode by remember { mutableStateOf(BrowserTouchMode.TAP) }
   var keyboardDraft by remember { mutableStateOf("") }
+  var isFullscreen by remember(initialFullscreen) { mutableStateOf(initialFullscreen) }
 
   val (statusTitle, dotColor, badgeLabel) = when {
     !liveState.error.isNullOrBlank() -> Triple("Connection interrupted", OperatorPalette.Danger, "ERROR")
@@ -266,10 +277,14 @@ internal fun BrowserLiveSheetContent(
     formatCompactUrl(liveState.url.ifBlank { liveState.handoff?.url })
   }
 
-  val frameBitmap = remember(liveState.frameBytes, liveState.frameSeq) {
-    liveState.frameBytes
-      ?.takeIf { it.isNotEmpty() }
-      ?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+  val frameValid = remember(liveState.frameBytes, liveState.frameSeq) {
+    isValidJpegFrame(liveState.frameBytes)
+  }
+  val frameBitmap = remember(liveState.frameBytes, liveState.frameSeq, frameValid) {
+    if (!frameValid) null
+    else liveState.frameBytes?.let { bytes ->
+      runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    }
   }
   val frameDecodeFailed = liveState.frameBytes != null && liveState.frameBytes.isNotEmpty() && frameBitmap == null
 
@@ -277,10 +292,14 @@ internal fun BrowserLiveSheetContent(
     modifier = modifier
       .fillMaxSize()
       .background(OperatorPalette.Background)
-      .padding(horizontal = 10.dp, vertical = 4.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp)
+      .padding(
+        horizontal = if (isFullscreen) 0.dp else 10.dp,
+        vertical = if (isFullscreen) 0.dp else 4.dp
+      ),
+    verticalArrangement = Arrangement.spacedBy(if (isFullscreen) 0.dp else 8.dp)
   ) {
-    // Compact header row: status dot + title + reconnect + close
+    // Compact header row: status dot + title + fullscreen toggle + reconnect + close
+    if (!isFullscreen) {
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -313,12 +332,16 @@ internal fun BrowserLiveSheetContent(
           )
         }
       }
+      TextButton(onClick = { isFullscreen = true }) {
+        Text("Full", color = OperatorPalette.TextSecondary)
+      }
       TextButton(onClick = onReconnect) {
         Text("Retry", color = OperatorPalette.TextSecondary)
       }
       TextButton(onClick = onClose) {
         Text("Done", color = OperatorPalette.Accent, fontWeight = FontWeight.SemiBold)
       }
+    }
     }
 
     // Live JPEG Viewport Frame — hero full-bleed area like Muse (interactive touch-to-CDP when takeover/handoff is active)
@@ -519,6 +542,28 @@ internal fun BrowserLiveSheetContent(
           }
         }
 
+        // Floating exit button when viewing browser frame full-screen
+        if (isFullscreen) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color.Black.copy(alpha = 0.78f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+            modifier = Modifier
+              .align(Alignment.BottomStart)
+              .padding(10.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .clickable { isFullscreen = false }
+          ) {
+            Text(
+              text = "Exit full",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.TextPrimary,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+          }
+        }
+
         // Floating LIVE / PAUSED / ERROR badge bottom-right inside frame
         if (badgeLabel != null && !liveState.privacyBlurred) {
           Surface(
@@ -553,7 +598,8 @@ internal fun BrowserLiveSheetContent(
       }
     }
 
-    // Compact scrollable bottom dock for controls, approvals & recent actions
+    // Compact scrollable bottom dock for controls, approvals & recent actions (hidden in full-screen frame mode)
+    if (!isFullscreen) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
@@ -672,6 +718,7 @@ internal fun BrowserLiveSheetContent(
     }
 
       Spacer(Modifier.height(4.dp))
+    }
     }
   }
 }
