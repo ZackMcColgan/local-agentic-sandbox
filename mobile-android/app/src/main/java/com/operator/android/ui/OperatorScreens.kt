@@ -55,8 +55,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.operator.android.BuildConfig
 import com.operator.android.PushRegistrationManager
 import com.operator.android.data.AndroidCoarseLocationProvider
@@ -165,6 +168,33 @@ fun ProjectsScreenContent(
   }
 }
 
+/** Normalizes workspace explorer paths so `"."` and `"./"` map cleanly to the root `""`. */
+internal fun normalizeWorkspacePath(raw: String): String {
+  val trimmed = raw.trim().trimEnd('/')
+  return when {
+    trimmed.isEmpty() || trimmed == "." -> ""
+    trimmed.startsWith("./") -> trimmed.removePrefix("./").trimEnd('/')
+    else -> trimmed
+  }
+}
+
+/** Returns the parent directory for a workspace explorer path, or `""` at root. */
+internal fun parentWorkspacePath(raw: String): String {
+  val normalized = normalizeWorkspacePath(raw)
+  return if ('/' in normalized) normalized.substringBeforeLast('/', "") else ""
+}
+
+/** True when Settings reflects a live healthy backend connection (`Reachable`, `READY`, or `connected`). */
+internal fun isSettingsConnected(
+  probeStatus: String?,
+  hostSettings: HostSettingsSummary?,
+  hostRunnerStatus: HostRunnerStatus? = null
+): Boolean =
+  probeStatus.equals("Reachable", ignoreCase = true) ||
+    hostSettings?.runnerState.equals("connected", ignoreCase = true) ||
+    hostSettings?.runnerState.equals("READY", ignoreCase = true) ||
+    hostRunnerStatus?.runnerAvailable == true
+
 /** Stateless Workspace UI used by [WorkspaceScreen] and Roborazzi screenshot tests. */
 @Composable
 fun WorkspaceScreenContent(
@@ -183,6 +213,16 @@ fun WorkspaceScreenContent(
   loading: Boolean = false
 ) {
   val clipboard = LocalClipboardManager.current
+  val normalizedPath = remember(currentPath) { normalizeWorkspacePath(currentPath) }
+  var copied by remember(selectedFile, fileContent) { mutableStateOf(false) }
+
+  LaunchedEffect(copied) {
+    if (copied) {
+      delay(1_500L)
+      copied = false
+    }
+  }
+
   Column(
     Modifier
       .fillMaxSize()
@@ -190,14 +230,14 @@ fun WorkspaceScreenContent(
       .padding(contentPadding)
   ) {
     ScreenHeader("Workspace", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
-    if (currentPath.isNotEmpty() || selectedFile != null) {
+    if (normalizedPath.isNotEmpty() || selectedFile != null) {
       Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = onNavigateUp) {
           Text("Up")
         }
         Spacer(Modifier.width(10.dp))
         Text(
-          selectedFile ?: "/$currentPath",
+          selectedFile ?: "/$normalizedPath",
           style = MaterialTheme.typography.labelMedium,
           color = OperatorPalette.TextSecondary,
           maxLines = 1,
@@ -205,8 +245,16 @@ fun WorkspaceScreenContent(
           modifier = Modifier.weight(1f)
         )
         if (fileContent != null) {
-          TextButton(onClick = { clipboard.setText(AnnotatedString(fileContent)) }) {
-            Text("Copy", color = OperatorPalette.Accent)
+          TextButton(
+            onClick = {
+              clipboard.setText(AnnotatedString(fileContent))
+              copied = true
+            }
+          ) {
+            Text(
+              if (copied) "Copied" else "Copy",
+              color = if (copied) OperatorPalette.TextPrimary else OperatorPalette.Accent
+            )
           }
         }
       }
@@ -321,14 +369,15 @@ fun WorkspaceScreen(
   val scope = rememberCoroutineScope()
 
   fun loadDir(path: String) {
+    val normalizedPath = normalizeWorkspacePath(path)
     selectedFile = null
     filePreview = null
     loading = true
     error = null
     scope.launch {
-      repository.fetchWorkspaceTree(path, depth = 1)
+      repository.fetchWorkspaceTree(normalizedPath, depth = 1)
         .onSuccess {
-          currentPath = path
+          currentPath = normalizedPath
           nodes = it
         }
         .onFailure { error = it.message ?: "Failed to load workspace" }
@@ -369,7 +418,7 @@ fun WorkspaceScreen(
         selectedFile = null
         filePreview = null
       } else {
-        loadDir(currentPath.substringBeforeLast('/', ""))
+        loadDir(parentWorkspacePath(currentPath))
       }
     },
     onSelectNode = { node ->
@@ -453,8 +502,8 @@ fun SettingsScreenContent(
   onSaveLocationLabel: () -> Unit = {},
   onDetectLocation: () -> Unit = {}
 ) {
-  val isConnected = probeStatus.equals("Reachable", ignoreCase = true) ||
-    hostSettings?.runnerState.equals("connected", ignoreCase = true)
+  val isConnected = isSettingsConnected(probeStatus, hostSettings, hostRunnerStatus)
+  var showApiToken by remember { mutableStateOf(false) }
   val connectionBadgeLabel = when {
     isConnected -> "Connected"
     probeStatus.equals("Unreachable", ignoreCase = true) -> "Offline"
@@ -545,11 +594,23 @@ fun SettingsScreenContent(
           border = BorderStroke(1.dp, OperatorPalette.Hairline),
           modifier = Modifier.fillMaxWidth()
         ) {
-          SearchField(
-            value = apiToken,
-            onValueChange = onApiTokenChange,
-            placeholder = "Optional X-Operator-Token"
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            SearchField(
+              value = apiToken,
+              onValueChange = onApiTokenChange,
+              placeholder = "Optional X-Operator-Token",
+              visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+              modifier = Modifier.weight(1f)
+            )
+            if (apiToken.isNotEmpty()) {
+              TextButton(onClick = { showApiToken = !showApiToken }) {
+                Text(if (showApiToken) "Hide" else "Show", color = OperatorPalette.TextSecondary)
+              }
+            }
+          }
         }
         Row(
           Modifier.fillMaxWidth(),

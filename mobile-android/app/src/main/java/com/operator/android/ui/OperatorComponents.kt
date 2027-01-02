@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
@@ -837,13 +838,15 @@ fun SearchField(
   onValueChange: (String) -> Unit,
   placeholder: String,
   modifier: Modifier = Modifier,
-  maxLines: Int = 1
+  maxLines: Int = 1,
+  visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
   BasicTextField(
     value = value,
     onValueChange = onValueChange,
     singleLine = maxLines == 1,
     maxLines = maxLines,
+    visualTransformation = visualTransformation,
     textStyle = MaterialTheme.typography.bodyMedium.copy(color = OperatorPalette.TextPrimary),
     cursorBrush = SolidColor(OperatorPalette.Accent),
     modifier = modifier.heightIn(min = 48.dp),

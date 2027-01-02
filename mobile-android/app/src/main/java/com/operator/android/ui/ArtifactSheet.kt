@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.operator.android.data.MessageDiff
+import kotlinx.coroutines.delay
 
 private val DiffAddBg = Color(0x2110B981)
 private val DiffAddFg = Color(0xFF34D399)
@@ -226,6 +228,13 @@ internal fun ArtifactSheetContent(
 ) {
   val clipboard = LocalClipboardManager.current
   var copied by remember(artifact) { mutableStateOf(false) }
+
+  LaunchedEffect(copied) {
+    if (copied) {
+      delay(1_500L)
+      copied = false
+    }
+  }
 
   Column(
     modifier = modifier

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -1311,15 +1312,17 @@ fun MermaidOrDiagramCard(
       HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
 
       if (showSource) {
-        Text(
-          text = body,
-          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-          color = OperatorPalette.TextPrimary,
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(12.dp)
-        )
+        SelectionContainer {
+          Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .padding(12.dp)
+          )
+        }
       } else {
         Box(
           modifier = Modifier

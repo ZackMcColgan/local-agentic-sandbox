@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -613,15 +614,17 @@ fun SvgRenderCard(
       }
       HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
       if (showCode) {
-        Text(
-          trimmed,
-          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-          color = OperatorPalette.TextPrimary,
-          modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(12.dp)
-        )
+        SelectionContainer {
+          Text(
+            trimmed,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState())
+              .padding(12.dp)
+          )
+        }
       } else {
         Box(
           contentAlignment = Alignment.Center,
@@ -975,15 +978,17 @@ fun DiagramFallbackCard(
         }
       }
       HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
-      Text(
-        body,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        color = OperatorPalette.TextPrimary,
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState())
-          .padding(12.dp)
-      )
+      SelectionContainer {
+        Text(
+          body,
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          color = OperatorPalette.TextPrimary,
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(12.dp)
+        )
+      }
     }
   }
 }
