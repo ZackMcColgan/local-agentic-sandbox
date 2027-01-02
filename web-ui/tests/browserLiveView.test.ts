@@ -1539,4 +1539,75 @@ describe("Browser Live View — Live Chromium End-to-End Acceptance & Performanc
       assert.deepEqual(survivors, []);
     }
   );
+
+  it("preserves complete SSE framing across multi-chunk frame events", async () => {
+    const prevSecret = process.env.HOST_RUNNER_SHARED_SECRET;
+    const prevUrl = process.env.HOST_RUNNER_URL;
+    const prevFetch = globalThis.fetch;
+    process.env.HOST_RUNNER_SHARED_SECRET = TEST_SECRET;
+    process.env.HOST_RUNNER_URL = "http://127.0.0.1:9999";
+
+    const bigPayload = JSON.stringify({
+      seq: 1,
+      mimeType: "image/jpeg",
+      data: "A".repeat(48_000),
+      url: "https://www.amazon.com/s?k=test",
+      title: "Amazon",
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      privacyBlurred: false,
+    });
+    const fullStreamText =
+      `event: frame\ndata: ${bigPayload}\n\n` +
+      `event: state\ndata: ${JSON.stringify({ sessionActive: true, sessionState: "agent_acting" })}\n\n`;
+    const fullBytes = new TextEncoder().encode(fullStreamText);
+    const chunkSize = 4096;
+
+    globalThis.fetch = (async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < fullBytes.length; offset += chunkSize) {
+            controller.enqueue(fullBytes.subarray(offset, offset + chunkSize));
+          }
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }) as typeof fetch;
+
+    try {
+      const token = issueLocalUiSessionToken().token;
+      const res = await getLiveStreamRoute(
+        new Request("http://127.0.0.1:3000/api/host/browser/live/stream?threadId=t-chunk", {
+          headers: { "X-Sandbox-UI-Session": token },
+        })
+      );
+      assert.equal(res.status, 200);
+      const collector = startSseCollector(res);
+      const frameEvt = await collector.waitFor((e) => e.event === "frame");
+      const stateEvt = await collector.waitFor((e) => e.event === "state");
+      await collector.stop();
+      assert.equal(String(frameEvt.data.data || "").length, 48_000);
+      assert.equal(stateEvt.data.sessionActive, true);
+    } finally {
+      globalThis.fetch = prevFetch;
+      process.env.HOST_RUNNER_SHARED_SECRET = prevSecret;
+      process.env.HOST_RUNNER_URL = prevUrl;
+    }
+  });
+
+  it("binds Pi harness browser tool calls to threadId (not per-message runId)", () => {
+    const piWorkerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "..", "host-bridge", "harness", "piWorker.ts"),
+      "utf8"
+    );
+    assert.match(
+      piWorkerSrc,
+      /const\s+ownerKey\s*=\s*cmd\.threadId\s*\|\|\s*cmd\.runId\s*;/,
+      "piWorker must key host-runner browser sessions by threadId so live view matches the thread"
+    );
+  });
 });

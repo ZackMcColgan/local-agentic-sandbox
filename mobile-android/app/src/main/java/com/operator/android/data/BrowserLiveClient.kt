@@ -374,8 +374,9 @@ class BrowserLiveClient(private val settings: OperatorSettings) {
   fun streamLive(
     threadId: String,
     fps: Int = 4,
-    quality: Int = 70,
-    maxWidth: Int = 1280
+    quality: Int = 60,
+    maxWidth: Int = 1024,
+    maxHeight: Int = 640
   ): Flow<BrowserLiveEvent> = flow {
     val tokenResult = ensureSessionToken(forceRefresh = false)
     val token = tokenResult.getOrElse { err ->
@@ -383,7 +384,7 @@ class BrowserLiveClient(private val settings: OperatorSettings) {
       return@flow
     }
     val encodedId = URLEncoder.encode(threadId.ifBlank { "general" }, "UTF-8")
-    val path = "/api/host/browser/live/stream?threadId=$encodedId&fps=$fps&quality=$quality&maxWidth=$maxWidth"
+    val path = "/api/host/browser/live/stream?threadId=$encodedId&fps=$fps&quality=$quality&maxWidth=$maxWidth&maxHeight=$maxHeight"
     val conn = openConnection("GET", path, sessionToken = token)
     try {
       // SSE live streams may sit idle between frames; rely on coroutine cancellation rather than a 60s read timeout.

@@ -13,11 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -155,7 +156,7 @@ internal fun BrowserDockPill(
 }
 
 /**
- * Full-height Material3 modal bottom sheet hosting [BrowserLiveSheetContent].
+ * Near full-screen Material3 modal bottom sheet (Muse-style) hosting [BrowserLiveSheetContent].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -178,8 +179,26 @@ internal fun BrowserLiveModalSheet(
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
-    containerColor = OperatorPalette.Surface,
-    contentColor = OperatorPalette.TextPrimary
+    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    containerColor = OperatorPalette.Background,
+    contentColor = OperatorPalette.TextPrimary,
+    dragHandle = {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(top = 8.dp, bottom = 4.dp),
+        contentAlignment = Alignment.Center
+      ) {
+        Box(
+          modifier = Modifier
+            .width(36.dp)
+            .height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(OperatorPalette.TextSecondary.copy(alpha = 0.45f))
+        )
+      }
+    },
+    modifier = Modifier.fillMaxHeight(0.96f)
   ) {
     BrowserLiveSheetContent(
       liveState = liveState,
@@ -191,6 +210,7 @@ internal fun BrowserLiveModalSheet(
       onApprove = onApprove,
       onReject = onReject,
       onClose = onDismiss,
+      modifier = Modifier.fillMaxSize(),
       onViewportTap = onViewportTap,
       onViewportScroll = onViewportScroll,
       onSendText = onSendText,
@@ -251,24 +271,20 @@ internal fun BrowserLiveSheetContent(
       ?.takeIf { it.isNotEmpty() }
       ?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
   }
-
-  val aspectRatio = remember(liveState.viewportWidth, liveState.viewportHeight) {
-    val w = liveState.viewportWidth.coerceAtLeast(1).toFloat()
-    val h = liveState.viewportHeight.coerceAtLeast(1).toFloat()
-    (w / h).coerceIn(0.6f, 2.2f)
-  }
+  val frameDecodeFailed = liveState.frameBytes != null && liveState.frameBytes.isNotEmpty() && frameBitmap == null
 
   Column(
     modifier = modifier
-      .fillMaxWidth()
-      .background(OperatorPalette.Surface)
-      .verticalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+      .fillMaxSize()
+      .background(OperatorPalette.Background)
+      .padding(horizontal = 10.dp, vertical = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
-    // Header row: status dot + title + reconnect + close
+    // Compact header row: status dot + title + reconnect + close
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -305,56 +321,7 @@ internal fun BrowserLiveSheetContent(
       }
     }
 
-    // Compact URL bar
-    if (compactUrl.display.isNotEmpty()) {
-      Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = OperatorPalette.Background,
-        border = BorderStroke(1.dp, OperatorPalette.Hairline),
-        modifier = Modifier.fillMaxWidth()
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Text(
-            text = if (compactUrl.isHttps) "HTTPS" else "HTTP",
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = FontFamily.Monospace,
-            color = if (compactUrl.isHttps) OperatorPalette.Accent else OperatorPalette.TextSecondary,
-            fontSize = 10.sp
-          )
-          Text(
-            text = compactUrl.display,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            color = OperatorPalette.TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-          )
-          if (badgeLabel != null) {
-            Surface(
-              shape = RoundedCornerShape(6.dp),
-              color = dotColor.copy(alpha = 0.18f),
-              border = BorderStroke(1.dp, dotColor.copy(alpha = 0.5f))
-            ) {
-              Text(
-                text = badgeLabel,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = dotColor,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-              )
-            }
-          }
-        }
-      }
-    }
-
-    // Live JPEG Viewport Frame (interactive touch-to-CDP when takeover/handoff is active)
+    // Live JPEG Viewport Frame — hero full-bleed area like Muse (interactive touch-to-CDP when takeover/handoff is active)
     val viewportInteractionModifier = if (canSendInput) {
       Modifier.pointerInput(touchMode, liveState.viewportWidth, liveState.viewportHeight) {
         if (touchMode == BrowserTouchMode.TAP) {
@@ -393,28 +360,30 @@ internal fun BrowserLiveSheetContent(
     }
 
     Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = OperatorPalette.Background,
+      shape = RoundedCornerShape(16.dp),
+      color = OperatorPalette.Surface,
       border = BorderStroke(
         width = 1.dp,
         color = if (isTakeover) OperatorPalette.Accent else OperatorPalette.Hairline
       ),
       modifier = Modifier
         .fillMaxWidth()
-        .aspectRatio(aspectRatio)
+        .weight(1f, fill = true)
+        .defaultMinSize(minHeight = 320.dp)
     ) {
       Box(
         modifier = Modifier
           .fillMaxSize()
+          .background(Color.Black)
           .then(viewportInteractionModifier),
         contentAlignment = Alignment.Center
       ) {
         when {
           liveState.privacyBlurred -> {
             Column(
-              modifier = Modifier.padding(20.dp),
+              modifier = Modifier.padding(24.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp)
+              verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
               Text(
                 text = "Privacy shield active",
@@ -444,15 +413,31 @@ internal fun BrowserLiveSheetContent(
               modifier = Modifier.fillMaxSize()
             )
           }
+          frameDecodeFailed -> {
+            Column(
+              modifier = Modifier.padding(20.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Text(
+                text = "Unable to decode live frame.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+              )
+              OutlinedButton(onClick = onReconnect) {
+                Text("Reconnect")
+              }
+            }
+          }
           liveState.connecting -> {
             Column(
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp)
+              verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
               CircularProgressIndicator(
                 color = OperatorPalette.Accent,
                 strokeWidth = 2.dp,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(28.dp)
               )
               Text(
                 text = "Connecting to live browser…",
@@ -463,9 +448,9 @@ internal fun BrowserLiveSheetContent(
           }
           !liveState.error.isNullOrBlank() -> {
             Column(
-              modifier = Modifier.padding(16.dp),
+              modifier = Modifier.padding(20.dp),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(8.dp)
+              verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
               Text(
                 text = liveState.error,
@@ -478,15 +463,105 @@ internal fun BrowserLiveSheetContent(
             }
           }
           else -> {
-            Text(
-              text = if (liveState.sessionActive) "Waiting for next frame…" else "No active browser session for this thread.",
-              style = MaterialTheme.typography.bodySmall,
-              color = OperatorPalette.TextSecondary
-            )
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+              if (liveState.sessionActive) {
+                CircularProgressIndicator(
+                  color = OperatorPalette.Accent,
+                  strokeWidth = 2.dp,
+                  modifier = Modifier.size(22.dp)
+                )
+              }
+              Text(
+                text = if (liveState.sessionActive) "Waiting for next frame…" else "No active browser session for this thread.",
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextSecondary
+              )
+            }
+          }
+        }
+
+        // Floating compact URL bar overlaid at top inside the frame (Muse-style)
+        if (compactUrl.display.isNotEmpty() && !liveState.privacyBlurred) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color.Black.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .padding(horizontal = 10.dp, vertical = 10.dp)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              Text(
+                text = if (compactUrl.isHttps) "HTTPS" else "HTTP",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = if (compactUrl.isHttps) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+                fontSize = 10.sp
+              )
+              Text(
+                text = compactUrl.display,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = OperatorPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
+            }
+          }
+        }
+
+        // Floating LIVE / PAUSED / ERROR badge bottom-right inside frame
+        if (badgeLabel != null && !liveState.privacyBlurred) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = Color.Black.copy(alpha = 0.78f),
+            border = BorderStroke(1.dp, dotColor.copy(alpha = 0.65f)),
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(10.dp)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(6.dp)
+                  .clip(CircleShape)
+                  .background(dotColor)
+              )
+              Text(
+                text = badgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = dotColor,
+                fontSize = 10.sp
+              )
+            }
           }
         }
       }
     }
+
+    // Compact scrollable bottom dock for controls, approvals & recent actions
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(max = 260.dp)
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 4.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
 
     // Interactive Mobile Takeover Controls (Tap/Scroll toggle, special keys, keyboard input)
     if (canSendInput) {
@@ -596,7 +671,8 @@ internal fun BrowserLiveSheetContent(
       }
     }
 
-    Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(4.dp))
+    }
   }
 }
 

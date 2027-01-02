@@ -1191,6 +1191,7 @@ export class BrowserManager {
       intentionalClose: false,
     };
 
+    proc.stdin?.on("error", () => {});
     proc.stderr?.on("data", (chunk: Buffer) => {
       session.stderrTail = (session.stderrTail + chunk.toString("utf8")).slice(-4096);
     });
@@ -1231,7 +1232,9 @@ export class BrowserManager {
           const approxBytes = typeof msg.bytes === "number" ? msg.bytes : 0;
           if (
             approxBytes > MAX_SCREENCAST_FRAME_BYTES ||
-            (ownerState && now - ownerState.lastFrameAt < minIntervalMs - 15)
+            (ownerState &&
+              ownerState.framesSent > 0 &&
+              now - ownerState.lastFrameAt < minIntervalMs - 15)
           ) {
             if (ownerState) ownerState.framesDropped += 1;
             continue;

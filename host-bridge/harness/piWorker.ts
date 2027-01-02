@@ -509,7 +509,7 @@ function resolveWorkerToolExecutors(
 
   if (hostRunnerUrl && secret) {
     hasAny = true;
-    const ownerKey = cmd.runId;
+    const ownerKey = cmd.threadId || cmd.runId;
     const call = (tool: string, args: Record<string, unknown>, timeoutMs?: number) =>
       callHostRunnerExecute(hostRunnerUrl, secret, ownerKey, tool, args, timeoutMs);
 

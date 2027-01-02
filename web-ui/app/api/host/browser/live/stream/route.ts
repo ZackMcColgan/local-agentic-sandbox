@@ -75,6 +75,32 @@ export async function GET(req: Request) {
   const reader = upstreamRes.body.getReader();
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  let sseBuffer = "";
+
+  const flushCompleteEvents = (
+    controller: ReadableStreamDefaultController<Uint8Array>
+  ): boolean => {
+    let enqueuedAny = false;
+    while (true) {
+      const boundaryIdx = sseBuffer.indexOf("\n\n");
+      if (boundaryIdx === -1) break;
+      const rawEvent = sseBuffer.slice(0, boundaryIdx + 2);
+      sseBuffer = sseBuffer.slice(boundaryIdx + 2);
+
+      // Backpressure guard: drop ONLY complete `event: frame` messages when downstream
+      // is full — never split a multi-chunk SSE event and corrupt subsequent frames/state.
+      if (
+        controller.desiredSize !== null &&
+        controller.desiredSize <= 0 &&
+        rawEvent.startsWith("event: frame\n")
+      ) {
+        continue;
+      }
+      controller.enqueue(encoder.encode(rawEvent));
+      enqueuedAny = true;
+    }
+    return enqueuedAny;
+  };
 
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -82,22 +108,22 @@ export async function GET(req: Request) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) {
+            sseBuffer += decoder.decode();
+            if (sseBuffer.length > 0) {
+              const tail = sseBuffer;
+              sseBuffer = "";
+              controller.enqueue(encoder.encode(tail));
+            }
             req.signal.removeEventListener("abort", onReqAbort);
             controller.close();
             return;
           }
           if (!value || value.byteLength === 0) continue;
 
-          // Backpressure guard: if downstream consumer is full and chunk is a frame event,
-          // drop the frame chunk rather than stalling state/action delivery.
-          if (controller.desiredSize !== null && controller.desiredSize <= 0) {
-            const preview = decoder.decode(value.subarray(0, Math.min(64, value.byteLength)));
-            if (preview.startsWith("event: frame\n")) {
-              continue;
-            }
+          sseBuffer += decoder.decode(value, { stream: true });
+          if (flushCompleteEvents(controller)) {
+            return;
           }
-          controller.enqueue(value);
-          return;
         }
       } catch {
         req.signal.removeEventListener("abort", onReqAbort);
@@ -114,7 +140,6 @@ export async function GET(req: Request) {
   });
 
   // Zero CORS headers; pure memory pass-through (never persists frames to disk).
-  void encoder;
   return new Response(stream, {
     status: 200,
     headers: {
