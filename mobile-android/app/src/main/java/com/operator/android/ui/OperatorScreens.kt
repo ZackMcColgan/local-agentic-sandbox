@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.BuildConfig
+import com.operator.android.PushRegistrationManager
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.MorningSummary
 import com.operator.android.data.OperatorRepository
@@ -407,7 +409,15 @@ fun SettingsScreenContent(
   installedVersionName: String = BuildConfig.VERSION_NAME,
   installedVersionCode: Int = BuildConfig.VERSION_CODE,
   updateStatusText: String = "Up to date",
-  onCheckForUpdates: () -> Unit = {}
+  onCheckForUpdates: () -> Unit = {},
+  pushEnabled: Boolean = true,
+  pushStatusLabel: String = "No distributor installed (install ntfy)",
+  pushConnected: Boolean = false,
+  pushEndpointPreview: String = "",
+  pushActionFeedback: String? = null,
+  onTogglePushEnabled: (Boolean) -> Unit = {},
+  onRegisterPush: () -> Unit = {},
+  onSendTestPush: () -> Unit = {}
 ) {
   val isConnected = probeStatus.equals("Reachable", ignoreCase = true) ||
     hostSettings?.runnerState.equals("connected", ignoreCase = true)
@@ -627,6 +637,100 @@ fun SettingsScreenContent(
           Text("Check for Updates")
         }
       }
+
+      // Card 4: Push Notifications (UnifiedPush / ntfy)
+      SettingsCard {
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            "Push Notifications (UnifiedPush / ntfy)",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          Surface(
+            shape = RoundedCornerShape(percent = 50),
+            color = OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, OperatorPalette.Hairline)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Box(
+                Modifier
+                  .size(7.dp)
+                  .clip(CircleShape)
+                  .background(
+                    when {
+                      pushConnected -> OperatorPalette.Accent
+                      !pushEnabled -> OperatorPalette.TextSecondary
+                      else -> OperatorPalette.Warn
+                    }
+                  )
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                when {
+                  pushConnected -> "Connected"
+                  !pushEnabled -> "Disabled"
+                  else -> "Setup"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (pushConnected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+              )
+            }
+          }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(
+              "Local-first push alerts",
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary
+            )
+            Text(
+              pushStatusLabel,
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+          Spacer(Modifier.width(12.dp))
+          Switch(checked = pushEnabled, onCheckedChange = onTogglePushEnabled)
+        }
+        if (pushEndpointPreview.isNotBlank()) {
+          Text(
+            pushEndpointPreview,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = OperatorPalette.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+        Row(
+          Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Button(onClick = onRegisterPush, enabled = pushEnabled) {
+            Text("Register Push")
+          }
+          OutlinedButton(onClick = onSendTestPush, enabled = pushEnabled) {
+            Text("Send Test")
+          }
+        }
+        pushActionFeedback?.let { feedback ->
+          Text(
+            feedback,
+            style = MaterialTheme.typography.bodySmall,
+            color = OperatorPalette.Accent
+          )
+        }
+      }
     }
   }
 }
@@ -636,6 +740,7 @@ fun SettingsScreenContent(
 fun SettingsScreen(
   settings: OperatorSettings,
   repository: OperatorRepository,
+  pushRegistrationManager: PushRegistrationManager? = null,
   onOpenDrawer: () -> Unit,
   contentPadding: PaddingValues,
   activeModel: String = "",
@@ -648,6 +753,8 @@ fun SettingsScreen(
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
   var checkTriggered by remember { mutableStateOf(false) }
+  var pushActionFeedback by remember { mutableStateOf<String?>(null) }
+  val pushState = pushRegistrationManager?.state?.collectAsState()?.value
   val scope = rememberCoroutineScope()
 
   fun loadServerSettings() {
@@ -718,6 +825,47 @@ fun SettingsScreen(
     onCheckForUpdates = {
       checkTriggered = true
       onCheckForUpdates()
+    },
+    pushEnabled = pushState?.enabled ?: settings.pushEnabled,
+    pushStatusLabel = pushState?.statusLabel ?: if (settings.pushEnabled) {
+      if (settings.pushEndpoint.isNotBlank()) "Connected via UnifiedPush" else "No distributor installed (install ntfy)"
+    } else {
+      "Disabled"
+    },
+    pushConnected = pushState?.connected ?: (settings.pushEnabled && settings.pushEndpoint.isNotBlank()),
+    pushEndpointPreview = (pushState?.endpoint ?: settings.pushEndpoint).let { ep ->
+      if (ep.length <= 42) ep else "${ep.take(30)}…${ep.takeLast(8)}"
+    },
+    pushActionFeedback = pushActionFeedback,
+    onTogglePushEnabled = { enabled ->
+      pushActionFeedback = null
+      pushRegistrationManager?.setPushEnabled(enabled) ?: run {
+        settings.pushEnabled = enabled
+      }
+    },
+    onRegisterPush = {
+      val started = pushRegistrationManager?.register() ?: false
+      pushActionFeedback = if (started) {
+        "Registration request sent to UnifiedPush distributor"
+      } else {
+        "No UnifiedPush distributor installed (install ntfy)"
+      }
+    },
+    onSendTestPush = {
+      pushActionFeedback = "Sending test push…"
+      scope.launch {
+        repository.sendTestPush()
+          .onSuccess { delivered ->
+            pushActionFeedback = if (delivered > 0) {
+              "Test push delivered ($delivered endpoint${if (delivered == 1) "" else "s"})"
+            } else {
+              "No registered endpoints on server yet"
+            }
+          }
+          .onFailure { err ->
+            pushActionFeedback = "Test push failed: ${err.message}"
+          }
+      }
     },
     contentPadding = contentPadding
   )

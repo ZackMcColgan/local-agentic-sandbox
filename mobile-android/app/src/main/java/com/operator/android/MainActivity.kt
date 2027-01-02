@@ -106,7 +106,8 @@ class MainActivity : ComponentActivity() {
     handleDeepLink(intent)
     setContent {
       OperatorTheme {
-        OperatorShell(chatViewModel, settings, repository)
+        val app = application as OperatorApplication
+        OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager)
       }
     }
   }
@@ -114,9 +115,9 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     val app = application as OperatorApplication
-    BackgroundSyncService.stop(this)
     app.liveSyncManager.setPollInterval(LiveSyncManager.FOREGROUND_POLL_MS)
     app.liveSyncManager.startPolling(LiveSyncManager.FOREGROUND_POLL_MS)
+    app.pushRegistrationManager.registerIfEnabled()
     chatViewModel.startLiveThreadSync()
     chatViewModel.syncNow()
   }
@@ -125,10 +126,7 @@ class MainActivity : ComponentActivity() {
     super.onStop()
     chatViewModel.stopLiveThreadSync()
     val app = application as OperatorApplication
-    val hasActiveRuns = app.liveSyncManager.status.value.activeRuns > 0 || chatViewModel.state.value.busy
-    if (!isChangingConfigurations && (settings.backgroundSyncEnabled || hasActiveRuns)) {
-      runCatching { BackgroundSyncService.start(this) }
-    } else if (!isChangingConfigurations) {
+    if (!isChangingConfigurations) {
       app.liveSyncManager.stopPolling()
     }
   }
@@ -328,7 +326,8 @@ internal fun OperatorShellContent(
 private fun OperatorShell(
   chatViewModel: ChatViewModel,
   settings: OperatorSettings,
-  repository: OperatorRepository
+  repository: OperatorRepository,
+  pushRegistrationManager: PushRegistrationManager
 ) {
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
@@ -382,6 +381,7 @@ private fun OperatorShell(
       OperatorDestination.Settings -> SettingsScreen(
         settings = settings,
         repository = repository,
+        pushRegistrationManager = pushRegistrationManager,
         onOpenDrawer = openDrawer,
         contentPadding = contentPadding,
         activeModel = chatState.model,

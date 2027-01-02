@@ -76,16 +76,13 @@ class LiveSyncAndNotificationsTest {
     assertTrue(events.any { it is SyncNotificationEvent.ThreadNeedsAttention && it.session.id == "t-wait" })
   }
 
-  @Test fun notificationsBuildsBackgroundSyncAndPostsAttentionAlert() {
+  @Test fun notificationsPostsAttentionAlertOnApprovalsChannel() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val shadowApp = Shadows.shadowOf(context as android.app.Application)
     shadowApp.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
 
     val notifications = Notifications(context = context, onApprove = {}, onStop = {})
     notifications.ensureChannels()
-
-    val syncNotif = notifications.buildBackgroundSyncNotification(activeRuns = 2)
-    assertEquals(Notifications.CHANNEL_PROGRESS, syncNotif.channelId)
 
     notifications.attentionNeeded("thread-blocked-1", "Nightly deploy", "blocked")
     Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
@@ -95,13 +92,13 @@ class LiveSyncAndNotificationsTest {
     assertTrue(posted.any { it.channelId == Notifications.CHANNEL_APPROVALS })
   }
 
-  @Test fun backgroundSyncSettingDefaultsTrueAndPersists() {
+  @Test fun pushEnabledSettingDefaultsTrueAndPersists() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val settings = OperatorSettings(context)
-    assertTrue(settings.backgroundSyncEnabled)
-    settings.backgroundSyncEnabled = false
-    assertFalse(settings.backgroundSyncEnabled)
-    settings.backgroundSyncEnabled = true
-    assertTrue(settings.backgroundSyncEnabled)
+    assertTrue(settings.pushEnabled)
+    settings.pushEnabled = false
+    assertFalse(settings.pushEnabled)
+    settings.pushEnabled = true
+    assertTrue(settings.pushEnabled)
   }
 }
