@@ -155,6 +155,7 @@ class ScreenshotTest {
           error = null,
           onRefresh = {},
           onOpen = {},
+          nowMillis = NOW_MILLIS
         )
       }
     }

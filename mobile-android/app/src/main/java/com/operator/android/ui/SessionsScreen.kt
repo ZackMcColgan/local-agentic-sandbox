@@ -97,7 +97,8 @@ fun OperatorDrawer(
   onTempChat: (() -> Unit)? = null,
   selectedDestination: OperatorDestination = OperatorDestination.Chat,
   onSelectDestination: ((OperatorDestination) -> Unit)? = null,
-  navActions: Map<String, () -> Unit> = emptyMap()
+  navActions: Map<String, () -> Unit> = emptyMap(),
+  nowMillis: Long = System.currentTimeMillis()
 ) {
   Column(
     modifier
@@ -218,7 +219,8 @@ fun OperatorDrawer(
         loading = loading,
         error = error,
         onRefresh = onRefresh,
-        onOpen = onOpen
+        onOpen = onOpen,
+        nowMillis = nowMillis
       )
     }
   }
