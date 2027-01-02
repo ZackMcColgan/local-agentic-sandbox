@@ -42,8 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
 
-/** Canonical drawer destinations (Morning and Workspace split; unbuilt rows hidden until wired). */
-val DrawerNavItems = listOf("Chat", "Board", "Morning", "Workspace", "Settings")
+/** Navigation destinations wired in OperatorShell. */
+val DrawerNavItems = OperatorDestination.entries.map { it.label }
 
 /** Recents filter pills; Temp mirrors the server temp-thread id prefix. */
 enum class RecentsFilter { All, Running, Pinned, Temp }
@@ -94,7 +94,11 @@ fun OperatorDrawer(
   onOpen: (Session) -> Unit,
   modifier: Modifier = Modifier,
   onNewChat: () -> Unit = {},
-  navActions: Map<String, () -> Unit> = emptyMap()
+  onTempChat: (() -> Unit)? = null,
+  selectedDestination: OperatorDestination = OperatorDestination.Chat,
+  onSelectDestination: ((OperatorDestination) -> Unit)? = null,
+  navActions: Map<String, () -> Unit> = emptyMap(),
+  nowMillis: Long = System.currentTimeMillis()
 ) {
   Column(
     modifier
@@ -121,33 +125,92 @@ fun OperatorDrawer(
           .background(OperatorPalette.Accent)
       )
     }
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = OperatorPalette.AccentSoft,
-      border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp)
-        .defaultMinSize(minHeight = 48.dp)
-        .clickable { onNewChat() }
-    ) {
-      Box(
-        contentAlignment = Alignment.CenterStart,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+    if (onTempChat != null) {
+      Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        Text(
-          "+ New chat",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = OperatorPalette.Accent
-        )
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = OperatorPalette.AccentSoft,
+          border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onNewChat() }
+        ) {
+          Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+          ) {
+            Text(
+              "+ New chat",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.Accent
+            )
+          }
+        }
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = OperatorPalette.SurfaceHigh,
+          border = BorderStroke(1.dp, OperatorPalette.Hairline),
+          modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onTempChat() }
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+          ) {
+            Text(
+              "Temp",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.Warn
+            )
+          }
+        }
+      }
+    } else {
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = OperatorPalette.AccentSoft,
+        border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp)
+          .defaultMinSize(minHeight = 48.dp)
+          .clickable { onNewChat() }
+      ) {
+        Box(
+          contentAlignment = Alignment.CenterStart,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+          Text(
+            "+ New chat",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.Accent
+          )
+        }
       }
     }
-    // Render only destinations backed by a real action (hide unbuilt / no-op rows).
-    DrawerNavItems.forEach { label ->
-      val action = navActions[label]
-      if (action != null) {
-        DrawerNavRow(label = label, onClick = action)
+    if (onSelectDestination != null) {
+      OperatorDestination.entries.forEach { dest ->
+        DrawerNavRow(
+          label = dest.label,
+          selected = dest == selectedDestination,
+          onClick = { onSelectDestination(dest) }
+        )
+      }
+    } else {
+      // Render only destinations backed by a real action (hide unbuilt / no-op rows).
+      DrawerNavItems.forEach { label ->
+        val action = navActions[label]
+        if (action != null) {
+          DrawerNavRow(label = label, selected = false, onClick = action)
+        }
       }
     }
     Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -156,7 +219,8 @@ fun OperatorDrawer(
         loading = loading,
         error = error,
         onRefresh = onRefresh,
-        onOpen = onOpen
+        onOpen = onOpen,
+        nowMillis = nowMillis
       )
     }
   }
@@ -164,7 +228,7 @@ fun OperatorDrawer(
 
 /** A single wired drawer navigation row with a 48dp minimum touch target. */
 @Composable
-private fun DrawerNavRow(label: String, onClick: () -> Unit) {
+private fun DrawerNavRow(label: String, selected: Boolean = false, onClick: () -> Unit) {
   Row(
     Modifier
       .fillMaxWidth()
@@ -173,7 +237,11 @@ private fun DrawerNavRow(label: String, onClick: () -> Unit) {
       .padding(horizontal = 20.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    Text(label, style = MaterialTheme.typography.bodyLarge, color = OperatorPalette.TextPrimary)
+    Text(
+      label,
+      style = MaterialTheme.typography.bodyLarge,
+      color = if (selected) OperatorPalette.Accent else OperatorPalette.TextPrimary
+    )
   }
 }
 

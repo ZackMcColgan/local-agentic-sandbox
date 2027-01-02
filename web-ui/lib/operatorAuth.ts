@@ -21,8 +21,9 @@ function extractRequestToken(req: Request): string | null {
 }
 
 /**
- * Verifies token authentication for sensitive host routes (/api/host/approvals,
- * mutating /api/host/browser, /api/settings/host).
+ * Verifies token authentication for sensitive host and upload routes
+ * (/api/host/approvals, mutating /api/host/browser, /api/settings/host,
+ * POST /api/files).
  *
  * When OPERATOR_API_TOKEN is configured, requests MUST supply a matching
  * X-Operator-Token or Authorization: Bearer token. Fails closed with HTTP 401

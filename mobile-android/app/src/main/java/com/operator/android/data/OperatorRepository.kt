@@ -210,6 +210,55 @@ data class StoredMessage(
   val content: String
 )
 
+/** Board item from GET /api/board. */
+data class BoardItem(
+  val id: String,
+  val key: String,
+  val title: String,
+  val status: String,
+  val brief: String
+)
+
+/** Overnight morning report summary from GET /api/morning-report. */
+data class MorningSummary(
+  val totalTasks: Int,
+  val completed: Int,
+  val failed: Int,
+  val active: Int,
+  val summaryText: String
+)
+
+/** Project entry from GET /api/projects. */
+data class ProjectInfo(
+  val id: String,
+  val name: String,
+  val rootPath: String,
+  val baseBranch: String,
+  val allowlisted: Boolean
+)
+
+/** Workspace explorer tree entry from GET /api/explorer/tree. */
+data class WorkspaceNode(
+  val name: String,
+  val path: String,
+  val isDirectory: Boolean
+)
+
+/** Host settings snapshot from GET/POST /api/settings/host. */
+data class HostSettingsSummary(
+  val hostAccessEnabled: Boolean,
+  val browserEnabled: Boolean,
+  val browserHeadedDefault: Boolean,
+  val runnerState: String
+)
+
+/** Uploaded file metadata returned by POST /api/files. */
+data class UploadedFile(
+  val name: String,
+  val path: String,
+  val size: Long
+)
+
 /** HTTP client for the Operator sandbox API at 192.168.50.254. */
 class OperatorRepository(private val settings: OperatorSettings) {
 
@@ -366,6 +415,161 @@ class OperatorRepository(private val settings: OperatorSettings) {
       val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
       openJson("POST", path, JSONObject().put("action", "stop").toString())
       Unit
+    }
+  }
+
+  /** Loads board items from GET /api/board. */
+  suspend fun fetchBoard(): Result<List<BoardItem>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/board", null)
+      val arr = json.optJSONArray("items") ?: org.json.JSONArray()
+      (0 until arr.length()).map { i ->
+        val obj = arr.getJSONObject(i)
+        BoardItem(
+          id = obj.optString("id"),
+          key = obj.optString("key"),
+          title = obj.optString("title"),
+          status = obj.optString("status"),
+          brief = obj.optString("brief")
+        )
+      }
+    }
+  }
+
+  /** Loads overnight morning report from GET /api/morning-report. */
+  suspend fun fetchMorningReport(): Result<MorningSummary> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/morning-report", null)
+      val overnight = json.optJSONObject("overnightReport") ?: JSONObject()
+      val summary = overnight.optJSONObject("summary") ?: overnight
+      MorningSummary(
+        totalTasks = summary.optInt("totalTasks", overnight.optInt("total", 0)),
+        completed = summary.optInt("completed", 0),
+        failed = summary.optInt("failed", 0),
+        active = summary.optInt("active", summary.optInt("inProgress", 0)),
+        summaryText = overnight.optString("markdown")
+          .ifBlank { overnight.optString("headline") }
+          .ifBlank { "No overnight tasks recorded yet." }
+      )
+    }
+  }
+
+  /** Loads registered projects from GET /api/projects. */
+  suspend fun fetchProjects(): Result<List<ProjectInfo>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/projects", null)
+      val arr = json.optJSONArray("projects") ?: org.json.JSONArray()
+      (0 until arr.length()).map { i ->
+        val obj = arr.getJSONObject(i)
+        ProjectInfo(
+          id = obj.optString("id"),
+          name = obj.optString("name"),
+          rootPath = obj.optString("root_path").ifBlank { obj.optString("rootPath") },
+          baseBranch = obj.optString("base_branch").ifBlank { obj.optString("baseBranch", "main") },
+          allowlisted = obj.optInt("allowlisted", 0) == 1 || obj.optBoolean("allowlisted", false)
+        )
+      }
+    }
+  }
+
+  /** Lists workspace directory entries from GET /api/explorer/tree. */
+  suspend fun fetchWorkspaceTree(relPath: String = ""): Result<List<WorkspaceNode>> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val query = if (relPath.isBlank()) "" else "?path=${java.net.URLEncoder.encode(relPath, "UTF-8")}"
+        val json = openJson("GET", "/api/explorer/tree$query", null)
+        val tree = json.optJSONObject("tree") ?: JSONObject()
+        val children = tree.optJSONArray("children") ?: org.json.JSONArray()
+        (0 until children.length()).map { i ->
+          val node = children.getJSONObject(i)
+          WorkspaceNode(
+            name = node.optString("name"),
+            path = node.optString("path"),
+            isDirectory = node.optString("type") == "directory" || node.optBoolean("isDirectory", false)
+          )
+        }
+      }
+    }
+
+  /** Reads a workspace file preview from GET /api/explorer/read. */
+  suspend fun fetchWorkspaceFile(relPath: String): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val query = "?path=${java.net.URLEncoder.encode(relPath, "UTF-8")}"
+      val json = openJson("GET", "/api/explorer/read$query", null)
+      json.optString("content")
+    }
+  }
+
+  /** Loads server host settings from GET /api/settings/host. */
+  suspend fun fetchHostSettings(): Result<HostSettingsSummary> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("GET", "/api/settings/host", null)
+      HostSettingsSummary(
+        hostAccessEnabled = json.optBoolean("hostAccessEnabled", false),
+        browserEnabled = json.optBoolean("browserEnabled", false),
+        browserHeadedDefault = json.optBoolean("browserHeadedDefault", false),
+        runnerState = json.optString("runnerState", "unknown")
+      )
+    }
+  }
+
+  /** Updates server host settings via POST /api/settings/host. */
+  suspend fun updateHostSettings(
+    hostAccessEnabled: Boolean? = null,
+    browserEnabled: Boolean? = null
+  ): Result<HostSettingsSummary> = withContext(Dispatchers.IO) {
+    runCatching {
+      val body = JSONObject()
+      if (hostAccessEnabled != null) body.put("hostAccessEnabled", hostAccessEnabled)
+      if (browserEnabled != null) body.put("browserEnabled", browserEnabled)
+      val json = openJson("POST", "/api/settings/host", body.toString())
+      HostSettingsSummary(
+        hostAccessEnabled = json.optBoolean("hostAccessEnabled", false),
+        browserEnabled = json.optBoolean("browserEnabled", false),
+        browserHeadedDefault = json.optBoolean("browserHeadedDefault", false),
+        runnerState = json.optString("runnerState", "updated")
+      )
+    }
+  }
+
+  /** Multipart file upload to POST /api/files. */
+  suspend fun uploadFile(
+    filename: String,
+    mimeType: String,
+    bytes: ByteArray
+  ): Result<UploadedFile> = withContext(Dispatchers.IO) {
+    runCatching {
+      val boundary = "----OperatorBoundary${System.currentTimeMillis()}"
+      val connection = connect("POST", "/api/files")
+      connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+      connection.doOutput = true
+      try {
+        connection.outputStream.use { out ->
+          val header = buildString {
+            append("--$boundary\r\n")
+            append("Content-Disposition: form-data; name=\"file\"; filename=\"$filename\"\r\n")
+            append("Content-Type: ${mimeType.ifBlank { "application/octet-stream" }}\r\n\r\n")
+          }
+          out.write(header.toByteArray(Charsets.UTF_8))
+          out.write(bytes)
+          out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+          out.flush()
+        }
+        val status = connection.responseCode
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
+        if (status !in 200..299) {
+          throw IllegalStateException("Upload HTTP $status: ${text.take(120)}")
+        }
+        val json = JSONObject(text)
+        UploadedFile(
+          name = json.optString("name", filename),
+          path = json.optString("path"),
+          size = json.optLong("size", bytes.size.toLong())
+        )
+      } finally {
+        connection.disconnect()
+      }
     }
   }
 

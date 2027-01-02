@@ -46,6 +46,10 @@ data class ChatUiState(
   val browserMessage: String? = null,
   val browserActive: Boolean = false,
   val browserHandoffId: String? = null,
+  /** True when the active thread is an ephemeral temp-* session. */
+  val isTemporary: Boolean = false,
+  /** Uploaded attachment paths queued for the next message. */
+  val attachedFiles: List<String> = emptyList(),
   /** Slice 3: true while the voice-steer mic is transcribing. */
   val listening: Boolean = false,
   /** Server-reported active model shown in the header pill; blank hides the pill. */
@@ -249,9 +253,49 @@ class ChatViewModel(
         tokenParts = emptyList(),
         contextTokens = null,
         approvals = emptyList(),
+        attachedFiles = emptyList(),
+        isTemporary = false,
         busy = false,
         error = null
       )
+    }
+  }
+
+  /** Starts an ephemeral temporary chat using the server temp- thread id prefix. */
+  fun startTemporaryChat() {
+    hasOpenedThread = true
+    threadId = "temp-operator-android-${UUID.randomUUID()}"
+    _state.update {
+      it.copy(
+        messages = emptyList(),
+        thoughts = emptyList(),
+        toolPhases = emptyList(),
+        tokenParts = emptyList(),
+        contextTokens = null,
+        approvals = emptyList(),
+        attachedFiles = emptyList(),
+        isTemporary = true,
+        busy = false,
+        error = null
+      )
+    }
+  }
+
+  /** Uploads a picked file via multipart POST /api/files and queues its path for the next turn. */
+  fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
+    viewModelScope.launch {
+      repository.uploadFile(filename, mimeType, bytes)
+        .onSuccess { uploaded ->
+          _state.update { current ->
+            current.copy(
+              attachedFiles = current.attachedFiles + uploaded.path,
+              error = null
+            )
+          }
+        }
+        .onFailure { failure ->
+          _state.update { it.copy(error = "Upload failed: ${failure.message}") }
+        }
     }
   }
 
@@ -346,24 +390,32 @@ class ChatViewModel(
 
   fun send(text: String) {
     val trimmed = text.trim()
-    if (trimmed.isEmpty() || _state.value.busy) return
+    val attachments = _state.value.attachedFiles
+    val outbound = if (attachments.isEmpty()) {
+      trimmed
+    } else {
+      val refs = attachments.joinToString("\n") { "[Attached file: $it]" }
+      if (trimmed.isEmpty()) refs else "$refs\n\n$trimmed"
+    }
+    if (outbound.isEmpty() || _state.value.busy) return
     hasOpenedThread = true
     _state.update { current ->
       current.copy(
         busy = true,
         error = null,
+        attachedFiles = emptyList(),
         thoughts = emptyList(),
         toolPhases = emptyList(),
         tokenParts = emptyList(),
         contextTokens = null,
         messages = current.messages +
-          ChatBubble(id = "u-${current.messages.size}", role = "user", content = trimmed) +
+          ChatBubble(id = "u-${current.messages.size}", role = "user", content = outbound) +
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
       )
     }
     notifiers?.progressStarted(threadId)
     viewModelScope.launch {
-      repository.streamChat(threadId, trimmed).collect { event ->
+      repository.streamChat(threadId, outbound).collect { event ->
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
           is ChatEvent.Token -> notifiers?.progressUpdated(threadId, event.text)

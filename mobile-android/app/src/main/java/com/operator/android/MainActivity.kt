@@ -47,20 +47,26 @@ import com.operator.android.data.OperatorSettings
 import com.operator.android.data.Session
 import com.operator.android.data.VoiceSteer
 import com.operator.android.ui.ApprovalUi
+import com.operator.android.ui.BoardScreen
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
+import com.operator.android.ui.MorningScreen
+import com.operator.android.ui.OperatorDestination
 import com.operator.android.ui.OperatorDrawer
 import com.operator.android.ui.OperatorPalette
 import com.operator.android.ui.OperatorTheme
 import com.operator.android.ui.PhasedChatContent
 import com.operator.android.ui.PhasedUiState
+import com.operator.android.ui.ProjectsScreen
+import com.operator.android.ui.SettingsScreen
+import com.operator.android.ui.WorkspaceScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private val settings: OperatorSettings by lazy { OperatorSettings(applicationContext) }
+  private val repository: OperatorRepository by lazy { OperatorRepository(settings) }
   private val chatViewModel: ChatViewModel by viewModels {
     val app = application as OperatorApplication
-    val repository = OperatorRepository(settings)
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
     ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
@@ -92,7 +98,7 @@ class MainActivity : ComponentActivity() {
     handleDeepLink(intent)
     setContent {
       OperatorTheme {
-        OperatorShell(chatViewModel, settings)
+        OperatorShell(chatViewModel, settings, repository)
       }
     }
   }
@@ -153,6 +159,9 @@ internal fun OperatorShellFrame(
   onRefreshSessions: () -> Unit,
   onOpenSession: (Session) -> Unit,
   onNewChat: () -> Unit,
+  onTempChat: (() -> Unit)? = null,
+  selectedDestination: OperatorDestination = OperatorDestination.Chat,
+  onSelectDestination: ((OperatorDestination) -> Unit)? = null,
   navActions: Map<String, () -> Unit> = emptyMap(),
   contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
   initialDrawerValue: DrawerValue = DrawerValue.Closed,
@@ -189,6 +198,19 @@ internal fun OperatorShellFrame(
           onNewChat = {
             onNewChat()
             scope.launch { drawerState.close() }
+          },
+          onTempChat = onTempChat?.let { handler ->
+            {
+              handler()
+              scope.launch { drawerState.close() }
+            }
+          },
+          selectedDestination = selectedDestination,
+          onSelectDestination = onSelectDestination?.let { handler ->
+            { next ->
+              handler(next)
+              scope.launch { drawerState.close() }
+            }
           },
           navActions = resolvedNavActions
         )
@@ -256,11 +278,15 @@ internal fun OperatorShellContent(
 }
 
 @Composable
-private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettings) {
+private fun OperatorShell(
+  chatViewModel: ChatViewModel,
+  settings: OperatorSettings,
+  repository: OperatorRepository
+) {
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
   val chatState by chatViewModel.state.collectAsState()
-  var showSettingsDialog by remember { mutableStateOf(false) }
+  var destination by remember { mutableStateOf(OperatorDestination.Chat) }
 
   LaunchedEffect(Unit) {
     chatViewModel.loadSessions(autoOpenLatest = true)
@@ -273,28 +299,33 @@ private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettin
     sessionsLoading = sessionsLoading,
     error = chatState.error,
     onRefreshSessions = { chatViewModel.loadSessions() },
-    onOpenSession = { session -> chatViewModel.openSession(session.id) },
-    onNewChat = { chatViewModel.startNewChat() },
-    navActions = mapOf("Settings" to { showSettingsDialog = true })
-  ) { contentPadding, onOpenDrawer ->
-    ChatScreen(
-      chatViewModel,
-      onOpenDrawer = onOpenDrawer,
-      contentPadding = contentPadding
-    )
-  }
-
-  if (showSettingsDialog) {
-    OperatorSettingsDialog(
-      initialBaseUrl = settings.baseUrl,
-      initialApiToken = settings.apiToken,
-      onDismiss = { showSettingsDialog = false },
-      onSave = { baseUrl, apiToken ->
-        settings.baseUrl = baseUrl
-        settings.apiToken = apiToken
-        showSettingsDialog = false
-      }
-    )
+    onOpenSession = { session ->
+      chatViewModel.openSession(session.id)
+      destination = OperatorDestination.Chat
+    },
+    onNewChat = {
+      chatViewModel.startNewChat()
+      destination = OperatorDestination.Chat
+    },
+    onTempChat = {
+      chatViewModel.startTemporaryChat()
+      destination = OperatorDestination.Chat
+    },
+    selectedDestination = destination,
+    onSelectDestination = { destination = it }
+  ) { contentPadding, openDrawer ->
+    when (destination) {
+      OperatorDestination.Chat -> ChatScreen(
+        chatViewModel,
+        onOpenDrawer = openDrawer,
+        contentPadding = contentPadding
+      )
+      OperatorDestination.Board -> BoardScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Morning -> MorningScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Projects -> ProjectsScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Workspace -> WorkspaceScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Settings -> SettingsScreen(settings, repository, openDrawer, contentPadding)
+    }
   }
 }
 
