@@ -149,6 +149,7 @@ describe("CHAT-STEER — mid-turn steering mailbox (behavioral)", () => {
     });
 
     after(() => {
+      fakeServer.closeAllConnections?.();
       fakeServer.close();
       process.env.LLM_BASE_URL = prevLlmUrl;
     });
