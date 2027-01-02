@@ -54,6 +54,7 @@ import {
   normalizeUsageForClient,
 } from "@/lib/chat/piToolCallBridge";
 import { cleanResidualToolTags } from "@/lib/toolParser";
+import { buildConversationMessagesFromThread } from "@/lib/chat/threadHistory";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
 
 const getLlmBaseUrl = () =>
@@ -225,6 +226,7 @@ export async function POST(req: NextRequest) {
     const threadsDir = resolveThreadsDir();
     const threadStore = new ThreadStore(threadsDir);
     let threadData: ChatThreadData | null = null;
+    let priorStoredMessages: NonNullable<ChatThreadData["messages"]> = [];
     const hostSettings = getHostSettings();
     let threadHostAccess = hostSettings.hostAccessEnabled;
 
@@ -274,6 +276,9 @@ export async function POST(req: NextRequest) {
       markTurnActive(persistThreadId);
       registeredThreadId = persistThreadId;
       registeredThreadsDir = threadsDir;
+
+      // Capture stored thread messages before seeding the empty streaming placeholder.
+      priorStoredMessages = threadData?.messages ? [...threadData.messages] : [];
 
       // Seed initial streaming assistant message immediately so GET /api/threads/[id]
       // never sees a hole while the turn prepares tools/reasoning
@@ -593,24 +598,16 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
           let finalRunId = job.id;
           let finalResultStatus: "finished" | "blocked" | "budget_exhausted" = "finished";
 
-          const piMessages: Array<{ role: string; content: string }> = [
-            { role: "system", content: SYSTEM_PROMPT + effortDirective },
-            ...typedMessages
-              .filter(
-                (m) =>
-                  typeof m.content === "string" && (m.role === "user" || m.role === "assistant")
-              )
-              .map((m) => ({ role: m.role, content: m.content as string })),
-          ];
-          if (docContexts.length > 0) {
-            const lastIdx = piMessages.length - 1;
-            if (lastIdx >= 0 && piMessages[lastIdx].role === "user") {
-              piMessages[lastIdx] = {
-                role: "user",
-                content: piMessages[lastIdx].content + docContexts.join(""),
-              };
-            }
-          }
+          const piMessages: Array<{ role: string; content: string }> =
+            buildConversationMessagesFromThread({
+              systemPrompt: SYSTEM_PROMPT + effortDirective,
+              incomingMessages: typedMessages,
+              storedMessages: priorStoredMessages,
+              compactionSummary: threadData?.compaction?.summary,
+              currentUserMessageId: userMessageId,
+              currentAssistantMessageId: assistantMessageId,
+              docContexts,
+            });
 
           const buildSnapshotSegments = (roundNum: number, roundThought: string) => {
             if (!roundThought.trim()) {
