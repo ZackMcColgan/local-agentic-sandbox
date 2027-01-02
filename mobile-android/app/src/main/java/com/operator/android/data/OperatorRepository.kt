@@ -893,10 +893,17 @@ class OperatorRepository(private val settings: OperatorSettings) {
       val summary = overnight.optJSONObject("summary") ?: overnight
       MorningSummary(
         totalTasks = summary.optInt("totalTasks", overnight.optInt("total", 0)),
-        completed = summary.optInt("completed", 0),
-        failed = summary.optInt("failed", 0),
-        active = summary.optInt("active", summary.optInt("inProgress", 0)),
-        summaryText = overnight.optString("markdown")
+        completed = summary.optInt("completedCount", summary.optInt("completed", 0)),
+        failed = summary.optInt("failedCount", summary.optInt("failed", 0)),
+        active = summary.optInt(
+          "activeCount",
+          summary.optInt(
+            "parkedCount",
+            summary.optInt("active", summary.optInt("inProgress", 0))
+          )
+        ),
+        summaryText = overnight.optString("summaryMarkdown")
+          .ifBlank { overnight.optString("markdown") }
           .ifBlank { overnight.optString("headline") }
           .ifBlank { "No overnight tasks recorded yet." }
       )
@@ -1008,7 +1015,7 @@ class OperatorRepository(private val settings: OperatorSettings) {
         val stream = if (status in 200..299) connection.inputStream else connection.errorStream
         val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
         if (status !in 200..299) {
-          throw IllegalStateException("Upload HTTP $status: ${text.take(120)}")
+          throw IllegalStateException(formatUploadError(status, text))
         }
         val json = JSONObject(text)
         UploadedFile(
@@ -1065,20 +1072,30 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }.flowOn(Dispatchers.IO)
 
-  private fun openJson(method: String, path: String, body: String?): JSONObject {
+  internal fun openRawText(method: String, path: String, body: String? = null): String {
     val connection = connect(method, path)
     if (body != null) {
+      connection.setRequestProperty("Content-Type", "application/json")
       connection.doOutput = true
       connection.getOutputStream().bufferedWriter().use { it.write(body) }
     }
-    val status = connection.responseCode
-    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-    val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
-    if (status !in 200..299) {
-      val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
-      throw IllegalStateException("HTTP $status: ${msg.ifBlank { text.take(120) }}")
+    try {
+      val status = connection.responseCode
+      val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+      val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
+      if (status !in 200..299) {
+        val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+        throw IllegalStateException("HTTP $status: ${msg.ifBlank { text.take(120) }}")
+      }
+      return text
+    } finally {
+      connection.disconnect()
     }
-    return JSONObject(text)
+  }
+
+  internal fun openJson(method: String, path: String, body: String?): JSONObject {
+    val text = openRawText(method, path, body).trim()
+    return if (text.isEmpty()) JSONObject() else JSONObject(text)
   }
 
   /** Returns the configured operator API token, or blank when unset. */

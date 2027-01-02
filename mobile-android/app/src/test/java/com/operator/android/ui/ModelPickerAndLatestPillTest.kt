@@ -196,6 +196,38 @@ class ModelPickerAndLatestPillTest {
   }
 
   @Test
+  fun tallLastAssistantMessageLandsAtTrueBottomWithLatestPillHidden() {
+    val tallReply = (1..60).joinToString("\n\n") { i ->
+      "Paragraph $i: Detailed analysis of the system state, tool outputs, and verification steps."
+    }
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = PhasedUiState(
+            messages = listOf(
+              ChatBubble(id = "u-1", role = "user", content = "Give me a full report"),
+              ChatBubble(id = "a-1", role = "assistant", content = tallReply)
+            ),
+            model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+            reasoningEffort = "xhigh"
+          ),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          showLatest = false
+        )
+      }
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("↓ Latest").assertDoesNotExist()
+  }
+
+  @Test
   fun tappingCompactPillOpensModelAndThinkingSheet() {
     var pickedModel = ""
     var pickedEffort = ""

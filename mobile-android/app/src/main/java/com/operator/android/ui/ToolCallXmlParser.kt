@@ -9,19 +9,33 @@ data class ParsedToolXml(
   val toolPhases: List<ToolPhase>
 )
 
-private val FUNC_XML_REGEX =
-  Regex("""<function(?:=|\s+name=)["']?([A-Za-z0-9_.-]+)["']?\s*>([\s\S]*?)</function>""", RegexOption.IGNORE_CASE)
+private val XML_CALL_REGEX =
+  Regex(
+    """<((?:antml:)?(?:invoke|function))(?:\s+name=|=)["']?([A-Za-z0-9_.-]+)["']?[^>]*>([\s\S]*?)</\1>""",
+    RegexOption.IGNORE_CASE
+  )
 private val PARAM_XML_REGEX =
-  Regex("""<parameter(?:=|\s+name=)["']?([A-Za-z0-9_.-]+)["']?\s*>([\s\S]*?)</parameter>""", RegexOption.IGNORE_CASE)
+  Regex(
+    """<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)["']?([A-Za-z0-9_.-]+)["']?[^>]*>([\s\S]*?)</\1>""",
+    RegexOption.IGNORE_CASE
+  )
 private val TOOL_CALL_BLOCK_REGEX =
   Regex("""<tool_call\b[^>]*>([\s\S]*?)</tool_call>""", RegexOption.IGNORE_CASE)
+private val FUNCTION_CALLS_BLOCK_REGEX =
+  Regex("""<((?:antml:)?function_calls)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+private val IM_START_CALLS_REGEX =
+  Regex("""<\|im_start\|>function_calls>[\s\S]*?(?:</(?:antml:)?(?:function_calls|invoke)>|$)""", RegexOption.IGNORE_CASE)
 private val UNCLOSED_TOOL_TAG_REGEX =
-  Regex("""<(?:tool_call|function=|parameter=)[\s\S]*$""", RegexOption.IGNORE_CASE)
+  Regex(
+    """<(?:tool_call\b|(?:antml:)?function_calls\b|(?:antml:)?(?:invoke|function|parameter|param|arg)(?:\s+name=|=))[\s\S]*$""",
+    RegexOption.IGNORE_CASE
+  )
 private val RESIDUAL_TAG_REGEX =
-  Regex("""</?(?:tool_call|function|parameter)[^>]*>""", RegexOption.IGNORE_CASE)
+  Regex("""</?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>""", RegexOption.IGNORE_CASE)
 
 /**
- * Extracts structured [ToolPhase] entries from raw Qwen XML (`<tool_call><function=...>`)
+ * Extracts structured [ToolPhase] entries from raw XML (`<invoke name=...>`,
+ * `<function=...>`, `<function name=...>`, `<function_calls>`, `<tool_call>`)
  * or JSON `<tool_call>{...}</tool_call>` blocks and strips all tool-call markup (including
  * incomplete trailing tags while streaming) so raw XML never leaks into assistant prose.
  */
@@ -30,16 +44,27 @@ fun parseAndStripToolCallXml(raw: String, markDone: Boolean = true): ParsedToolX
 
   val phases = mutableListOf<ToolPhase>()
 
-  // 1. Qwen XML: <function=NAME><parameter=KEY>VALUE</parameter></function>
-  for (match in FUNC_XML_REGEX.findAll(raw)) {
-    val toolName = match.groupValues[1].trim()
-    val body = match.groupValues[2]
+  // 1. XML invocation syntax: <invoke name="NAME">...</invoke>, <function=NAME>...</function>, etc.
+  for (match in XML_CALL_REGEX.findAll(raw)) {
+    val toolName = match.groupValues[2].trim()
+    val body = match.groupValues[3]
     val params = linkedMapOf<String, String>()
     for (pMatch in PARAM_XML_REGEX.findAll(body)) {
-      val key = pMatch.groupValues[1].trim()
-      val value = pMatch.groupValues[2].trim()
+      val key = pMatch.groupValues[2].trim()
+      val value = pMatch.groupValues[3].trim()
       if (key.isNotEmpty() && value.isNotEmpty()) {
-        params[key] = value
+        if (key == "arguments" && value.startsWith("{")) {
+          runCatching { JSONObject(value) }.getOrNull()?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+              val k = keys.next()
+              val v = obj.optString(k).trim()
+              if (v.isNotEmpty()) params[k] = v
+            }
+          } ?: run { params[key] = value }
+        } else {
+          params[key] = value
+        }
       }
     }
     val detail = params["url"]
@@ -72,7 +97,9 @@ fun parseAndStripToolCallXml(raw: String, markDone: Boolean = true): ParsedToolX
 
   val stripped = raw
     .replace(TOOL_CALL_BLOCK_REGEX, "")
-    .replace(FUNC_XML_REGEX, "")
+    .replace(FUNCTION_CALLS_BLOCK_REGEX, "")
+    .replace(IM_START_CALLS_REGEX, "")
+    .replace(XML_CALL_REGEX, "")
     .replace(UNCLOSED_TOOL_TAG_REGEX, "")
     .replace(RESIDUAL_TAG_REGEX, "")
     .replace(Regex("""\n{3,}"""), "\n\n")

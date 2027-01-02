@@ -49,6 +49,37 @@ describe("Tool Parser & URL Normalization Suite", () => {
       assert.equal(calls[0].function.arguments.command, "npm test");
     });
 
+    it("extracts <invoke name=...> and <function_calls> XML variants", () => {
+      const allowed = new Set(["fetch_webpage_markdown", "search_web", "workspace_run_command"]);
+      const text1 = `<function_calls>
+<invoke name="fetch_webpage_markdown">
+<parameter name="url">https://www.amazon.com</parameter>
+</invoke>
+</function_calls>`;
+      const calls1 = parseToolCallsFromText(text1, allowed);
+      assert.equal(calls1.length, 1);
+      assert.equal(calls1[0].function.name, "fetch_webpage_markdown");
+      assert.equal(calls1[0].function.arguments.url, "https://www.amazon.com");
+
+      const text2 = `<invoke=search_web><parameter=query>weather spanish fort</parameter></invoke>`;
+      const calls2 = parseToolCallsFromText(text2, allowed);
+      assert.equal(calls2.length, 1);
+      assert.equal(calls2[0].function.name, "search_web");
+      assert.equal(calls2[0].function.arguments.query, "weather spanish fort");
+
+      const text3 = `<antml:function_calls><antml:invoke name="workspace_run_command"><antml:parameter name="command" string="true">git status</antml:parameter></antml:invoke></antml:function_calls>`;
+      const calls3 = parseToolCallsFromText(text3, allowed);
+      assert.equal(calls3.length, 1);
+      assert.equal(calls3[0].function.name, "workspace_run_command");
+      assert.equal(calls3[0].function.arguments.command, "git status");
+
+      const text4 = `<tool_call><|im_start|>function_calls><invoke name="workspace_run_command"><parameter=arguments>{"command":"ls"}</parameter></invoke>`;
+      const calls4 = parseToolCallsFromText(text4, allowed);
+      assert.equal(calls4.length, 1);
+      assert.equal(calls4[0].function.name, "workspace_run_command");
+      assert.equal(calls4[0].function.arguments.command, "ls");
+    });
+
     it("extracts <tool_call> JSON blocks", () => {
       const text = `<tool_call>
 {"name": "search_web", "arguments": {"query": "weather in Spanish Fort"}}
@@ -161,6 +192,18 @@ Here is what I found for you.`;
       const text = `<tool_call>{"name": "search_web", "arguments": {}}</tool_call>`;
       const cleaned = cleanResidualToolTags(text);
       assert.equal(cleaned, "");
+    });
+
+    it("strips <invoke>, <function_calls>, and unclosed <invoke tags leaving prose intact", () => {
+      const text = `Checking now.\n<function_calls>\n<invoke name="search_web">\n<parameter name="query">hello</parameter>\n</invoke>\n</function_calls>\nAll done.`;
+      const cleaned = cleanResidualToolTags(text);
+      assert.equal(cleaned.includes("<invoke"), false);
+      assert.equal(cleaned.includes("<function_calls"), false);
+      assert.equal(cleaned.includes("Checking now."), true);
+      assert.equal(cleaned.includes("All done."), true);
+
+      const unclosed = `Working on it <invoke name="fetch_webpage_markdown"><parameter name="url">https://example.com`;
+      assert.equal(cleanResidualToolTags(unclosed), "Working on it");
     });
   });
 });

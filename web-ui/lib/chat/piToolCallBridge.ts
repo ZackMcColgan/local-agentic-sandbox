@@ -1,13 +1,42 @@
 import { cleanResidualToolTags, parseToolCallsFromText, type ParsedToolCall } from "../toolParser";
 import { executeAgentWebResearchTool, type WebResearchToolExecutor } from "../agent/tools";
 
-const TOOL_TAG_OPEN_MARKERS = ["<tool_call>", "<tool_call ", "<function="];
-const TOOL_TAG_CLOSE_MARKERS = ["</tool_call>", "</function>"];
+const TOOL_TAG_OPEN_MARKERS = [
+  "<tool_call>",
+  "<tool_call ",
+  "<function_calls>",
+  "<function_calls ",
+  "<antml:function_calls",
+  "<|im_start|>function_calls>",
+  "<invoke ",
+  "<invoke=",
+  "<invoke>",
+  "<antml:invoke",
+  "<function=",
+  "<function ",
+  "<antml:function",
+  "<parameter=",
+  "<parameter ",
+  "<antml:parameter",
+  "<|tool_call|>",
+  "<|tool_calls_section_begin|>",
+];
+const TOOL_TAG_CLOSE_MARKERS = [
+  "</tool_call>",
+  "</function_calls>",
+  "</antml:function_calls>",
+  "</invoke>",
+  "</antml:invoke>",
+  "</function>",
+  "</antml:function>",
+  "</parameter>",
+  "</antml:parameter>",
+];
 
 /**
- * Stateful streaming filter that suppresses raw `<tool_call>` and `<function=...>`
- * XML blocks from incremental token streams so tool markup never leaks into
- * visible assistant prose.
+ * Stateful streaming filter that suppresses raw `<tool_call>`, `<function_calls>`,
+ * `<invoke ...>`, `<function ...>`, and `<parameter ...>` XML blocks from
+ * incremental token streams so tool markup never leaks into visible assistant prose.
  */
 export class StreamingToolCallFilter {
   private buffer = "";
@@ -79,15 +108,31 @@ export class StreamingToolCallFilter {
 
   private findEarliestClose(text: string): { index: number; length: number } | null {
     const lower = text.toLowerCase();
-    // Prefer </tool_call> when a <tool_call> wrapper is present so inner </function>
-    // doesn't prematurely exit before </tool_call>.
-    if (lower.startsWith("<tool_call")) {
-      const endToolCall = lower.indexOf("</tool_call>");
-      if (endToolCall !== -1) {
-        return { index: endToolCall, length: "</tool_call>".length };
-      }
-      return null;
+    // Match the closing tag corresponding to the opening wrapper so inner tags
+    // (e.g. </parameter> or </invoke> inside <function_calls>/<tool_call>) never
+    // prematurely exit the outer tool-call block.
+    const pairedClose = (openPrefix: string, closeTag: string) => {
+      if (!lower.startsWith(openPrefix)) return undefined;
+      const idx = lower.indexOf(closeTag);
+      return idx !== -1 ? { index: idx, length: closeTag.length } : null;
+    };
+
+    const pairedChecks: Array<[string, string]> = [
+      ["<tool_call", "</tool_call>"],
+      ["<function_calls", "</function_calls>"],
+      ["<antml:function_calls", "</antml:function_calls>"],
+      ["<invoke", "</invoke>"],
+      ["<antml:invoke", "</antml:invoke>"],
+      ["<function", "</function>"],
+      ["<antml:function", "</antml:function>"],
+      ["<parameter", "</parameter>"],
+      ["<antml:parameter", "</antml:parameter>"],
+    ];
+    for (const [openPrefix, closeTag] of pairedChecks) {
+      const matched = pairedClose(openPrefix, closeTag);
+      if (matched !== undefined) return matched;
     }
+
     let best: { index: number; length: number } | null = null;
     for (const marker of TOOL_TAG_CLOSE_MARKERS) {
       const idx = lower.indexOf(marker);
@@ -111,7 +156,15 @@ export class StreamingToolCallFilter {
   }
 }
 
-const BROWSER_LANE_TOOLS = new Set(["fetch_webpage_markdown", "search_web", "browser_navigate"]);
+const BROWSER_LANE_TOOLS = new Set([
+  "fetch_webpage_markdown",
+  "search_web",
+  "web_search",
+  "browser_navigate",
+  "fetch_webpage",
+  "fetch_url",
+  "open_url",
+]);
 
 /** True when a parsed XML tool call can be executed via the browser-mcp lane. */
 export function isBrowserLaneToolCall(toolName: string): boolean {
@@ -158,12 +211,23 @@ export async function executeParsedBrowserToolCall(
 ): Promise<BrowserLaneExecutionResult> {
   const originalName = call.function.name.trim();
   const rawArgs = call.function.arguments ?? {};
-  const mappedName = originalName === "browser_navigate" ? "fetch_webpage_markdown" : originalName;
+  const mappedName =
+    originalName === "browser_navigate" ||
+    originalName === "fetch_webpage" ||
+    originalName === "fetch_url" ||
+    originalName === "open_url"
+      ? "fetch_webpage_markdown"
+      : originalName === "web_search"
+        ? "search_web"
+        : originalName;
 
   const args: Record<string, unknown> = { ...rawArgs };
   if (mappedName === "fetch_webpage_markdown") {
     const normalized = normalizeFetchUrl(args.url ?? args.link ?? args.href ?? args.site);
     if (normalized) args.url = normalized;
+  } else if (mappedName === "search_web") {
+    const q = args.query ?? args.q ?? args.search_query ?? args.keywords;
+    if (typeof q === "string" && q.trim()) args.query = q.trim();
   }
 
   const detail = formatToolPhaseDetail(originalName, args);

@@ -122,11 +122,19 @@ export function parseThinkingAndContent(raw: string): { thought?: string; conten
     working = beforeThink;
   }
 
-  // 4. Strip any residual <tool_call>...</tool_call> or <function=...> XML tags from visible content
+  // 4. Strip any residual <tool_call>, <function_calls>, <invoke>, <function>, or <parameter> XML tags from visible content
   working = working
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-    .replace(/<tool_call>[\s\S]*$/gi, "")
-    .replace(/<\/?function[^>]*>/gi, "")
+    .replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_call\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<(antml:)?function_calls\b[^>]*>[\s\S]*?<\/\1function_calls>/gi, "")
+    .replace(/<(?:antml:)?function_calls\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<((?:antml:)?(?:invoke|function))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(?:antml:)?(?:invoke|function)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
+    .replace(/<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(
+      /<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi,
+      ""
+    )
     .trim();
 
   const combinedThought = thoughts.join("\n\n").trim();

@@ -31,9 +31,18 @@ export function fileToBase64(file: File): Promise<string> {
         }
         const img = new Image();
         img.onload = () => {
-          const MAX_DIM = 1600;
+          const MAX_DIM = 2048;
+          const TARGET_MAX_DATA_URL_CHARS = Math.floor((4 * 1024 * 1024 * 4) / 3);
           let { width, height } = img;
-          if (width > MAX_DIM || height > MAX_DIM) {
+          const needsResize = width > MAX_DIM || height > MAX_DIM;
+          const needsCompress = needsResize || rawUrl.length > TARGET_MAX_DATA_URL_CHARS;
+
+          if (!needsCompress) {
+            resolve(rawUrl);
+            return;
+          }
+
+          if (needsResize) {
             if (width > height) {
               height = Math.round((height * MAX_DIM) / width);
               width = MAX_DIM;
@@ -41,9 +50,6 @@ export function fileToBase64(file: File): Promise<string> {
               width = Math.round((width * MAX_DIM) / height);
               height = MAX_DIM;
             }
-          } else {
-            resolve(rawUrl);
-            return;
           }
 
           try {
@@ -53,7 +59,16 @@ export function fileToBase64(file: File): Promise<string> {
             const ctx = canvas.getContext("2d");
             if (ctx) {
               ctx.drawImage(img, 0, 0, width, height);
-              resolve(canvas.toDataURL("image/jpeg", 0.88));
+              const qualities = [0.85, 0.75, 0.65, 0.5];
+              let compressed = canvas.toDataURL("image/jpeg", qualities[0]);
+              for (
+                let i = 1;
+                i < qualities.length && compressed.length > TARGET_MAX_DATA_URL_CHARS;
+                i++
+              ) {
+                compressed = canvas.toDataURL("image/jpeg", qualities[i]);
+              }
+              resolve(compressed);
               return;
             }
           } catch {

@@ -37,6 +37,7 @@ if (-not $SkipPublish) {
     apkFile = 'operator-android.apk'
     sha256 = $sha256
   } | ConvertTo-Json
-  Set-Content -Path (Join-Path $ReleasesDir 'version.json') -Value $manifest -Encoding utf8
+  $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+  [System.IO.File]::WriteAllText((Join-Path $ReleasesDir 'version.json'), $manifest, $utf8NoBom)
   Write-Output "Published $apkDest (versionCode=$versionCode, sha256=$sha256)"
 }

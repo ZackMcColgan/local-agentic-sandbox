@@ -468,6 +468,92 @@ object OperatorIcons {
       }
     }.build()
   }
+
+  /** Monochrome drawer icon: Schedules clock. */
+  val NavSchedules: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavSchedules",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(11.99f, 2f)
+        curveTo(6.47f, 2f, 2f, 6.48f, 2f, 12f)
+        reflectiveCurveTo(6.47f, 22f, 11.99f, 22f)
+        curveTo(17.52f, 22f, 22f, 17.52f, 22f, 12f)
+        reflectiveCurveTo(17.52f, 2f, 11.99f, 2f)
+        close()
+        moveTo(12f, 20f)
+        curveTo(7.58f, 20f, 4f, 16.42f, 4f, 12f)
+        reflectiveCurveTo(7.58f, 4f, 12f, 4f)
+        reflectiveCurveTo(20f, 7.58f, 20f, 12f)
+        reflectiveCurveTo(16.42f, 20f, 12f, 20f)
+        close()
+        moveTo(12.5f, 7f)
+        horizontalLineTo(11f)
+        verticalLineTo(13f)
+        lineTo(16.25f, 16.15f)
+        lineTo(17f, 14.92f)
+        lineTo(12.5f, 12.25f)
+        verticalLineTo(7f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Skills bolt. */
+  val NavSkills: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavSkills",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(7f, 2f)
+        verticalLineTo(13f)
+        horizontalLineTo(10f)
+        verticalLineTo(22f)
+        lineTo(17f, 10f)
+        horizontalLineTo(13f)
+        lineTo(17f, 2f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Memory bookmark/stack. */
+  val NavMemory: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavMemory",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(17f, 3f)
+        horizontalLineTo(7f)
+        curveTo(5.9f, 3f, 5f, 3.9f, 5f, 5f)
+        verticalLineTo(21f)
+        lineTo(12f, 18f)
+        lineTo(19f, 21f)
+        verticalLineTo(5f)
+        curveTo(19f, 3.9f, 18.1f, 3f, 17f, 3f)
+        close()
+        moveTo(17f, 18f)
+        lineTo(12f, 15.82f)
+        lineTo(7f, 18f)
+        verticalLineTo(5f)
+        horizontalLineTo(17f)
+        verticalLineTo(18f)
+        close()
+      }
+    }.build()
+  }
 }
 
 /**
