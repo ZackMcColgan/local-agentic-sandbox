@@ -6,8 +6,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -554,6 +557,131 @@ object OperatorIcons {
       }
     }.build()
   }
+
+  /** Gemini-style dashed/dotted speech bubble icon for temporary incognito chat. */
+  val TempChat: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "TempChat",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      // Top horizontal dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(9f, 4f)
+        horizontalLineTo(15f)
+      }
+      // Top-right curved dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(18.2f, 4.9f)
+        curveTo(19.3f, 5.7f, 20f, 7f, 20f, 8.5f)
+      }
+      // Right vertical dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(20f, 11.5f)
+        verticalLineTo(14.5f)
+      }
+      // Bottom-right curved dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(18.8f, 17.2f)
+        curveTo(17.9f, 17.7f, 16.8f, 18f, 15.5f, 18f)
+      }
+      // Bottom horizontal dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(12.5f, 18f)
+        horizontalLineTo(9.5f)
+      }
+      // Speech bubble tail (bottom-left)
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(6.8f, 18f)
+        lineTo(4f, 20.2f)
+        lineTo(4.7f, 16.8f)
+      }
+      // Left vertical dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(4f, 13.8f)
+        verticalLineTo(10.8f)
+      }
+      // Top-left curved dash
+      path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.9f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round
+      ) {
+        moveTo(4.3f, 7.6f)
+        curveTo(4.7f, 6.2f, 5.7f, 5.1f, 6.9f, 4.5f)
+      }
+    }.build()
+  }
+
+  /** Compact pin icon for pinned session rows. */
+  val Pin: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "Pin",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(16f, 12f)
+        verticalLineTo(4f)
+        horizontalLineTo(17f)
+        verticalLineTo(2f)
+        horizontalLineTo(7f)
+        verticalLineTo(4f)
+        horizontalLineTo(8f)
+        verticalLineTo(12f)
+        lineTo(6f, 14f)
+        verticalLineTo(16f)
+        horizontalLineTo(11.2f)
+        verticalLineTo(22f)
+        horizontalLineTo(12.8f)
+        verticalLineTo(16f)
+        horizontalLineTo(18f)
+        verticalLineTo(14f)
+        lineTo(16f, 12f)
+        close()
+      }
+    }.build()
+  }
 }
 
 /**
@@ -831,11 +959,13 @@ fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
  * divider. [nowMillis] anchors the relative timestamp so tests and goldens stay
  * deterministic.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecentsCard(
   session: Session,
   onOpen: () -> Unit,
-  nowMillis: Long = System.currentTimeMillis()
+  nowMillis: Long = System.currentTimeMillis(),
+  onLongClick: (() -> Unit)? = null
 ) {
   val running = isRunningStatus(session.status)
   Column(Modifier.fillMaxWidth()) {
@@ -843,7 +973,10 @@ fun RecentsCard(
       Modifier
         .fillMaxWidth()
         .defaultMinSize(minHeight = 44.dp)
-        .clickable(onClick = onOpen)
+        .combinedClickable(
+          onClick = onOpen,
+          onLongClick = onLongClick
+        )
         .padding(horizontal = 4.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
@@ -861,7 +994,14 @@ fun RecentsCard(
         modifier = Modifier.weight(1f)
       )
       if (session.pinned) {
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
+        Icon(
+          imageVector = OperatorIcons.Pin,
+          contentDescription = "Pinned",
+          tint = OperatorPalette.Accent,
+          modifier = Modifier.size(13.dp)
+        )
+        Spacer(Modifier.width(3.dp))
         Text(
           "Pinned",
           style = MaterialTheme.typography.labelSmall,

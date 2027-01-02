@@ -601,6 +601,11 @@ class ChatViewModel(
     }
   }
 
+  /** Toggles between temporary incognito chat and a fresh persisted chat. */
+  fun toggleTemporaryChat() {
+    if (_state.value.isTemporary) startNewChat() else startTemporaryChat()
+  }
+
   /** Uploads a picked file via multipart POST /api/files and queues its path & thumbnail preview for the next turn. */
   fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
     viewModelScope.launch {
@@ -671,6 +676,55 @@ class ChatViewModel(
         }
         .onFailure { _state.update { state -> state.copy(error = "Recents failed: ${it.message}") } }
       _sessionsLoading.value = false
+    }
+  }
+
+  /** Pins or unpins a session with optimistic UI update and rollback on server failure. */
+  fun pinSession(session: Session, pinned: Boolean) {
+    val previous = _sessions.value
+    _sessions.value = previous.map { item ->
+      if (item.id == session.id) item.copy(pinned = pinned) else item
+    }
+    viewModelScope.launch {
+      repository.pinThread(session.id, pinned)
+        .onFailure { failure ->
+          _sessions.value = previous
+          _state.update { it.copy(error = "Pin failed: ${failure.message}") }
+        }
+    }
+  }
+
+  /** Renames a session with optimistic UI update and rollback on server failure. */
+  fun renameSession(session: Session, newTitle: String) {
+    val trimmed = newTitle.trim()
+    if (trimmed.isEmpty() || trimmed == session.title) return
+    val previous = _sessions.value
+    _sessions.value = previous.map { item ->
+      if (item.id == session.id) item.copy(title = trimmed) else item
+    }
+    viewModelScope.launch {
+      repository.renameThread(session.id, trimmed)
+        .onFailure { failure ->
+          _sessions.value = previous
+          _state.update { it.copy(error = "Rename failed: ${failure.message}") }
+        }
+    }
+  }
+
+  /** Deletes a session with optimistic UI update and rollback on server failure. */
+  fun deleteSession(session: Session) {
+    val previous = _sessions.value
+    _sessions.value = previous.filterNot { it.id == session.id }
+    val wasActive = threadId == session.id
+    if (wasActive) {
+      startNewChat()
+    }
+    viewModelScope.launch {
+      repository.deleteThread(session.id)
+        .onFailure { failure ->
+          _sessions.value = previous
+          _state.update { it.copy(error = "Delete failed: ${failure.message}") }
+        }
     }
   }
 
