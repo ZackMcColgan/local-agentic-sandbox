@@ -932,10 +932,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                 void publishPushEvent({
                   type: finalStatus === "completed" ? "run_finished" : "needs_attention",
                   threadId: persistThreadId,
-                  title:
-                    finalStatus === "completed"
-                      ? "Reply ready"
-                      : "Turn needs attention",
+                  title: finalStatus === "completed" ? "Reply ready" : "Turn needs attention",
                   body:
                     snippet ||
                     (finalStatus === "completed"
