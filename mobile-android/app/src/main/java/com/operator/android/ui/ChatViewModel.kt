@@ -7,11 +7,16 @@ import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.ChatEvent
+import com.operator.android.data.CompactResult
+import com.operator.android.data.CompactionInfo
+import com.operator.android.data.ContextMeter
+import com.operator.android.data.EngineStatus
 import com.operator.android.data.InMemoryThreadModelPreferences
 import com.operator.android.data.ModelOption
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
 import com.operator.android.data.ThreadModelPreferences
+import com.operator.android.data.TokenEconomics
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
 import kotlinx.coroutines.Job
@@ -118,6 +123,20 @@ data class ChatUiState(
   val contextTokens: Long? = null,
   /** Live token throughput/context/cache footer stats from SSE usage events. */
   val tokenParts: List<String> = emptyList(),
+  /** Server-reported inference engine status (GET /api/engine). */
+  val engineStatus: EngineStatus? = null,
+  /** True while a start/stop engine command is in flight. */
+  val engineActionInFlight: Boolean = false,
+  /** Server-owned context meter for the active thread (GET /api/threads/{id}). */
+  val contextMeter: ContextMeter? = null,
+  /** Cumulative run token economics for the active thread. */
+  val tokenEconomics: TokenEconomics? = null,
+  /** Last compaction boundary recorded on the active thread. */
+  val compaction: CompactionInfo? = null,
+  /** True while POST /api/threads/{id}/compact is in flight. */
+  val compacting: Boolean = false,
+  /** Verdict of the most recent Compact action in the Context sheet. */
+  val compactResult: CompactResult? = null,
   /**
    * In-app update state: non-null only when GET /api/app-version publishes a version
    * newer than the installed build, driving the chat header's [UpdateBanner].
@@ -402,6 +421,11 @@ class ChatViewModel(
         toolPhases = emptyList(),
         tokenParts = emptyList(),
         contextTokens = null,
+        contextMeter = null,
+        tokenEconomics = null,
+        compaction = null,
+        compactResult = null,
+        compacting = false,
         error = null,
         busy = false,
         isTemporary = id.startsWith("temp-"),
@@ -422,7 +446,11 @@ class ChatViewModel(
             else current.copy(
               messages = detail.messages.map { storedMessageToBubble(it) },
               model = resolvedModel ?: current.model,
-              reasoningEffort = resolvedEffort ?: current.reasoningEffort
+              reasoningEffort = resolvedEffort ?: current.reasoningEffort,
+              contextMeter = detail.contextMeter ?: current.contextMeter,
+              contextTokens = detail.contextMeter?.usedTokens?.takeIf { it > 0L } ?: current.contextTokens,
+              tokenEconomics = detail.tokenEconomics ?: current.tokenEconomics,
+              compaction = detail.compaction ?: current.compaction
             )
           }
         }
@@ -463,6 +491,11 @@ class ChatViewModel(
         toolPhases = emptyList(),
         tokenParts = emptyList(),
         contextTokens = null,
+        contextMeter = null,
+        tokenEconomics = null,
+        compaction = null,
+        compactResult = null,
+        compacting = false,
         approvals = emptyList(),
         attachedFiles = emptyList(),
         attachments = emptyList(),
@@ -485,6 +518,11 @@ class ChatViewModel(
         toolPhases = emptyList(),
         tokenParts = emptyList(),
         contextTokens = null,
+        contextMeter = null,
+        tokenEconomics = null,
+        compaction = null,
+        compactResult = null,
+        compacting = false,
         approvals = emptyList(),
         attachedFiles = emptyList(),
         attachments = emptyList(),
@@ -582,6 +620,86 @@ class ChatViewModel(
       repository.fetchActiveModel()
         .onSuccess { model ->
           if (!model.isNullOrBlank()) setModel(model)
+        }
+    }
+  }
+
+  /** Queries GET /api/engine for engine status, VRAM, and context budget. */
+  fun refreshEngineStatus() {
+    viewModelScope.launch {
+      repository.fetchEngineStatus()
+        .onSuccess { status ->
+          _state.update { current ->
+            val nextModel = current.model.ifBlank { status.model.orEmpty() }
+            current.copy(engineStatus = status, model = nextModel)
+          }
+        }
+    }
+  }
+
+  /** Starts or stops the local inference engine via POST /api/engine. */
+  fun toggleEngine() {
+    if (_state.value.engineActionInFlight) return
+    val currentlyRunning = _state.value.engineStatus?.status.equals("running", ignoreCase = true)
+    val action = if (currentlyRunning) "stop" else "start"
+    _state.update { it.copy(engineActionInFlight = true) }
+    viewModelScope.launch {
+      repository.controlEngine(action)
+        .onSuccess { updated ->
+          _state.update { it.copy(engineStatus = updated, engineActionInFlight = false) }
+          refreshEngineStatus()
+        }
+        .onFailure { failure ->
+          _state.update {
+            it.copy(
+              engineActionInFlight = false,
+              error = failure.message ?: "Engine $action failed"
+            )
+          }
+        }
+    }
+  }
+
+  /** Compacts the active thread via POST /api/threads/{id}/compact and refreshes context meter. */
+  fun compactThread() {
+    val current = _state.value
+    if (current.compacting || current.busy || current.isTemporary) return
+    val targetThreadId = threadId
+    _state.update { it.copy(compacting = true, compactResult = null) }
+    viewModelScope.launch {
+      repository.compactThread(targetThreadId)
+        .onSuccess { result ->
+          _state.update { state ->
+            if (threadId != targetThreadId) state
+            else state.copy(compacting = false, compactResult = result)
+          }
+          if (result.ok) {
+            repository.fetchThreadDetail(targetThreadId).onSuccess { detail ->
+              _state.update { state ->
+                if (threadId != targetThreadId) state
+                else state.copy(
+                  messages = detail.messages.map { storedMessageToBubble(it) },
+                  contextMeter = detail.contextMeter ?: state.contextMeter,
+                  contextTokens = detail.contextMeter?.usedTokens?.takeIf { it > 0L } ?: state.contextTokens,
+                  tokenEconomics = detail.tokenEconomics ?: state.tokenEconomics,
+                  compaction = detail.compaction ?: state.compaction
+                )
+              }
+            }
+          }
+        }
+        .onFailure { failure ->
+          _state.update { state ->
+            if (threadId != targetThreadId) state
+            else state.copy(
+              compacting = false,
+              compactResult = CompactResult(
+                ok = false,
+                compacted = false,
+                message = failure.message ?: "Compaction failed"
+              )
+            )
+          }
         }
     }
   }

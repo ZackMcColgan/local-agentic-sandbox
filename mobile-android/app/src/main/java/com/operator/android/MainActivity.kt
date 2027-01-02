@@ -330,6 +330,7 @@ private fun OperatorShell(
     chatViewModel.loadSessions(autoOpenLatest = true)
     chatViewModel.loadActiveModel()
     chatViewModel.loadAvailableModels()
+    chatViewModel.refreshEngineStatus()
     chatViewModel.refreshUpdate()
   }
 
