@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.operator.android.data.MorningSummary
 import com.operator.android.data.OperatorRepository
+import com.operator.android.data.refreshMorningReport
 import kotlinx.coroutines.launch
 
 private const val MAX_MORNING_MARKDOWN_CHARS = 16_000
@@ -319,25 +320,26 @@ fun MorningScreen(
   var error by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
 
-  fun reload() {
+  fun reload(recompile: Boolean = false) {
     loading = true
     error = null
     scope.launch {
-      repository.fetchMorningReport()
+      val result = if (recompile) repository.refreshMorningReport() else repository.fetchMorningReport()
+      result
         .onSuccess { report = it }
         .onFailure { error = it.message ?: "Failed to load morning report" }
       loading = false
     }
   }
 
-  LaunchedEffect(Unit) { reload() }
+  LaunchedEffect(Unit) { reload(recompile = false) }
 
   MorningScreenContent(
     report = report,
     loading = loading,
     error = error,
     onOpenDrawer = onOpenDrawer,
-    onRefresh = ::reload,
+    onRefresh = { reload(recompile = true) },
     contentPadding = contentPadding,
     onDismissError = { error = null }
   )

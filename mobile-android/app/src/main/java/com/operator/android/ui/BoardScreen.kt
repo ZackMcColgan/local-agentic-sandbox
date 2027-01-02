@@ -67,6 +67,7 @@ import com.operator.android.data.BoardOverview
 import com.operator.android.data.BoardTask
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.controlBoard
+import com.operator.android.data.deleteBoardItem
 import com.operator.android.data.drainBoard
 import com.operator.android.data.fetchBoardOverview
 import com.operator.android.data.submitBoardIntake
@@ -189,12 +190,21 @@ fun BoardScreen(
       error = null
       statusMessage = null
       scope.launch {
-        repository.controlBoard(action = action, taskId = task.id)
-          .onSuccess {
-            statusMessage = "Sent $action for ${task.key.ifBlank { task.id }}"
-            reload()
-          }
-          .onFailure { error = it.message ?: "Task action failed" }
+        if (action == "delete") {
+          repository.deleteBoardItem(task.id)
+            .onSuccess {
+              statusMessage = "Deleted ${task.key.ifBlank { task.id }}"
+              reload()
+            }
+            .onFailure { error = it.message ?: "Delete failed" }
+        } else {
+          repository.controlBoard(action = action, taskId = task.id)
+            .onSuccess {
+              statusMessage = "Sent $action for ${task.key.ifBlank { task.id }}"
+              reload()
+            }
+            .onFailure { error = it.message ?: "Task action failed" }
+        }
         busy = false
       }
     },
@@ -875,6 +885,15 @@ internal fun BoardTaskDetailContent(
           }
         }
         BoardFilter.Done, BoardFilter.All -> Unit
+      }
+      if (category != BoardFilter.Active) {
+        OutlinedButton(
+          onClick = { onAction("delete") },
+          enabled = !busy,
+          border = BorderStroke(1.dp, OperatorPalette.Danger)
+        ) {
+          Text("Delete", color = OperatorPalette.Danger)
+        }
       }
       OutlinedButton(
         onClick = onClose,

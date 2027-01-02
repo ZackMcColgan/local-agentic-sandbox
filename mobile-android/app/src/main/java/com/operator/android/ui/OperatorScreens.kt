@@ -52,12 +52,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.BuildConfig
 import com.operator.android.PushRegistrationManager
+import com.operator.android.data.HostRunnerStatus
 import com.operator.android.data.HostSettingsSummary
+import com.operator.android.data.NotificationSettingsSummary
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.ProjectInfo
 import com.operator.android.data.WorkspaceNode
+import com.operator.android.data.fetchHostStatus
+import com.operator.android.data.fetchNotificationSettings
 import com.operator.android.data.probeHost
+import com.operator.android.data.sendTestOutboundNotification
+import com.operator.android.data.setNotificationsEnabled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -336,7 +342,12 @@ fun SettingsScreenContent(
   pushActionFeedback: String? = null,
   onTogglePushEnabled: (Boolean) -> Unit = {},
   onRegisterPush: () -> Unit = {},
-  onSendTestPush: () -> Unit = {}
+  onSendTestPush: () -> Unit = {},
+  hostRunnerStatus: HostRunnerStatus? = null,
+  outboundNotifications: NotificationSettingsSummary? = null,
+  outboundFeedback: String? = null,
+  onToggleOutboundNotifications: (Boolean) -> Unit = {},
+  onSendTestOutbound: () -> Unit = {}
 ) {
   val isConnected = probeStatus.equals("Reachable", ignoreCase = true) ||
     hostSettings?.runnerState.equals("connected", ignoreCase = true)
@@ -483,6 +494,23 @@ fun SettingsScreenContent(
               modifier = Modifier.weight(1f)
             )
             Switch(checked = hs.browserEnabled, onCheckedChange = onToggleBrowserLane)
+          }
+          hostRunnerStatus?.let { status ->
+            val driftLabel = when {
+              status.hasContractDrift -> "Contract SHA drift"
+              status.hasShaDrift -> "Runner SHA drift"
+              status.runnerAvailable -> "Healthy · SHA matched"
+              else -> status.reason ?: status.runnerState
+            }
+            Text(
+              "Runner status: ${status.runnerState} · $driftLabel",
+              style = MaterialTheme.typography.bodySmall,
+              color = if (status.hasContractDrift || status.hasShaDrift || !status.runnerAvailable) {
+                OperatorPalette.Warn
+              } else {
+                OperatorPalette.TextSecondary
+              }
+            )
           }
         }
       }
@@ -669,6 +697,51 @@ fun SettingsScreenContent(
           )
         }
       }
+
+      // Card 5: Server Outbound Alerts (shown when /api/settings/notifications responds)
+      outboundNotifications?.let { outbound ->
+        SettingsCard {
+          Text(
+            "Server Alerts (${outbound.channel.replaceFirstChar { it.uppercase() }})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary
+          )
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+              Text(
+                "Outbound notifications",
+                style = MaterialTheme.typography.bodyMedium,
+                color = OperatorPalette.TextPrimary
+              )
+              Text(
+                outbound.statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextSecondary
+              )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+              checked = outbound.enabled,
+              onCheckedChange = onToggleOutboundNotifications,
+              enabled = outbound.configured
+            )
+          }
+          OutlinedButton(
+            onClick = onSendTestOutbound,
+            enabled = outbound.configured && outbound.enabled
+          ) {
+            Text("Send Server Test")
+          }
+          outboundFeedback?.let { msg ->
+            Text(
+              msg,
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.Accent
+            )
+          }
+        }
+      }
     }
   }
 }
@@ -690,6 +763,9 @@ fun SettingsScreen(
   var voiceDraftEnabled by remember { mutableStateOf(settings.voiceDraftEnabled) }
   var probeStatus by remember { mutableStateOf<String?>(null) }
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
+  var hostRunnerStatus by remember { mutableStateOf<HostRunnerStatus?>(null) }
+  var outboundNotifications by remember { mutableStateOf<NotificationSettingsSummary?>(null) }
+  var outboundFeedback by remember { mutableStateOf<String?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
   var checkTriggered by remember { mutableStateOf(false) }
   var pushActionFeedback by remember { mutableStateOf<String?>(null) }
@@ -702,6 +778,10 @@ fun SettingsScreen(
       repository.fetchHostSettings()
         .onSuccess { hostSettings = it }
         .onFailure { error = it.message }
+      repository.fetchHostStatus()
+        .onSuccess { hostRunnerStatus = it }
+      repository.fetchNotificationSettings()
+        .onSuccess { outboundNotifications = it }
     }
   }
 
@@ -807,6 +887,27 @@ fun SettingsScreen(
           .onFailure { err ->
             pushActionFeedback = "Test push failed: ${err.message}"
           }
+      }
+    },
+    hostRunnerStatus = hostRunnerStatus,
+    outboundNotifications = outboundNotifications,
+    outboundFeedback = outboundFeedback,
+    onToggleOutboundNotifications = { enabled ->
+      outboundFeedback = null
+      scope.launch {
+        repository.setNotificationsEnabled(enabled)
+          .onSuccess { outboundNotifications = it }
+          .onFailure { err -> outboundFeedback = "Failed: ${err.message}" }
+      }
+    },
+    onSendTestOutbound = {
+      outboundFeedback = "Sending test alert…"
+      scope.launch {
+        repository.sendTestOutboundNotification()
+          .onSuccess { ok ->
+            outboundFeedback = if (ok) "Test alert sent" else "Server returned not delivered"
+          }
+          .onFailure { err -> outboundFeedback = "Test failed: ${err.message}" }
       }
     },
     contentPadding = contentPadding

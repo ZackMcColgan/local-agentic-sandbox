@@ -23,12 +23,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,7 +51,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.SkillItem
+import com.operator.android.data.approveSkillCandidate
 import com.operator.android.data.fetchSkills
+import com.operator.android.data.rejectSkillCandidate
 import kotlinx.coroutines.launch
 
 /** Filters skills client-side by name, description, source, category, or tags. */
@@ -75,7 +80,10 @@ fun SkillsScreenContent(
   onRefresh: () -> Unit,
   contentPadding: PaddingValues = PaddingValues(0.dp),
   initialQuery: String = "",
-  initialSelectedSkill: SkillItem? = null
+  initialSelectedSkill: SkillItem? = null,
+  onApproveSkill: ((SkillItem) -> Unit)? = null,
+  onRejectSkill: ((SkillItem) -> Unit)? = null,
+  actionBusy: Boolean = false
 ) {
   var query by remember(initialQuery) { mutableStateOf(initialQuery) }
   var selectedSkill by remember(initialSelectedSkill) { mutableStateOf(initialSelectedSkill) }
@@ -188,6 +196,19 @@ fun SkillsScreenContent(
     ) {
       SkillDetailSheetContent(
         skill = skill,
+        busy = actionBusy,
+        onApprove = onApproveSkill?.let { handler ->
+          {
+            handler(skill)
+            selectedSkill = null
+          }
+        },
+        onReject = onRejectSkill?.let { handler ->
+          {
+            handler(skill)
+            selectedSkill = null
+          }
+        },
         onClose = { selectedSkill = null }
       )
     }
@@ -269,6 +290,9 @@ private fun SkillSourcePill(label: String) {
 @Composable
 private fun SkillDetailSheetContent(
   skill: SkillItem,
+  busy: Boolean = false,
+  onApprove: (() -> Unit)? = null,
+  onReject: (() -> Unit)? = null,
   onClose: () -> Unit
 ) {
   Column(
@@ -359,6 +383,39 @@ private fun SkillDetailSheetContent(
       }
     }
 
+    if (skill.source.equals("pending", ignoreCase = true) && (onApprove != null || onReject != null)) {
+      HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        onApprove?.let { approve ->
+          Button(
+            onClick = approve,
+            enabled = !busy,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = OperatorPalette.Accent,
+              contentColor = OperatorPalette.OnAccent
+            ),
+            modifier = Modifier.weight(1f)
+          ) {
+            Text("Approve")
+          }
+        }
+        onReject?.let { reject ->
+          OutlinedButton(
+            onClick = reject,
+            enabled = !busy,
+            border = BorderStroke(1.dp, OperatorPalette.Danger),
+            modifier = Modifier.weight(1f)
+          ) {
+            Text("Reject", color = OperatorPalette.Danger)
+          }
+        }
+      }
+    }
+
     Spacer(Modifier.height(20.dp))
   }
 }
@@ -372,6 +429,7 @@ fun SkillsScreen(
 ) {
   var skills by remember { mutableStateOf<List<SkillItem>>(emptyList()) }
   var loading by remember { mutableStateOf(true) }
+  var actionBusy by remember { mutableStateOf(false) }
   var error by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
 
@@ -394,6 +452,27 @@ fun SkillsScreen(
     error = error,
     onOpenDrawer = onOpenDrawer,
     onRefresh = ::reload,
-    contentPadding = contentPadding
+    contentPadding = contentPadding,
+    actionBusy = actionBusy,
+    onApproveSkill = { skill ->
+      actionBusy = true
+      error = null
+      scope.launch {
+        repository.approveSkillCandidate(skill.id)
+          .onSuccess { reload() }
+          .onFailure { error = it.message ?: "Failed to approve skill" }
+        actionBusy = false
+      }
+    },
+    onRejectSkill = { skill ->
+      actionBusy = true
+      error = null
+      scope.launch {
+        repository.rejectSkillCandidate(skill.id)
+          .onSuccess { reload() }
+          .onFailure { error = it.message ?: "Failed to reject skill" }
+        actionBusy = false
+      }
+    }
   )
 }
