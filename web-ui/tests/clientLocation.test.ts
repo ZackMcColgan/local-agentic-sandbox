@@ -1,9 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  parseClientLocation,
-  formatClientLocationDirective,
-} from "../lib/chat/clientLocation";
+import { parseClientLocation, formatClientLocationDirective } from "../lib/chat/clientLocation";
 
 describe("clientLocation", () => {
   it("parses and rounds valid coarse coordinates and label", () => {
