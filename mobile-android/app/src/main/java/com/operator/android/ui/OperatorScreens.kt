@@ -277,7 +277,7 @@ fun MorningScreen(
   )
 }
 
-/** Stateless Projects UI used by [ProjectsScreen] and Roborazzi screenshot tests. */
+/** Stateless Projects UI retained for backwards compatibility with [OperatorScreensTest]. */
 @Composable
 fun ProjectsScreenContent(
   projects: List<ProjectInfo>,
@@ -317,41 +317,6 @@ fun ProjectsScreenContent(
       }
     }
   }
-}
-
-/** Projects screen wired to GET /api/projects. */
-@Composable
-fun ProjectsScreen(
-  repository: OperatorRepository,
-  onOpenDrawer: () -> Unit,
-  contentPadding: PaddingValues
-) {
-  var projects by remember { mutableStateOf<List<ProjectInfo>>(emptyList()) }
-  var loading by remember { mutableStateOf(true) }
-  var error by remember { mutableStateOf<String?>(null) }
-  val scope = rememberCoroutineScope()
-
-  fun reload() {
-    loading = true
-    error = null
-    scope.launch {
-      repository.fetchProjects()
-        .onSuccess { projects = it }
-        .onFailure { error = it.message ?: "Failed to load projects" }
-      loading = false
-    }
-  }
-
-  LaunchedEffect(Unit) { reload() }
-
-  ProjectsScreenContent(
-    projects = projects,
-    loading = loading,
-    error = error,
-    onOpenDrawer = onOpenDrawer,
-    onRefresh = ::reload,
-    contentPadding = contentPadding
-  )
 }
 
 /** Stateless Workspace UI used by [WorkspaceScreen] and Roborazzi screenshot tests. */
