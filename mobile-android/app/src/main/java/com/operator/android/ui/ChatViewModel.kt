@@ -20,6 +20,7 @@ import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
 import com.operator.android.data.EngineStatus
 import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.MessageDiff
 import com.operator.android.data.ModelOption
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
@@ -45,7 +46,8 @@ data class ChatBubble(
   val thought: String? = null,
   val toolPhases: List<ToolPhase> = emptyList(),
   val rawContent: String = content,
-  val attachments: List<ChatAttachment> = emptyList()
+  val attachments: List<ChatAttachment> = emptyList(),
+  val diffs: List<MessageDiff> = emptyList()
 )
 
 data class ApprovalUi(
@@ -227,7 +229,8 @@ internal fun storedMessageToBubble(message: com.operator.android.data.StoredMess
     content = parsed.cleanText,
     thought = message.thought?.trim()?.ifEmpty { null },
     toolPhases = parsed.toolPhases,
-    rawContent = message.content
+    rawContent = message.content,
+    diffs = message.diffs
   )
 }
 
@@ -408,6 +411,8 @@ class ChatViewModel(
   private var voiceErrorClearJob: Job? = null
   private var browserLiveStreamJob: Job? = null
   private val browserLiveClient: BrowserLiveClient by lazy { repository.browserLiveClient() }
+  private var liveThreadSyncJob: Job? = null
+  private var lastThreadEtag: String? = null
 
   /** Builds a [RichMediaResolver] for loading server-relative images and attachment thumbnails. */
   fun mediaResolver(): RichMediaResolver = RichMediaResolver(
@@ -454,6 +459,7 @@ class ChatViewModel(
     threadId = id
     browserLiveStreamJob?.cancel()
     browserLiveStreamJob = null
+    lastThreadEtag = null
     val savedModel = threadPrefs.getThreadModel(id)
     val savedEffort = threadPrefs.getThreadReasoningEffort(id)
       ?.takeIf { it in REASONING_EFFORTS }
@@ -532,6 +538,7 @@ class ChatViewModel(
     threadId = "thread-operator-android-${UUID.randomUUID()}"
     browserLiveStreamJob?.cancel()
     browserLiveStreamJob = null
+    lastThreadEtag = null
     _state.update {
       it.copy(
         messages = emptyList(),
@@ -564,6 +571,7 @@ class ChatViewModel(
     threadId = "temp-operator-android-${UUID.randomUUID()}"
     browserLiveStreamJob?.cancel()
     browserLiveStreamJob = null
+    lastThreadEtag = null
     _state.update {
       it.copy(
         messages = emptyList(),
@@ -1341,14 +1349,69 @@ class ChatViewModel(
     }
   }
 
+  /**
+   * Starts ETag-conditional live polling of the currently open thread so changes
+   * made from desktop/web-ui or background builder tasks appear without flicker.
+   * Skips polling while a local SSE stream is active (`state.busy == true`).
+   */
+  fun startLiveThreadSync() {
+    if (liveThreadSyncJob?.isActive == true) return
+    liveThreadSyncJob = viewModelScope.launch {
+      while (true) {
+        delay(LIVE_THREAD_SYNC_INTERVAL_MS)
+        syncActiveThreadOnce()
+      }
+    }
+  }
+
+  /** Stops the foreground live thread sync loop (e.g. when the activity pauses). */
+  fun stopLiveThreadSync() {
+    liveThreadSyncJob?.cancel()
+    liveThreadSyncJob = null
+  }
+
+  /** Performs one immediate ETag-conditional sync of the active thread + approvals + recents. */
+  fun syncNow() {
+    viewModelScope.launch {
+      syncActiveThreadOnce()
+      refreshApprovals()
+    }
+    loadSessions()
+  }
+
+  internal suspend fun syncActiveThreadOnce() {
+    val activeId = threadId
+    if (_state.value.busy || activeId.isBlank() || activeId.startsWith("temp-") || !hasOpenedThread) {
+      return
+    }
+    repository.syncThreadIfModified(activeId, lastThreadEtag)
+      .onSuccess { result ->
+        if (threadId != activeId || _state.value.busy) return@onSuccess
+        if (result is OperatorRepository.ThreadSyncResult.Updated) {
+          lastThreadEtag = result.etag
+          val resolvedModel = result.detail.model?.takeIf { it.isNotBlank() }
+          val resolvedEffort = result.detail.reasoningEffort?.takeIf { it in REASONING_EFFORTS }
+          _state.update { current ->
+            if (threadId != activeId || current.busy) current
+            else current.copy(
+              messages = result.detail.messages.map { storedMessageToBubble(it) },
+              model = resolvedModel ?: current.model,
+              reasoningEffort = resolvedEffort ?: current.reasoningEffort
+            )
+          }
+        }
+      }
+  }
   override fun onCleared() {
     super.onCleared()
     browserLiveStreamJob?.cancel()
     voiceErrorClearJob?.cancel()
+    liveThreadSyncJob?.cancel()
     voiceSteer.stop()
   }
 
   companion object {
     private const val VOICE_ERROR_AUTO_DISMISS_MS = 4_500L
+    private const val LIVE_THREAD_SYNC_INTERVAL_MS = 3_000L
   }
 }
