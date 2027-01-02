@@ -1,5 +1,8 @@
 package com.operator.android.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,12 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.BuildConfig
 import com.operator.android.PushRegistrationManager
+import com.operator.android.data.AndroidCoarseLocationProvider
 import com.operator.android.data.HostRunnerStatus
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.NotificationSettingsSummary
@@ -347,7 +352,15 @@ fun SettingsScreenContent(
   outboundNotifications: NotificationSettingsSummary? = null,
   outboundFeedback: String? = null,
   onToggleOutboundNotifications: (Boolean) -> Unit = {},
-  onSendTestOutbound: () -> Unit = {}
+  onSendTestOutbound: () -> Unit = {},
+  showLocationCard: Boolean = false,
+  locationEnabled: Boolean = false,
+  locationLabel: String = "",
+  locationStatusText: String? = null,
+  onToggleLocationEnabled: (Boolean) -> Unit = {},
+  onLocationLabelChange: (String) -> Unit = {},
+  onSaveLocationLabel: () -> Unit = {},
+  onDetectLocation: () -> Unit = {}
 ) {
   val isConnected = probeStatus.equals("Reachable", ignoreCase = true) ||
     hostSettings?.runnerState.equals("connected", ignoreCase = true)
@@ -742,6 +755,67 @@ fun SettingsScreenContent(
           }
         }
       }
+
+      // Card 6: Location (opt-in coarse location for weather / local time)
+      if (showLocationCard) {
+        SettingsCard {
+          Text(
+            "Location (Weather)",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary
+          )
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+              Text(
+                "Share coarse location",
+                style = MaterialTheme.typography.bodyMedium,
+                color = OperatorPalette.TextPrimary
+              )
+              Text(
+                "Rounded (~1 km) city/coords attached only to chat turns for local weather",
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextSecondary
+              )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = locationEnabled, onCheckedChange = onToggleLocationEnabled)
+          }
+          if (locationEnabled) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = OperatorPalette.SurfaceHigh,
+              border = BorderStroke(1.dp, OperatorPalette.Hairline),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              SearchField(
+                value = locationLabel,
+                onValueChange = onLocationLabelChange,
+                placeholder = "City, State (optional override)"
+              )
+            }
+            Row(
+              Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Button(onClick = onSaveLocationLabel) {
+                Text("Save")
+              }
+              OutlinedButton(onClick = onDetectLocation) {
+                Text("Use Device")
+              }
+            }
+            locationStatusText?.let { status ->
+              Text(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.Accent
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -766,11 +840,30 @@ fun SettingsScreen(
   var hostRunnerStatus by remember { mutableStateOf<HostRunnerStatus?>(null) }
   var outboundNotifications by remember { mutableStateOf<NotificationSettingsSummary?>(null) }
   var outboundFeedback by remember { mutableStateOf<String?>(null) }
+  var locationEnabled by remember { mutableStateOf(settings.locationEnabled) }
+  var locationLabel by remember { mutableStateOf(settings.locationLabel) }
+  var locationStatusText by remember { mutableStateOf<String?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
   var checkTriggered by remember { mutableStateOf(false) }
   var pushActionFeedback by remember { mutableStateOf<String?>(null) }
   val pushState = pushRegistrationManager?.state?.collectAsState()?.value
   val scope = rememberCoroutineScope()
+  val context = LocalContext.current
+  val locationProvider = remember(context, settings) { AndroidCoarseLocationProvider(context.applicationContext, settings) }
+  val coarseLocationPermission = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    if (granted) {
+      locationStatusText = "Detecting city…"
+      scope.launch {
+        val detected = locationProvider.refreshLocationLabel()
+        locationLabel = settings.locationLabel
+        locationStatusText = if (!detected.isNullOrBlank()) "Using $detected" else "Using coarse coordinates"
+      }
+    } else {
+      locationStatusText = "Permission denied — you can enter a city manually"
+    }
+  }
 
   fun loadServerSettings() {
     error = null
@@ -908,6 +1001,36 @@ fun SettingsScreen(
             outboundFeedback = if (ok) "Test alert sent" else "Server returned not delivered"
           }
           .onFailure { err -> outboundFeedback = "Test failed: ${err.message}" }
+      }
+    },
+    showLocationCard = true,
+    locationEnabled = locationEnabled,
+    locationLabel = locationLabel,
+    locationStatusText = locationStatusText,
+    onToggleLocationEnabled = { enabled ->
+      locationEnabled = enabled
+      settings.locationEnabled = enabled
+      locationStatusText = if (enabled) {
+        if (locationProvider.hasCoarsePermission()) "Location enabled" else "Tap 'Use Device' or enter a city"
+      } else {
+        null
+      }
+    },
+    onLocationLabelChange = { locationLabel = it },
+    onSaveLocationLabel = {
+      settings.locationLabel = locationLabel
+      locationStatusText = if (locationLabel.isNotBlank()) "Saved: ${settings.locationLabel}" else "Cleared manual city"
+    },
+    onDetectLocation = {
+      if (locationProvider.hasCoarsePermission()) {
+        locationStatusText = "Detecting city…"
+        scope.launch {
+          val detected = locationProvider.refreshLocationLabel()
+          locationLabel = settings.locationLabel
+          locationStatusText = if (!detected.isNullOrBlank()) "Using $detected" else "Using coarse coordinates"
+        }
+      } else {
+        coarseLocationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
       }
     },
     contentPadding = contentPadding

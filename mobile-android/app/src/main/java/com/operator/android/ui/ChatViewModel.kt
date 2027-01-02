@@ -20,10 +20,16 @@ import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
 import com.operator.android.data.EngineStatus
+import com.operator.android.data.InMemoryOfflineOutboxStore
 import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.LocationSnapshotProvider
 import com.operator.android.data.MessageDiff
 import com.operator.android.data.ModelOption
+import com.operator.android.data.NoOpLocationProvider
+import com.operator.android.data.OfflineOutboxItem
+import com.operator.android.data.OfflineOutboxStore
 import com.operator.android.data.OperatorRepository
+import com.operator.android.data.isRetryableTransportFailure
 import com.operator.android.data.Session
 import com.operator.android.data.ThreadModelPreferences
 import com.operator.android.data.TokenEconomics
@@ -159,7 +165,11 @@ data class ChatUiState(
    */
   val update: UpdateState? = null,
   /** True while the update APK is downloading; the banner stays visible but inert. */
-  val updateDownloading: Boolean = false
+  val updateDownloading: Boolean = false,
+  /** Messages queued locally after transient connectivity failures, awaiting retry/reconnect. */
+  val offlineQueue: List<OfflineOutboxItem> = emptyList(),
+  /** True while draining queued offline messages FIFO. */
+  val offlineFlushing: Boolean = false
 )
 
 /** Combines an existing composer draft prefix with a newly dictated transcript. */
@@ -403,9 +413,11 @@ class ChatViewModel(
   private val updateController: AppUpdateController? = null,
   private val installedVersionCode: Int = 0,
   private val notifiers: Notifications? = null,
-  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences()
+  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences(),
+  private val locationProvider: LocationSnapshotProvider = NoOpLocationProvider,
+  private val outboxStore: OfflineOutboxStore = InMemoryOfflineOutboxStore()
 ) : ViewModel() {
-  private val _state = MutableStateFlow(ChatUiState())
+  private val _state = MutableStateFlow(ChatUiState(offlineQueue = outboxStore.loadAll()))
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
   var threadId: String = "thread-operator-android-${UUID.randomUUID()}"
@@ -417,6 +429,7 @@ class ChatViewModel(
   private val browserLiveClient: BrowserLiveClient by lazy { repository.browserLiveClient() }
   private var liveThreadSyncJob: Job? = null
   private var lastThreadEtag: String? = null
+  private var flushingOutbox: Boolean = false
 
   /** Builds a [RichMediaResolver] for loading server-relative images and attachment thumbnails. */
   fun mediaResolver(): RichMediaResolver = RichMediaResolver(
@@ -983,19 +996,56 @@ class ChatViewModel(
     if (selectedModel != null) threadPrefs.setThreadModel(threadId, selectedModel)
     threadPrefs.setThreadReasoningEffort(threadId, selectedEffort)
     notifiers?.progressStarted(threadId)
+    val activeThread = threadId
     viewModelScope.launch {
       repository.streamChat(
-        threadId = threadId,
+        threadId = activeThread,
         userMessage = outbound,
         model = selectedModel,
         reasoningEffort = selectedEffort,
-        history = priorHistory
+        history = priorHistory,
+        clientLocation = locationProvider.currentLocation()
       ).collect { event ->
+        if (event is ChatEvent.Failure &&
+          !activeThread.startsWith("temp-") &&
+          isRetryableTransportFailure(event.message)
+        ) {
+          val queued = outboxStore.enqueue(
+            OfflineOutboxItem(
+              id = "outbox-${UUID.randomUUID()}",
+              threadId = activeThread,
+              text = outbound,
+              model = selectedModel,
+              reasoningEffort = selectedEffort,
+              lastError = event.message
+            )
+          )
+          _state.update { current ->
+            val msgs = current.messages.toMutableList()
+            val lastIdx = msgs.indexOfLast { it.role == "assistant" && it.pending }
+            if (lastIdx >= 0) {
+              msgs[lastIdx] = msgs[lastIdx].copy(
+                content = "Queued offline — will send automatically when reconnected.",
+                rawContent = "",
+                pending = false
+              )
+            }
+            current.copy(
+              busy = false,
+              error = null,
+              messages = msgs,
+              offlineQueue = queued
+            )
+          }
+          notifiers?.progressFinished()
+          refreshApprovals()
+          return@collect
+        }
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
-          is ChatEvent.Token -> notifiers?.progressUpdated(threadId, event.text)
+          is ChatEvent.Token -> notifiers?.progressUpdated(activeThread, event.text)
           is ChatEvent.ApprovalRequired -> approvalNotifier?.invoke(event.approval)
-          is ChatEvent.Done -> notifiers?.completion(threadId, event.content, event.prUrl)
+          is ChatEvent.Done -> notifiers?.completion(activeThread, event.content, event.prUrl)
           is ChatEvent.Failure -> {
             notifiers?.progressFinished()
             refreshApprovals()
@@ -1488,6 +1538,68 @@ class ChatViewModel(
     liveThreadSyncJob = null
   }
 
+  /** Removes one queued offline message from the durable outbox. */
+  fun removeOfflineItem(id: String) {
+    val updated = outboxStore.remove(id)
+    _state.update { it.copy(offlineQueue = updated) }
+  }
+
+  /** Manually or automatically drains queued offline messages FIFO while preserving order on failure. */
+  fun flushOfflineQueue() {
+    if (flushingOutbox || _state.value.busy) return
+    val snapshot = outboxStore.loadAll()
+    if (snapshot.isEmpty()) {
+      _state.update { it.copy(offlineQueue = emptyList(), offlineFlushing = false) }
+      return
+    }
+    flushingOutbox = true
+    _state.update { it.copy(offlineFlushing = true, offlineQueue = snapshot) }
+    viewModelScope.launch {
+      try {
+        for (item in snapshot) {
+          var succeeded = false
+          var failureMessage: String? = null
+          repository.streamChat(
+            threadId = item.threadId,
+            userMessage = item.text,
+            model = item.model,
+            reasoningEffort = item.reasoningEffort,
+            history = emptyList(),
+            clientLocation = locationProvider.currentLocation()
+          ).collect { event ->
+            when (event) {
+              is ChatEvent.Done -> succeeded = true
+              is ChatEvent.Failure -> failureMessage = event.message
+              else -> Unit
+            }
+          }
+          if (succeeded) {
+            val next = outboxStore.remove(item.id)
+            _state.update { it.copy(offlineQueue = next) }
+            if (item.threadId == threadId) {
+              syncActiveThreadOnce()
+            }
+          } else if (isRetryableTransportFailure(failureMessage)) {
+            val next = outboxStore.markAttemptFailed(item.id, failureMessage)
+            _state.update { it.copy(offlineQueue = next) }
+            break
+          } else {
+            val next = outboxStore.remove(item.id)
+            _state.update {
+              it.copy(
+                offlineQueue = next,
+                error = failureMessage ?: "Queued message rejected by server"
+              )
+            }
+          }
+        }
+      } finally {
+        flushingOutbox = false
+        _state.update { it.copy(offlineFlushing = false, offlineQueue = outboxStore.loadAll()) }
+      }
+    }
+  }
+
   /** Performs one immediate ETag-conditional sync of the active thread + approvals + recents. */
   fun syncNow() {
     viewModelScope.launch {
@@ -1495,6 +1607,7 @@ class ChatViewModel(
       refreshApprovals()
     }
     loadSessions()
+    flushOfflineQueue()
   }
 
   internal suspend fun syncActiveThreadOnce() {

@@ -54,6 +54,7 @@ import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
 import com.operator.android.data.EngineStatus
 import com.operator.android.data.ModelOption
+import com.operator.android.data.OfflineOutboxItem
 import com.operator.android.data.TokenEconomics
 import com.operator.android.data.shouldShowBrowserDockPill
 import androidx.compose.runtime.Composable
@@ -174,7 +175,9 @@ data class PhasedUiState(
   val tokenEconomics: TokenEconomics? = null,
   val compaction: CompactionInfo? = null,
   val compacting: Boolean = false,
-  val compactResult: CompactResult? = null
+  val compactResult: CompactResult? = null,
+  val offlineQueue: List<OfflineOutboxItem> = emptyList(),
+  val offlineFlushing: Boolean = false
 )
 
 /**
@@ -215,7 +218,9 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     tokenEconomics = state.tokenEconomics,
     compaction = state.compaction,
     compacting = state.compacting,
-    compactResult = state.compactResult
+    compactResult = state.compactResult,
+    offlineQueue = state.offlineQueue,
+    offlineFlushing = state.offlineFlushing
   )
 }
 
@@ -280,7 +285,9 @@ fun PhasedChatContent(
   latestSignal: Long = 0L,
   toastMessage: String? = null,
   ttsController: MessageTtsController = rememberMessageTtsController(),
-  onShareMessage: ((String) -> Unit)? = null
+  onShareMessage: ((String) -> Unit)? = null,
+  onRetryOfflineQueue: () -> Unit = {},
+  onDismissOfflineItem: (String) -> Unit = {}
 ) {
   val listState = rememberLazyListState()
   val bottomTolerancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
@@ -838,6 +845,57 @@ fun PhasedChatContent(
       }
     }
 
+    // Offline outbox strip shown only when messages are queued locally after transport failure.
+    if (state.offlineQueue.isNotEmpty()) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = OperatorPalette.WarnSurface,
+        border = BorderStroke(1.dp, OperatorPalette.WarnBorder),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 4.dp)
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            val count = state.offlineQueue.size
+            Text(
+              if (state.offlineFlushing) "Sending $count queued message${if (count == 1) "" else "s"}…"
+              else "$count message${if (count == 1) "" else "s"} queued offline",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.Warn
+            )
+            state.offlineQueue.firstOrNull()?.text?.let { preview ->
+              Text(
+                preview.lineSequence().firstOrNull().orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = OperatorPalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
+          }
+          TextButton(
+            onClick = onRetryOfflineQueue,
+            enabled = !state.offlineFlushing
+          ) {
+            Text("Retry", color = OperatorPalette.Accent, fontWeight = FontWeight.SemiBold)
+          }
+          TextButton(
+            onClick = { state.offlineQueue.firstOrNull()?.let { onDismissOfflineItem(it.id) } },
+            enabled = !state.offlineFlushing
+          ) {
+            Text("Drop", color = OperatorPalette.TextSecondary)
+          }
+        }
+      }
+    }
+
     // Phase 2: Browser Dock Pill mounted above the composer when browser is live/takeover/handoff/approval.
     if (shouldShowBrowserDockPill(state.browserLive, pendingBrowserApprovalCount)) {
       BrowserDockPill(
@@ -1015,6 +1073,8 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       onToggleEngine = viewModel::toggleEngine,
       onCompactThread = viewModel::compactThread,
       onToggleTempChat = viewModel::toggleTemporaryChat,
+      onRetryOfflineQueue = viewModel::flushOfflineQueue,
+      onDismissOfflineItem = viewModel::removeOfflineItem,
       showLatest = false,
       latestSignal = latestSignal,
       toastMessage = attachToast,
