@@ -265,6 +265,7 @@ private fun OperatorShell(chatViewModel: ChatViewModel, settings: OperatorSettin
   LaunchedEffect(Unit) {
     chatViewModel.loadSessions(autoOpenLatest = true)
     chatViewModel.loadActiveModel()
+    chatViewModel.refreshUpdate()
   }
 
   OperatorShellFrame(

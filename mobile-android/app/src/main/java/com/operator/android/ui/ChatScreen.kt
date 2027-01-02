@@ -86,7 +86,8 @@ data class PhasedUiState(
   val busy: Boolean = false,
   val model: String = "",
   val tokenParts: List<String> = emptyList(),
-  val error: String? = null
+  val error: String? = null,
+  val update: UpdateState? = null
 )
 
 /**
@@ -108,7 +109,8 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     busy = state.busy,
     model = state.model,
     tokenParts = state.tokenParts,
-    error = state.error
+    error = state.error,
+    update = if (state.updateDownloading) UpdateState.Downloading else state.update
   )
 }
 
@@ -157,6 +159,7 @@ fun PhasedChatContent(
   onLatest: () -> Unit,
   modifier: Modifier = Modifier,
   onOpenDrawer: () -> Unit = {},
+  onInstallUpdate: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -225,6 +228,14 @@ fun PhasedChatContent(
       }
     }
     HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+
+    if (state.update != null) {
+      UpdateBanner(
+        state = state.update,
+        onTap = onInstallUpdate,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+      )
+    }
 
     // Error banner bound directly to state.error.
     state.error?.takeIf { it.isNotBlank() }?.let { err ->
@@ -439,6 +450,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onStop = { viewModel.stopTurn() },
     onLatest = { latestSignal += 1L },
     onOpenDrawer = onOpenDrawer,
+    onInstallUpdate = viewModel::installUpdate,
     showLatest = state.messages.size > 1,
     latestSignal = latestSignal,
     toastMessage = attachToast,
