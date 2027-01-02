@@ -34,7 +34,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -44,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,12 +60,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import com.operator.android.data.BrowseProjectEntry
 import com.operator.android.data.DeployStatusSummary
 import com.operator.android.data.OperatorRepository
+import com.operator.android.data.ProjectBrowseResult
 import com.operator.android.data.ProjectBuildTask
 import com.operator.android.data.ProjectDetail
 import com.operator.android.data.ProjectDiffFile
 import com.operator.android.data.ProjectFileEntry
+import com.operator.android.data.browseProjectDirs
+import com.operator.android.data.clearDeploySuspension
+import com.operator.android.data.createGreenfieldProject
 import com.operator.android.data.createProject
 import com.operator.android.data.deleteProject
 import com.operator.android.data.fetchDeployStatus
@@ -70,6 +78,8 @@ import com.operator.android.data.fetchProjectDiff
 import com.operator.android.data.fetchProjectFiles
 import com.operator.android.data.fetchProjectTasks
 import com.operator.android.data.fetchProjectsDetailed
+import com.operator.android.data.initProjectRepo
+import com.operator.android.data.toggleDeployKillSwitch
 import com.operator.android.data.updateProjectAllowlist
 import kotlinx.coroutines.launch
 
@@ -110,7 +120,25 @@ fun ProjectsScreen(
 
   var showAddDialog by remember { mutableStateOf(false) }
   var creating by remember { mutableStateOf(false) }
+  var browseResult by remember { mutableStateOf<ProjectBrowseResult?>(null) }
+  var browseLoading by remember { mutableStateOf(false) }
+  var browseError by remember { mutableStateOf<String?>(null) }
+  var browseSubpath by remember { mutableStateOf("") }
   val scope = rememberCoroutineScope()
+
+  fun loadBrowseDir(subpath: String) {
+    browseLoading = true
+    browseError = null
+    scope.launch {
+      repository.browseProjectDirs(subpath)
+        .onSuccess {
+          browseSubpath = subpath
+          browseResult = it
+        }
+        .onFailure { browseError = it.message ?: "Failed to browse directories" }
+      browseLoading = false
+    }
+  }
 
   fun reloadList() {
     loading = true
@@ -170,7 +198,10 @@ fun ProjectsScreen(
       val current = selectedProject
       if (current != null) loadProjectDetails(current) else reloadList()
     },
-    onOpenAddDialog = { showAddDialog = true },
+    onOpenAddDialog = {
+      showAddDialog = true
+      loadBrowseDir("")
+    },
     onDismissAddDialog = { if (!creating) showAddDialog = false },
     onCreateProject = { name, rootPath, baseBranch ->
       creating = true
@@ -183,6 +214,53 @@ fun ProjectsScreen(
           }
           .onFailure { error = it.message ?: "Failed to register project" }
         creating = false
+      }
+    },
+    browseResult = browseResult,
+    browseLoading = browseLoading,
+    browseError = browseError,
+    onBrowseSubpath = { subpath -> loadBrowseDir(subpath) },
+    onInitRepo = { entry ->
+      browseLoading = true
+      browseError = null
+      scope.launch {
+        repository.initProjectRepo(entry.path)
+          .onSuccess { loadBrowseDir(browseSubpath) }
+          .onFailure { browseError = it.message ?: "Failed to initialize git repo" }
+        browseLoading = false
+      }
+    },
+    onCreateGreenfield = { name ->
+      creating = true
+      browseError = null
+      scope.launch {
+        repository.createGreenfieldProject(name)
+          .onSuccess { res ->
+            val projectPath = res.optString("projectPath")
+            if (projectPath.isNotBlank()) {
+              repository.createProject(name, projectPath, res.optString("defaultBranch", "main"))
+            }
+            showAddDialog = false
+            reloadList()
+          }
+          .onFailure { browseError = it.message ?: "Failed to create project" }
+        creating = false
+      }
+    },
+    onClearDeploySuspension = {
+      scope.launch {
+        repository.clearDeploySuspension()
+          .onSuccess { reloadList() }
+          .onFailure { error = it.message ?: "Failed to clear deploy suspension" }
+      }
+    },
+    onToggleDeployKillSwitch = { enabled ->
+      scope.launch {
+        repository.toggleDeployKillSwitch(enabled)
+          .onSuccess { newEnabled ->
+            deployStatus = deployStatus?.copy(selfDeployEnabled = newEnabled)
+          }
+          .onFailure { error = it.message ?: "Failed to toggle deploy kill switch" }
       }
     },
     onToggleAllowlist = { project, allowlisted ->
@@ -249,6 +327,14 @@ fun BuildsProjectsScreenContent(
   onOpenAddDialog: () -> Unit = {},
   onDismissAddDialog: () -> Unit = {},
   onCreateProject: (name: String, rootPath: String, baseBranch: String) -> Unit = { _, _, _ -> },
+  browseResult: ProjectBrowseResult? = null,
+  browseLoading: Boolean = false,
+  browseError: String? = null,
+  onBrowseSubpath: (String) -> Unit = {},
+  onInitRepo: (BrowseProjectEntry) -> Unit = {},
+  onCreateGreenfield: (String) -> Unit = {},
+  onClearDeploySuspension: (() -> Unit)? = null,
+  onToggleDeployKillSwitch: ((Boolean) -> Unit)? = null,
   onToggleAllowlist: (ProjectDetail, Boolean) -> Unit = { _, _ -> },
   onDeleteProject: ((ProjectDetail) -> Unit)? = null,
   onSelectProject: (ProjectDetail) -> Unit = {},
@@ -308,7 +394,11 @@ fun BuildsProjectsScreenContent(
       ) {
         if (deployStatus != null) {
           item(key = "deploy_banner") {
-            DeployStatusBanner(deployStatus)
+            DeployStatusBanner(
+              deploy = deployStatus,
+              onClearSuspension = onClearDeploySuspension,
+              onToggleKillSwitch = onToggleDeployKillSwitch
+            )
           }
         }
         if (!loading && projects.isEmpty()) {
@@ -351,6 +441,12 @@ fun BuildsProjectsScreenContent(
   if (showAddDialog) {
     AddProjectDialog(
       creating = creatingProject,
+      browseResult = browseResult,
+      browseLoading = browseLoading,
+      browseError = browseError,
+      onBrowseSubpath = onBrowseSubpath,
+      onInitRepo = onInitRepo,
+      onCreateGreenfield = onCreateGreenfield,
       onDismiss = onDismissAddDialog,
       onSubmit = onCreateProject
     )
@@ -416,7 +512,11 @@ private fun ProjectsListHeader(
 }
 
 @Composable
-private fun DeployStatusBanner(deploy: DeployStatusSummary) {
+private fun DeployStatusBanner(
+  deploy: DeployStatusSummary,
+  onClearSuspension: (() -> Unit)? = null,
+  onToggleKillSwitch: ((Boolean) -> Unit)? = null
+) {
   val isHealthy = deploy.status.equals("deployed", ignoreCase = true) ||
     deploy.status.equals("idle", ignoreCase = true)
   val isWarn = deploy.deploySuspended ||
@@ -506,6 +606,41 @@ private fun DeployStatusBanner(deploy: DeployStatusSummary) {
           maxLines = 2,
           overflow = TextOverflow.Ellipsis
         )
+      }
+      if (onToggleKillSwitch != null || (deploy.deploySuspended && onClearSuspension != null)) {
+        HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          if (onToggleKillSwitch != null) {
+            Text(
+              "Self-deploy",
+              style = MaterialTheme.typography.labelMedium,
+              color = OperatorPalette.TextSecondary,
+              modifier = Modifier.weight(1f)
+            )
+            Switch(
+              checked = deploy.selfDeployEnabled,
+              onCheckedChange = onToggleKillSwitch,
+              colors = SwitchDefaults.colors(
+                checkedThumbColor = OperatorPalette.OnAccent,
+                checkedTrackColor = OperatorPalette.Accent,
+                uncheckedThumbColor = OperatorPalette.TextSecondary,
+                uncheckedTrackColor = OperatorPalette.SurfaceHigh
+              )
+            )
+          }
+          if (deploy.deploySuspended && onClearSuspension != null) {
+            OutlinedButton(
+              onClick = onClearSuspension,
+              border = BorderStroke(1.dp, OperatorPalette.WarnBorder)
+            ) {
+              Text("Clear Suspension", color = OperatorPalette.Warn, style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
       }
     }
   }
@@ -1117,12 +1252,20 @@ private fun EmptyTabState(
 @Composable
 private fun AddProjectDialog(
   creating: Boolean,
+  browseResult: ProjectBrowseResult? = null,
+  browseLoading: Boolean = false,
+  browseError: String? = null,
+  onBrowseSubpath: (String) -> Unit = {},
+  onInitRepo: (BrowseProjectEntry) -> Unit = {},
+  onCreateGreenfield: (String) -> Unit = {},
   onDismiss: () -> Unit,
   onSubmit: (name: String, rootPath: String, baseBranch: String) -> Unit
 ) {
   var name by remember { mutableStateOf("") }
   var rootPath by remember { mutableStateOf("") }
   var baseBranch by remember { mutableStateOf("develop") }
+  var mode by remember { mutableIntStateOf(0) } // 0 = Manual, 1 = Browse
+  var greenfieldName by remember { mutableStateOf("") }
 
   val fieldColors = OutlinedTextFieldDefaults.colors(
     focusedTextColor = OperatorPalette.TextPrimary,
@@ -1137,50 +1280,180 @@ private fun AddProjectDialog(
   AlertDialog(
     onDismissRequest = onDismiss,
     properties = DialogProperties(usePlatformDefaultWidth = false),
-    modifier = Modifier.padding(horizontal = 24.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 20.dp),
     containerColor = OperatorPalette.Surface,
     titleContentColor = OperatorPalette.TextPrimary,
     textContentColor = OperatorPalette.TextSecondary,
     title = { Text("Add Project", fontWeight = FontWeight.SemiBold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
-          value = name,
-          onValueChange = { name = it },
-          label = { Text("Project Name") },
-          singleLine = true,
-          colors = fieldColors,
-          modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-          value = rootPath,
-          onValueChange = { rootPath = it },
-          label = { Text("Root Path") },
-          placeholder = { Text("/workspace/my-repo", color = OperatorPalette.TextSecondary) },
-          singleLine = true,
-          colors = fieldColors,
-          modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-          value = baseBranch,
-          onValueChange = { baseBranch = it },
-          label = { Text("Base Branch") },
-          singleLine = true,
-          colors = fieldColors,
-          modifier = Modifier.fillMaxWidth()
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(label = "Manual", selected = mode == 0, onClick = { mode = 0 })
+          FilterChip(
+            label = "Browse Workspace",
+            selected = mode == 1,
+            onClick = {
+              mode = 1
+              if (browseResult == null) onBrowseSubpath("")
+            }
+          )
+        }
+        if (mode == 0) {
+          OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Project Name") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = rootPath,
+            onValueChange = { rootPath = it },
+            label = { Text("Root Path") },
+            placeholder = { Text("/workspace/my-repo", color = OperatorPalette.TextSecondary) },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+          )
+          OutlinedTextField(
+            value = baseBranch,
+            onValueChange = { baseBranch = it },
+            label = { Text("Base Branch") },
+            singleLine = true,
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth()
+          )
+        } else {
+          // Greenfield project creator
+          Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            OutlinedTextField(
+              value = greenfieldName,
+              onValueChange = { greenfieldName = it },
+              label = { Text("New greenfield repo") },
+              singleLine = true,
+              colors = fieldColors,
+              modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+              onClick = {
+                val clean = greenfieldName.trim()
+                if (clean.isNotEmpty()) {
+                  onCreateGreenfield(clean)
+                  greenfieldName = ""
+                }
+              },
+              enabled = !creating && greenfieldName.isNotBlank()
+            ) {
+              Text("Create")
+            }
+          }
+          browseError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+          }
+          browseResult?.let { result ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              if (!result.isAtRoot) {
+                TextButton(onClick = {
+                  val parentRel = result.relPath.substringBeforeLast('/', "")
+                  onBrowseSubpath(parentRel)
+                }) {
+                  Text("← Up", color = OperatorPalette.Accent)
+                }
+              }
+              Text(
+                result.relPath,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = OperatorPalette.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+              )
+            }
+            if (browseLoading) {
+              Text("Loading directories…", style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextSecondary)
+            }
+            LazyColumn(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(220.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              items(result.items, key = { it.path }) { entry ->
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = OperatorPalette.SurfaceHigh,
+                  border = BorderStroke(
+                    1.dp,
+                    if (entry.isGitRepo) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+                  ),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                      if (entry.isGitRepo) {
+                        name = entry.name
+                        rootPath = entry.path
+                        baseBranch = entry.defaultBranch
+                        mode = 0
+                      } else {
+                        onBrowseSubpath(entry.relPath)
+                      }
+                    }
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                    Column(Modifier.weight(1f)) {
+                      Text(
+                        entry.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = OperatorPalette.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                      Text(
+                        if (entry.isGitRepo) "git · ${entry.defaultBranch} · ${entry.toolchain}" else entry.toolchain,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (entry.isGitRepo) OperatorPalette.Accent else OperatorPalette.TextSecondary
+                      )
+                    }
+                    if (!entry.isGitRepo) {
+                      TextButton(onClick = { onInitRepo(entry) }, enabled = !browseLoading) {
+                        Text("Init Git", style = MaterialTheme.typography.labelSmall, color = OperatorPalette.Accent)
+                      }
+                    } else {
+                      Text("Use", style = MaterialTheme.typography.labelSmall, color = OperatorPalette.Accent)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     confirmButton = {
-      Button(
-        onClick = { onSubmit(name.trim(), rootPath.trim(), baseBranch.trim().ifBlank { "develop" }) },
-        enabled = !creating && name.isNotBlank() && rootPath.isNotBlank(),
-        colors = ButtonDefaults.buttonColors(
-          containerColor = OperatorPalette.Accent,
-          contentColor = OperatorPalette.OnAccent
-        )
-      ) {
-        Text(if (creating) "Adding…" else "Add")
+      if (mode == 0) {
+        Button(
+          onClick = { onSubmit(name.trim(), rootPath.trim(), baseBranch.trim().ifBlank { "develop" }) },
+          enabled = !creating && name.isNotBlank() && rootPath.isNotBlank(),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Accent,
+            contentColor = OperatorPalette.OnAccent
+          )
+        ) {
+          Text(if (creating) "Adding…" else "Add")
+        }
       }
     },
     dismissButton = {

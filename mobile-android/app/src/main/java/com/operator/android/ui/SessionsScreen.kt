@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -261,6 +263,8 @@ private fun drawerNavIcon(label: String): ImageVector = when (label.lowercase())
   "schedules" -> OperatorIcons.NavSchedules
   "skills" -> OperatorIcons.NavSkills
   "memory" -> OperatorIcons.NavMemory
+  "tasks" -> Icons.AutoMirrored.Filled.List
+  "traces" -> Icons.Default.PlayArrow
   else -> OperatorIcons.NavSettings
 }
 

@@ -80,6 +80,8 @@ import com.operator.android.ui.ProjectsScreen
 import com.operator.android.ui.SchedulesScreen
 import com.operator.android.ui.SettingsScreen
 import com.operator.android.ui.SkillsScreen
+import com.operator.android.ui.TasksScreen
+import com.operator.android.ui.TracesScreen
 import com.operator.android.ui.WorkspaceScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -509,6 +511,8 @@ private fun OperatorShell(
       OperatorDestination.Schedules -> SchedulesScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Skills -> SkillsScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Memory -> MemoryScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Tasks -> TasksScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Traces -> TracesScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Settings -> SettingsScreen(
         settings = settings,
         repository = repository,

@@ -9,8 +9,16 @@ export async function GET(request: NextRequest) {
   try {
     const url = new URL(request.url);
     const relPath = url.searchParams.get("path") ?? "";
+    const depthParam = url.searchParams.get("depth");
+    let maxDepth: number | undefined;
+    if (depthParam !== null && depthParam.trim() !== "") {
+      const parsed = Number.parseInt(depthParam, 10);
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        maxDepth = Math.min(parsed, 8);
+      }
+    }
     const root = resolveHostCheckoutRoot();
-    const tree = listExplorerTree(root, relPath);
+    const tree = listExplorerTree(root, relPath, maxDepth ? { maxDepth } : undefined);
     return NextResponse.json({ rootName: tree.name, tree });
   } catch (err) {
     if (err instanceof ExplorerAccessError) {
