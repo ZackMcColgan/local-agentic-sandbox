@@ -1,12 +1,19 @@
 package com.operator.android.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.github.takahirom.roborazzi.captureRoboImage
 import com.operator.android.data.BrowserHandoff
+import java.io.ByteArrayOutputStream
 import com.operator.android.data.BrowserLiveAction
 import com.operator.android.data.BrowserLiveEvent
 import com.operator.android.data.BrowserLiveUiState
@@ -27,10 +34,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-xxxhdpi")
 class BrowserLiveTest {
   @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
 
@@ -196,5 +205,48 @@ class BrowserLiveTest {
     composeRule.onNodeWithText("Approve").performScrollTo().assertIsDisplayed()
     assertTrue(takeoverStarted)
     assertTrue(privacyToggled)
+  }
+
+  @Test fun liveSheetFullscreenToggleDecodesValidJpegAndRestoresChrome() {
+    val bmp = Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    canvas.drawColor(Color.rgb(12, 24, 20))
+    val out = ByteArrayOutputStream()
+    bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+    val jpegBytes = out.toByteArray()
+    assertTrue("Encoded sample must pass JPEG SOI verification", isValidJpegFrame(jpegBytes))
+
+    val live = BrowserLiveUiState(
+      sessionActive = true,
+      sessionState = BrowserSessionState.AGENT_ACTING,
+      url = "https://github.com/ZackMcColgan/local-agentic-sandbox",
+      title = "Repository",
+      frameBytes = jpegBytes,
+      frameSeq = 1
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        BrowserLiveSheetContent(
+          liveState = live,
+          browserApprovals = emptyList(),
+          onReconnect = {},
+          onStartTakeover = {},
+          onEndTakeover = {},
+          onTogglePrivacy = {},
+          onApprove = {},
+          onReject = {},
+          onClose = {}
+        )
+      }
+    }
+
+    composeRule.onNodeWithContentDescription("Live Chromium browser viewport").assertIsDisplayed()
+    composeRule.onNodeWithText("Full").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Take over").assertDoesNotExist()
+    composeRule.onNodeWithText("Exit full").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/browserFullscreen.png")
+    composeRule.onNodeWithText("Exit full").performClick()
+    composeRule.onNodeWithText("Full").assertIsDisplayed()
+    composeRule.onNodeWithText("Take over").assertIsDisplayed()
   }
 }

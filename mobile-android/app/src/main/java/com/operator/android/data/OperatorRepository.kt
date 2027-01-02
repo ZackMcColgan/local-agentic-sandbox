@@ -984,10 +984,14 @@ class OperatorRepository(private val settings: OperatorSettings) {
   }
 
   /** Lists workspace directory entries from GET /api/explorer/tree. */
-  suspend fun fetchWorkspaceTree(relPath: String = ""): Result<List<WorkspaceNode>> =
+  suspend fun fetchWorkspaceTree(relPath: String = "", depth: Int? = null): Result<List<WorkspaceNode>> =
     withContext(Dispatchers.IO) {
       runCatching {
-        val query = if (relPath.isBlank()) "" else "?path=${java.net.URLEncoder.encode(relPath, "UTF-8")}"
+        val params = buildList {
+          if (relPath.isNotBlank()) add("path=${java.net.URLEncoder.encode(relPath, "UTF-8")}")
+          if (depth != null && depth >= 1) add("depth=$depth")
+        }
+        val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
         val json = openJson("GET", "/api/explorer/tree$query", null)
         val tree = json.optJSONObject("tree") ?: JSONObject()
         val children = tree.optJSONArray("children") ?: org.json.JSONArray()

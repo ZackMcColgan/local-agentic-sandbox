@@ -20,6 +20,12 @@ class PhaseAParityRepositoryTest {
       {
         "enabled": true,
         "configured": true,
+        "lastResult": {
+          "event": "task.completed",
+          "ok": false,
+          "at": "2027-01-01T22:34:06.437Z",
+          "errorSummary": "The operation was aborted due to timeout"
+        },
         "telegram": {
           "enabled": true,
           "configured": true,
@@ -33,6 +39,10 @@ class PhaseAParityRepositoryTest {
     assertTrue(parsed.configured)
     assertEquals("telegram", parsed.channel)
     assertEquals("Active", parsed.statusText)
+    assertEquals("task.completed", parsed.lastResultEvent)
+    assertEquals(false, parsed.lastResultOk)
+    assertEquals("The operation was aborted due to timeout", parsed.lastResultError)
+    assertEquals("2027-01-01T22:34:06.437Z", parsed.lastResultAt)
   }
 
   @Test
@@ -74,9 +84,10 @@ class PhaseAParityRepositoryTest {
         "sessions": [
           {
             "sessionId": "turn_1",
+            "traceId": "abcdef0123456789",
             "threadId": "t1",
-            "status": "completed",
-            "durationMs": 420,
+            "startTime": 1767350000000,
+            "totalDurationMs": 420,
             "spans": [{"spanId": "s1", "name": "agent.turn", "status": "ok", "durationMs": 420}]
           }
         ]
@@ -86,7 +97,10 @@ class PhaseAParityRepositoryTest {
     val list = parseTraceSessionsResponse(listJson)
     assertEquals(1, list.size)
     assertEquals("turn_1", list[0].sessionId)
+    assertEquals("abcdef0123456789", list[0].traceId)
     assertEquals("t1", list[0].threadId)
+    assertEquals(420L, list[0].durationMs)
+    assertTrue(list[0].startedAt?.contains("T") == true)
     assertEquals(1, list[0].spans.size)
 
     val singleJson = JSONObject("""{"session": {"sessionId": "turn_2", "status": "ok"}}""")
@@ -125,7 +139,16 @@ class PhaseAParityRepositoryTest {
       """
       {
         "tasks": [
-          {"taskId": "task-1", "goal": "Fix build", "status": "parked", "branch": "feat/fix", "parkedReason": "timeout"}
+          {
+            "taskId": "task-1",
+            "goal": "Fix build",
+            "status": "parked",
+            "branch": "feat/fix",
+            "parkedReason": "timeout",
+            "ambiguityFlags": [
+              {"id": "flag-1", "judgmentCall": "Skip legacy migration?", "reviewed": false}
+            ]
+          }
         ]
       }
       """.trimIndent()
@@ -135,6 +158,21 @@ class PhaseAParityRepositoryTest {
     assertEquals("task-1", tasks[0].taskId)
     assertEquals("timeout", tasks[0].parkedReason)
     assertNull(tasks[0].threadId)
+    assertEquals(1, tasks[0].ambiguityFlags.size)
+    assertEquals("flag-1", tasks[0].ambiguityFlags[0].id)
+    assertFalse(tasks[0].ambiguityFlags[0].reviewed)
+  }
+
+  @Test
+  fun parseWorkspaceFilePreview_readsSizeAndTruncated() {
+    val json = JSONObject(
+      """{"path":"src/main.ts","content":"console.log(1)","size":300000,"truncated":true}"""
+    )
+    val preview = parseWorkspaceFilePreview(json, "fallback.ts")
+    assertEquals("src/main.ts", preview.path)
+    assertEquals("console.log(1)", preview.content)
+    assertEquals(300000L, preview.size)
+    assertTrue(preview.truncated)
   }
 
   @Test

@@ -12,7 +12,11 @@ data class NotificationSettingsSummary(
   val configured: Boolean = false,
   val channel: String = "telegram",
   val statusText: String = "",
-  val lastSentAt: String? = null
+  val lastSentAt: String? = null,
+  val lastResultEvent: String? = null,
+  val lastResultOk: Boolean? = null,
+  val lastResultAt: String? = null,
+  val lastResultError: String? = null
 )
 
 /** Host runner health snapshot served by GET /api/host/status. */
@@ -48,12 +52,28 @@ data class TraceSpanSummary(
 /** Trace session summary served by GET /api/traces. */
 data class TraceSessionSummary(
   val sessionId: String,
+  val traceId: String? = null,
   val threadId: String? = null,
   val status: String = "completed",
   val startedAt: String? = null,
   val durationMs: Long? = null,
   val spanCount: Int = 0,
   val spans: List<TraceSpanSummary> = emptyList()
+)
+
+/** Ambiguity flag attached to an overnight task served by GET /api/tasks. */
+data class TaskAmbiguityFlag(
+  val id: String,
+  val judgmentCall: String,
+  val reviewed: Boolean = false
+)
+
+/** Workspace file metadata and text preview served by GET /api/explorer/read. */
+data class WorkspaceFilePreview(
+  val path: String,
+  val content: String,
+  val size: Long = 0L,
+  val truncated: Boolean = false
 )
 
 /** Project directory browse entry served by GET /api/projects/browse. */
@@ -85,7 +105,8 @@ data class OvernightTaskSummary(
   val toolchain: String = "",
   val threadId: String? = null,
   val parkedReason: String? = null,
-  val updatedAt: String? = null
+  val updatedAt: String? = null,
+  val ambiguityFlags: List<TaskAmbiguityFlag> = emptyList()
 )
 
 /** Result of POST /api/skills approve/reject/propose action. */
@@ -106,6 +127,14 @@ internal fun parseNotificationSettings(json: JSONObject): NotificationSettingsSu
     "configured",
     tg.optBoolean("hasToken", tg.optBoolean("ready", false))
   )
+  val lastResult = tg.optJSONObject("lastResult") ?: json.optJSONObject("lastResult")
+  val lastResultOk = if (lastResult != null && lastResult.has("ok") && !lastResult.isNull("ok")) {
+    lastResult.optBoolean("ok")
+  } else null
+  val lastResultEvent = lastResult?.optCleanNullable("event")
+  val lastResultAt = lastResult?.optCleanNullable("at")
+  val lastResultError = lastResult?.optCleanNullable("errorSummary")
+    ?: lastResult?.optCleanNullable("error")
   val statusText = tg.optCleanNullable("status")
     ?: tg.optCleanNullable("reason")
     ?: when {
@@ -118,7 +147,11 @@ internal fun parseNotificationSettings(json: JSONObject): NotificationSettingsSu
     configured = configured,
     channel = tg.optCleanNullable("channel") ?: "telegram",
     statusText = statusText,
-    lastSentAt = tg.optCleanNullable("lastSentAt")
+    lastSentAt = tg.optCleanNullable("lastSentAt") ?: lastResultAt,
+    lastResultEvent = lastResultEvent,
+    lastResultOk = lastResultOk,
+    lastResultAt = lastResultAt,
+    lastResultError = lastResultError
   )
 }
 
@@ -151,14 +184,31 @@ internal fun parseTraceSession(obj: JSONObject): TraceSessionSummary? {
       durationMs = duration
     )
   }
-  val duration = if (obj.has("durationMs") && !obj.isNull("durationMs")) {
-    obj.optLong("durationMs", -1L).takeIf { it >= 0L }
-  } else null
+  val duration = when {
+    obj.has("totalDurationMs") && !obj.isNull("totalDurationMs") ->
+      obj.optLong("totalDurationMs", -1L).takeIf { it >= 0L }
+    obj.has("durationMs") && !obj.isNull("durationMs") ->
+      obj.optLong("durationMs", -1L).takeIf { it >= 0L }
+    else -> null
+  }
+  val startedAt = obj.optCleanNullable("startedAt") ?: run {
+    val raw = obj.opt("startTime")
+    when (raw) {
+      is Number -> java.time.Instant.ofEpochMilli(raw.toLong()).toString()
+      is String -> raw.trim().ifBlank { null }
+      else -> null
+    }
+  }
+  val derivedStatus = obj.optCleanNullable("status") ?: when {
+    spans.any { it.status.equals("error", ignoreCase = true) } -> "error"
+    else -> "completed"
+  }
   return TraceSessionSummary(
     sessionId = sessionId,
+    traceId = obj.optCleanNullable("traceId"),
     threadId = obj.optCleanNullable("threadId"),
-    status = obj.optCleanNullable("status") ?: "completed",
-    startedAt = obj.optCleanNullable("startedAt") ?: obj.optCleanNullable("startTime"),
+    status = derivedStatus,
+    startedAt = startedAt,
     durationMs = duration,
     spanCount = obj.optInt("spanCount", spans.size).coerceAtLeast(spans.size),
     spans = spans
@@ -205,6 +255,16 @@ internal fun parseOvernightTasksResponse(json: JSONObject): List<OvernightTaskSu
   return (0 until arr.length()).mapNotNull { i ->
     val obj = arr.optJSONObject(i) ?: return@mapNotNull null
     val taskId = obj.optCleanNullable("taskId") ?: obj.optCleanNullable("id") ?: return@mapNotNull null
+    val flagsArr = obj.optJSONArray("ambiguityFlags") ?: JSONArray()
+    val flags = (0 until flagsArr.length()).mapNotNull { fIdx ->
+      val f = flagsArr.optJSONObject(fIdx) ?: return@mapNotNull null
+      val fId = f.optCleanNullable("id") ?: return@mapNotNull null
+      TaskAmbiguityFlag(
+        id = fId,
+        judgmentCall = f.optCleanNullable("judgmentCall") ?: f.optCleanNullable("description") ?: fId,
+        reviewed = f.optBoolean("reviewed", false)
+      )
+    }
     OvernightTaskSummary(
       taskId = taskId,
       goal = obj.optCleanNullable("goal") ?: taskId,
@@ -213,10 +273,19 @@ internal fun parseOvernightTasksResponse(json: JSONObject): List<OvernightTaskSu
       toolchain = obj.optCleanNullable("toolchain") ?: "",
       threadId = obj.optCleanNullable("threadId"),
       parkedReason = obj.optCleanNullable("parkedReason"),
-      updatedAt = obj.optCleanNullable("updatedAt") ?: obj.optCleanNullable("startedAt")
+      updatedAt = obj.optCleanNullable("updatedAt") ?: obj.optCleanNullable("startedAt"),
+      ambiguityFlags = flags
     )
   }
 }
+
+internal fun parseWorkspaceFilePreview(json: JSONObject, fallbackPath: String): WorkspaceFilePreview =
+  WorkspaceFilePreview(
+    path = json.optCleanNullable("path") ?: fallbackPath,
+    content = json.optString("content"),
+    size = json.optLong("size", 0L).coerceAtLeast(0L),
+    truncated = json.optBoolean("truncated", false)
+  )
 
 internal fun buildSkillActionPayload(
   action: String,
@@ -523,5 +592,14 @@ suspend fun OperatorRepository.toggleDeployKillSwitch(enabled: Boolean): Result<
         .put("enabled", enabled)
         .toString()
       openJson("POST", "/api/deploy", body).optBoolean("selfDeployEnabled", enabled)
+    }
+  }
+
+/** Reads a workspace file preview with size and truncation metadata from GET /api/explorer/read. */
+suspend fun OperatorRepository.fetchWorkspaceFilePreview(relPath: String): Result<WorkspaceFilePreview> =
+  withContext(Dispatchers.IO) {
+    runCatching {
+      val query = "?path=${URLEncoder.encode(relPath, "UTF-8")}"
+      parseWorkspaceFilePreview(openJson("GET", "/api/explorer/read$query", null), relPath)
     }
   }

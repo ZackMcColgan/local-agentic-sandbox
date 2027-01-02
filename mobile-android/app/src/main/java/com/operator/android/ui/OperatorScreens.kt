@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,9 +66,11 @@ import com.operator.android.data.NotificationSettingsSummary
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.ProjectInfo
+import com.operator.android.data.WorkspaceFilePreview
 import com.operator.android.data.WorkspaceNode
 import com.operator.android.data.fetchHostStatus
 import com.operator.android.data.fetchNotificationSettings
+import com.operator.android.data.fetchWorkspaceFilePreview
 import com.operator.android.data.probeHost
 import com.operator.android.data.sendTestOutboundNotification
 import com.operator.android.data.setNotificationsEnabled
@@ -83,6 +88,8 @@ enum class OperatorDestination(val label: String) {
   Schedules("Schedules"),
   Skills("Skills"),
   Memory("Memory"),
+  Tasks("Tasks"),
+  Traces("Traces"),
   Settings("Settings")
 }
 
@@ -170,8 +177,12 @@ fun WorkspaceScreenContent(
   onRefresh: () -> Unit,
   onNavigateUp: () -> Unit,
   onSelectNode: (WorkspaceNode) -> Unit,
-  contentPadding: PaddingValues = PaddingValues(0.dp)
+  contentPadding: PaddingValues = PaddingValues(0.dp),
+  fileSizeBytes: Long? = null,
+  fileTruncated: Boolean = false,
+  loading: Boolean = false
 ) {
+  val clipboard = LocalClipboardManager.current
   Column(
     Modifier
       .fillMaxSize()
@@ -190,22 +201,84 @@ fun WorkspaceScreenContent(
           style = MaterialTheme.typography.labelMedium,
           color = OperatorPalette.TextSecondary,
           maxLines = 1,
-          overflow = TextOverflow.Ellipsis
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f)
         )
+        if (fileContent != null) {
+          TextButton(onClick = { clipboard.setText(AnnotatedString(fileContent)) }) {
+            Text("Copy", color = OperatorPalette.Accent)
+          }
+        }
       }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+    if (fileContent != null && (fileSizeBytes != null || fileTruncated)) {
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        fileSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, OperatorPalette.Hairline)
+          ) {
+            Text(
+              if (bytes < 1024L) "${bytes}B" else "${bytes / 1024L}KB",
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = FontFamily.Monospace,
+              color = OperatorPalette.TextSecondary,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+          }
+        }
+        if (fileTruncated) {
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = OperatorPalette.WarnSurface,
+            border = BorderStroke(1.dp, OperatorPalette.WarnBorder)
+          ) {
+            Text(
+              "Truncated preview (256 KB limit)",
+              style = MaterialTheme.typography.labelSmall,
+              color = OperatorPalette.Warn,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+          }
+        }
+      }
+    }
+    error?.let {
+      Row(
+        Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        TextButton(onClick = onRefresh) { Text("Retry", color = OperatorPalette.Accent) }
+      }
+    }
+    if (loading && nodes.isEmpty() && fileContent == null) {
+      Text("Loading workspace…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
+    }
     if (fileContent != null) {
-      Text(
-        fileContent,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        color = OperatorPalette.TextPrimary,
+      Box(
         modifier = Modifier
           .weight(1f)
           .fillMaxWidth()
           .verticalScroll(rememberScrollState())
+          .horizontalScroll(rememberScrollState())
           .padding(16.dp)
-      )
+      ) {
+        Text(
+          fileContent,
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          color = OperatorPalette.TextPrimary
+        )
+      }
     } else {
       LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
         items(nodes, key = { it.path }) { node ->
@@ -232,7 +305,7 @@ fun WorkspaceScreenContent(
   }
 }
 
-/** Workspace file explorer wired to GET /api/explorer/tree and GET /api/explorer/read. */
+/** Workspace file explorer wired to GET /api/explorer/tree?depth=1 and GET /api/explorer/read. */
 @Composable
 fun WorkspaceScreen(
   repository: OperatorRepository,
@@ -242,21 +315,36 @@ fun WorkspaceScreen(
   var currentPath by remember { mutableStateOf("") }
   var nodes by remember { mutableStateOf<List<WorkspaceNode>>(emptyList()) }
   var selectedFile by remember { mutableStateOf<String?>(null) }
-  var fileContent by remember { mutableStateOf<String?>(null) }
+  var filePreview by remember { mutableStateOf<WorkspaceFilePreview?>(null) }
+  var loading by remember { mutableStateOf(true) }
   var error by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
 
   fun loadDir(path: String) {
     selectedFile = null
-    fileContent = null
+    filePreview = null
+    loading = true
     error = null
     scope.launch {
-      repository.fetchWorkspaceTree(path)
+      repository.fetchWorkspaceTree(path, depth = 1)
         .onSuccess {
           currentPath = path
           nodes = it
         }
         .onFailure { error = it.message ?: "Failed to load workspace" }
+      loading = false
+    }
+  }
+
+  fun loadFile(path: String) {
+    selectedFile = path
+    loading = true
+    error = null
+    scope.launch {
+      repository.fetchWorkspaceFilePreview(path)
+        .onSuccess { filePreview = it }
+        .onFailure { error = it.message ?: "Failed to read file" }
+      loading = false
     }
   }
 
@@ -266,14 +354,20 @@ fun WorkspaceScreen(
     currentPath = currentPath,
     nodes = nodes,
     selectedFile = selectedFile,
-    fileContent = fileContent,
+    fileContent = filePreview?.content,
+    fileSizeBytes = filePreview?.size,
+    fileTruncated = filePreview?.truncated == true,
+    loading = loading,
     error = error,
     onOpenDrawer = onOpenDrawer,
-    onRefresh = { loadDir(currentPath) },
+    onRefresh = {
+      val file = selectedFile
+      if (file != null) loadFile(file) else loadDir(currentPath)
+    },
     onNavigateUp = {
       if (selectedFile != null) {
         selectedFile = null
-        fileContent = null
+        filePreview = null
       } else {
         loadDir(currentPath.substringBeforeLast('/', ""))
       }
@@ -282,12 +376,7 @@ fun WorkspaceScreen(
       if (node.isDirectory) {
         loadDir(node.path)
       } else {
-        selectedFile = node.path
-        scope.launch {
-          repository.fetchWorkspaceFile(node.path)
-            .onSuccess { fileContent = it }
-            .onFailure { error = it.message ?: "Failed to read file" }
-        }
+        loadFile(node.path)
       }
     },
     contentPadding = contentPadding
@@ -349,7 +438,9 @@ fun SettingsScreenContent(
   onRegisterPush: () -> Unit = {},
   onSendTestPush: () -> Unit = {},
   hostRunnerStatus: HostRunnerStatus? = null,
+  hostRunnerError: String? = null,
   outboundNotifications: NotificationSettingsSummary? = null,
+  outboundError: String? = null,
   outboundFeedback: String? = null,
   onToggleOutboundNotifications: (Boolean) -> Unit = {},
   onSendTestOutbound: () -> Unit = {},
@@ -508,7 +599,11 @@ fun SettingsScreenContent(
             )
             Switch(checked = hs.browserEnabled, onCheckedChange = onToggleBrowserLane)
           }
+        }
+        if (hostRunnerStatus != null || !hostRunnerError.isNullOrBlank()) {
+          HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
           hostRunnerStatus?.let { status ->
+            val hasDrift = status.hasContractDrift || status.hasShaDrift
             val driftLabel = when {
               status.hasContractDrift -> "Contract SHA drift"
               status.hasShaDrift -> "Runner SHA drift"
@@ -518,11 +613,35 @@ fun SettingsScreenContent(
             Text(
               "Runner status: ${status.runnerState} · $driftLabel",
               style = MaterialTheme.typography.bodySmall,
-              color = if (status.hasContractDrift || status.hasShaDrift || !status.runnerAvailable) {
+              fontWeight = if (hasDrift) FontWeight.SemiBold else FontWeight.Normal,
+              color = if (hasDrift || !status.runnerAvailable) {
                 OperatorPalette.Warn
               } else {
                 OperatorPalette.TextSecondary
               }
+            )
+            if (!status.expectedSha.isNullOrBlank() || !status.actualSha.isNullOrBlank()) {
+              Text(
+                "Runner SHA: ${status.actualSha?.take(8) ?: "—"} / expected ${status.expectedSha?.take(8) ?: "—"}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = if (status.hasShaDrift) OperatorPalette.Warn else OperatorPalette.TextSecondary
+              )
+            }
+            if (!status.expectedContractSha.isNullOrBlank() || !status.actualContractSha.isNullOrBlank()) {
+              Text(
+                "Contract SHA: ${status.actualContractSha?.take(8) ?: "—"} / expected ${status.expectedContractSha?.take(8) ?: "—"}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = if (status.hasContractDrift) OperatorPalette.Warn else OperatorPalette.TextSecondary
+              )
+            }
+          }
+          hostRunnerError?.let { msg ->
+            Text(
+              "Host status check failed: $msg",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error
             )
           }
         }
@@ -711,40 +830,62 @@ fun SettingsScreenContent(
         }
       }
 
-      // Card 5: Server Outbound Alerts (shown when /api/settings/notifications responds)
-      outboundNotifications?.let { outbound ->
+      // Card 5: Server Outbound Alerts (shows live status, lastResult errors, or fetch failure)
+      if (outboundNotifications != null || !outboundError.isNullOrBlank()) {
         SettingsCard {
+          val channelTitle = outboundNotifications?.channel?.replaceFirstChar { it.uppercase() } ?: "Telegram"
           Text(
-            "Server Alerts (${outbound.channel.replaceFirstChar { it.uppercase() }})",
+            "Server Alerts ($channelTitle)",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = OperatorPalette.TextPrimary
           )
-          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-              Text(
-                "Outbound notifications",
-                style = MaterialTheme.typography.bodyMedium,
-                color = OperatorPalette.TextPrimary
-              )
-              Text(
-                outbound.statusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = OperatorPalette.TextSecondary
+          outboundNotifications?.let { outbound ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Column(Modifier.weight(1f)) {
+                Text(
+                  "Outbound notifications",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = OperatorPalette.TextPrimary
+                )
+                Text(
+                  outbound.statusText,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = OperatorPalette.TextSecondary
+                )
+              }
+              Spacer(Modifier.width(12.dp))
+              Switch(
+                checked = outbound.enabled,
+                onCheckedChange = onToggleOutboundNotifications,
+                enabled = outbound.configured
               )
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-              checked = outbound.enabled,
-              onCheckedChange = onToggleOutboundNotifications,
-              enabled = outbound.configured
-            )
+            if (outbound.lastResultOk != null) {
+              val outcome = if (outbound.lastResultOk) "delivered" else "failed"
+              val detail = listOfNotNull(
+                outbound.lastResultEvent?.let { "$it $outcome" } ?: "Last alert $outcome",
+                outbound.lastResultError?.takeIf { !outbound.lastResultOk }
+              ).joinToString(" · ")
+              Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (outbound.lastResultOk) OperatorPalette.Accent else OperatorPalette.Warn
+              )
+            }
+            OutlinedButton(
+              onClick = onSendTestOutbound,
+              enabled = outbound.configured && outbound.enabled
+            ) {
+              Text("Send Server Test")
+            }
           }
-          OutlinedButton(
-            onClick = onSendTestOutbound,
-            enabled = outbound.configured && outbound.enabled
-          ) {
-            Text("Send Server Test")
+          outboundError?.let { err ->
+            Text(
+              "Unable to load server alerts: $err",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error
+            )
           }
           outboundFeedback?.let { msg ->
             Text(
@@ -838,7 +979,9 @@ fun SettingsScreen(
   var probeStatus by remember { mutableStateOf<String?>(null) }
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
   var hostRunnerStatus by remember { mutableStateOf<HostRunnerStatus?>(null) }
+  var hostRunnerError by remember { mutableStateOf<String?>(null) }
   var outboundNotifications by remember { mutableStateOf<NotificationSettingsSummary?>(null) }
+  var outboundError by remember { mutableStateOf<String?>(null) }
   var outboundFeedback by remember { mutableStateOf<String?>(null) }
   var locationEnabled by remember { mutableStateOf(settings.locationEnabled) }
   var locationLabel by remember { mutableStateOf(settings.locationLabel) }
@@ -867,14 +1010,18 @@ fun SettingsScreen(
 
   fun loadServerSettings() {
     error = null
+    hostRunnerError = null
+    outboundError = null
     scope.launch {
       repository.fetchHostSettings()
         .onSuccess { hostSettings = it }
         .onFailure { error = it.message }
       repository.fetchHostStatus()
         .onSuccess { hostRunnerStatus = it }
+        .onFailure { hostRunnerError = it.message }
       repository.fetchNotificationSettings()
         .onSuccess { outboundNotifications = it }
+        .onFailure { outboundError = it.message }
     }
   }
 
@@ -983,7 +1130,9 @@ fun SettingsScreen(
       }
     },
     hostRunnerStatus = hostRunnerStatus,
+    hostRunnerError = hostRunnerError,
     outboundNotifications = outboundNotifications,
+    outboundError = outboundError,
     outboundFeedback = outboundFeedback,
     onToggleOutboundNotifications = { enabled ->
       outboundFeedback = null
