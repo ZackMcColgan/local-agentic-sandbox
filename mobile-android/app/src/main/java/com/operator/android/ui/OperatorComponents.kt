@@ -110,6 +110,36 @@ fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
 
 /** Lightweight Material-style vector icons for the compact composer bar. */
 object OperatorIcons {
+  val Add: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "Add",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(
+        fill = SolidColor(Color.Black),
+        pathFillType = PathFillType.NonZero
+      ) {
+        moveTo(19f, 13f)
+        horizontalLineTo(13f)
+        verticalLineTo(19f)
+        horizontalLineTo(11f)
+        verticalLineTo(13f)
+        horizontalLineTo(5f)
+        verticalLineTo(11f)
+        horizontalLineTo(11f)
+        verticalLineTo(5f)
+        horizontalLineTo(13f)
+        verticalLineTo(11f)
+        horizontalLineTo(19f)
+        verticalLineTo(13f)
+        close()
+      }
+    }.build()
+  }
+
   val Attach: ImageVector by lazy {
     ImageVector.Builder(
       name = "Attach",
@@ -359,19 +389,21 @@ fun SearchField(
   value: String,
   onValueChange: (String) -> Unit,
   placeholder: String,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  maxLines: Int = 1
 ) {
   BasicTextField(
     value = value,
     onValueChange = onValueChange,
-    singleLine = true,
+    singleLine = maxLines == 1,
+    maxLines = maxLines,
     textStyle = MaterialTheme.typography.bodyMedium.copy(color = OperatorPalette.TextPrimary),
     cursorBrush = SolidColor(OperatorPalette.Accent),
-    modifier = modifier.heightIn(min = 40.dp),
+    modifier = modifier.heightIn(min = 48.dp),
     decorationBox = { innerTextField ->
       Box(
         contentAlignment = Alignment.CenterStart,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
       ) {
         if (value.isEmpty()) {
           Text(

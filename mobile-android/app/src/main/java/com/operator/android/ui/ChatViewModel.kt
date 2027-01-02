@@ -11,6 +11,8 @@ import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,8 +55,12 @@ data class ChatUiState(
   val isTemporary: Boolean = false,
   /** Uploaded attachment paths queued for the next message. */
   val attachedFiles: List<String> = emptyList(),
-  /** Slice 3: true while the voice-steer mic is transcribing. */
+  /** Composer draft text (edited manually or populated by voice dictation). */
+  val draft: String = "",
+  /** True while the voice mic is actively transcribing into [draft]. */
   val listening: Boolean = false,
+  /** Transient, non-sticky voice error/hint message; auto-clears and dismissible. */
+  val voiceError: String? = null,
   /** Server-reported active model shown in the header pill; blank hides the pill. */
   val model: String = "",
   /** Live context token count reported by SSE usage events. */
@@ -69,6 +75,14 @@ data class ChatUiState(
   /** True while the update APK is downloading; the banner stays visible but inert. */
   val updateDownloading: Boolean = false
 )
+
+/** Combines an existing composer draft prefix with a newly dictated transcript. */
+internal fun combineDraftWithTranscript(prefix: String, transcript: String): String {
+  val cleanTranscript = transcript.trim()
+  if (cleanTranscript.isEmpty()) return prefix
+  val cleanPrefix = prefix.trimEnd()
+  return if (cleanPrefix.isEmpty()) cleanTranscript else "$cleanPrefix $cleanTranscript"
+}
 
 /** Formats a [ChatEvent.Usage] payload into human-readable token footer parts. */
 internal fun formatUsageTokenParts(usage: ChatEvent.Usage): List<String> {
@@ -271,6 +285,36 @@ class ChatViewModel(
     private set
 
   private var hasOpenedThread: Boolean = false
+  private var voiceErrorClearJob: Job? = null
+
+  /** Updates the composer draft text and clears any transient voice hint. */
+  fun updateDraft(text: String) {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(draft = text, voiceError = null) }
+  }
+
+  /** Dismisses the chat error banner. */
+  fun dismissError() {
+    _state.update { it.copy(error = null) }
+  }
+
+  /** Dismisses the transient voice error notice. */
+  fun dismissVoiceError() {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(voiceError = null) }
+  }
+
+  /** Surfaces a transient, auto-clearing voice notice (never stuck in the main error banner). */
+  fun reportVoiceError(message: String) {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(listening = false, voiceError = message) }
+    voiceErrorClearJob = viewModelScope.launch {
+      delay(VOICE_ERROR_AUTO_DISMISS_MS)
+      _state.update { current ->
+        if (current.voiceError == message) current.copy(voiceError = null) else current
+      }
+    }
+  }
 
   /**
    * Opens an existing session: swaps the active thread and loads its stored
@@ -483,11 +527,16 @@ class ChatViewModel(
       if (trimmed.isEmpty()) refs else "$refs\n\n$trimmed"
     }
     if (outbound.isEmpty() || _state.value.busy) return
+    if (_state.value.listening) voiceSteer.stop()
+    voiceErrorClearJob?.cancel()
     hasOpenedThread = true
     _state.update { current ->
       current.copy(
         busy = true,
         error = null,
+        draft = "",
+        listening = false,
+        voiceError = null,
         attachedFiles = emptyList(),
         thoughts = emptyList(),
         toolPhases = emptyList(),
@@ -532,10 +581,13 @@ class ChatViewModel(
     }
   }
 
-  /** Mid-turn steer of raw draft text (distinct from the mic transcript path). */
+  /** Mid-turn steer of explicit composer draft text (only triggered by the Steer button while running). */
   fun steerDraft(text: String) {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
+    if (_state.value.listening) voiceSteer.stop()
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(draft = "", listening = false, voiceError = null) }
     viewModelScope.launch { repository.steer(threadId, trimmed) }
   }
 
@@ -593,40 +645,47 @@ class ChatViewModel(
   }
 
   /**
-   * Slice 3: start dictation; the transcript is queued as a mid-turn steer via
-   * POST /api/threads/{id}/steer so it reaches the agent without waiting for a turn end.
+   * Starts or stops voice dictation into the composer draft.
+   * Dictated text is ALWAYS drafted into [ChatUiState.draft] for user review/editing
+   * and NEVER auto-sent or auto-steered.
    */
-  fun listenAndSteer() {
-    _state.update { it.copy(listening = true, error = null) }
+  fun toggleVoiceDraft() {
+    if (_state.value.listening) {
+      voiceSteer.stop()
+      _state.update { it.copy(listening = false) }
+      return
+    }
+    val baseDraft = _state.value.draft
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(listening = true, voiceError = null) }
     voiceSteer.start(
+      onPartial = { partial ->
+        _state.update { current ->
+          current.copy(draft = combineDraftWithTranscript(baseDraft, partial))
+        }
+      },
       onResult = { transcript ->
-        _state.update { it.copy(listening = false) }
-        viewModelScope.launch {
-          repository.steer(threadId, transcript)
-            .onSuccess {
-              _state.update {
-                it.copy(
-                  messages = it.messages + ChatBubble(
-                    id = "v-${it.messages.size}",
-                    role = "user",
-                    content = "Steer: $transcript"
-                  )
-                )
-              }
-            }
-            .onFailure { failure ->
-              _state.update { it.copy(error = "Steer failed: ${failure.message}") }
-            }
+        _state.update { current ->
+          current.copy(
+            listening = false,
+            voiceError = null,
+            draft = combineDraftWithTranscript(baseDraft, transcript)
+          )
         }
       },
       onFailure = { message ->
-        _state.update { it.copy(listening = false, error = message) }
+        reportVoiceError(message)
       }
     )
   }
 
   override fun onCleared() {
     super.onCleared()
+    voiceErrorClearJob?.cancel()
     voiceSteer.stop()
+  }
+
+  companion object {
+    private const val VOICE_ERROR_AUTO_DISMISS_MS = 4_500L
   }
 }

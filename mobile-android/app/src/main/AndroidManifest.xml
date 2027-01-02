@@ -5,6 +5,12 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <!-- Needed for ACTION_VIEW APK installs via the system package installer (API 26+). -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+  <!-- Required on Android 11+ (API 30+) to query and bind on-device SpeechRecognizer services. -->
+  <queries>
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
+  </queries>
   <application
     android:name=".OperatorApplication"
     android:allowBackup="false"

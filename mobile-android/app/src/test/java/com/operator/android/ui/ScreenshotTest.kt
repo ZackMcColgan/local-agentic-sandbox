@@ -279,4 +279,60 @@ class ScreenshotTest {
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/updateBannerFailed.png")
   }
+
+  /**
+   * Rich markdown assistant reply + redesigned composer: headings, bold, inline code,
+   * bullet list, table, clickable link, fenced code card with syntax header + Copy,
+   * and multiline composer draft with + attach left, mic icon, and emerald send arrow.
+   */
+  @Test fun chatRichMarkdown() {
+    val richMarkdown = """
+      ## ROCm Bandwidth Comparison
+      Here is a quick summary with **bold**, `inline_code`, and [ROCm docs](https://rocm.docs.amd.com):
+
+      - **RX 9070 XT**: ~896 GB/s (PCIe 5.0 x16)
+      - **RX 7900 XTX**: 960 GB/s (384-bit GDDR6)
+
+      | GPU | Bandwidth | Bus |
+      | --- | --- | --- |
+      | 7900 XTX | 960 GB/s | 384-bit |
+      | 9070 XT | 896 GB/s | 256-bit |
+
+      ```kotlin
+      fun throughput(gbps: Int): String = "${'$'}gbps GB/s"
+      ```
+    """.trimIndent()
+
+    val richState = PhasedUiState(
+      messages = listOf(
+        ChatBubble(id = "u1", role = "user", content = "Compare RX 9070 XT vs 7900 XTX bandwidth"),
+        ChatBubble(
+          id = "a1",
+          role = "assistant",
+          content = richMarkdown,
+          thought = "Compare memory bus widths and bandwidth specs cleanly."
+        )
+      ),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = 18_400L,
+      tokenParts = listOf("207 tok/s", "ctx 18k", "cache 99%"),
+      draft = "Also check FP8 throughput\nand power draw under load"
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = richState,
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/chatRichMarkdown.png")
+  }
 }

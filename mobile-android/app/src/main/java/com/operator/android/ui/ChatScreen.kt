@@ -96,13 +96,16 @@ data class PhasedUiState(
   val browserMessage: String? = null,
   val isTemporary: Boolean = false,
   val attachedFiles: List<String> = emptyList(),
+  val draft: String = "",
+  val listening: Boolean = false,
+  val voiceError: String? = null,
   val update: UpdateState? = null
 )
 
 /**
  * Derives the live phased state from the view-model state: user messages keep
  * the emerald bubble, streaming [ChatEvent.Thinking] payloads become the thought
- * chip, every assistant message renders prose + fenced code cards, and
+ * chip, every assistant message renders rich markdown + fenced code cards, and
  * [ChatUiState.busy] alone decides Steer/Stop vs Send. Pure so the mapping is
  * unit-testable.
  */
@@ -123,35 +126,19 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     browserMessage = state.browserMessage,
     isTemporary = state.isTemporary,
     attachedFiles = state.attachedFiles,
+    draft = state.draft,
+    listening = state.listening,
+    voiceError = state.voiceError,
     update = if (state.updateDownloading) UpdateState.Downloading else state.update
   )
 }
 
-/** Renders assistant content split into prose and copyable fenced [CodeBlockCard]s. */
+/** Renders assistant content with full rich markdown + copyable fenced [CodeBlockCard]s. */
 @Composable
 private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier) {
   val sanitized = remember(content) { parseAndStripToolCallXml(content, markDone = true).cleanText }
-  val segments = remember(sanitized) { parseBubbleSegments(sanitized) }
-  if (segments.isEmpty()) return
-  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    segments.forEach { segment ->
-      when (segment) {
-        is BubbleSegment.TextSegment -> {
-          if (segment.text.isNotEmpty()) {
-            Text(
-              segment.text,
-              style = MaterialTheme.typography.bodyMedium,
-              color = OperatorPalette.TextPrimary,
-              modifier = Modifier.fillMaxWidth()
-            )
-          }
-        }
-        is BubbleSegment.CodeSegment -> {
-          CodeBlockCard(language = segment.language, code = segment.code)
-        }
-      }
-    }
-  }
+  if (sanitized.isEmpty()) return
+  MarkdownMessage(content = sanitized, modifier = modifier)
 }
 
 /**
@@ -177,6 +164,9 @@ fun PhasedChatContent(
   onBrowserTakeover: () -> Unit = {},
   onBrowserResume: () -> Unit = {},
   onInstallUpdate: () -> Unit = {},
+  onDraftChange: ((String) -> Unit)? = null,
+  onDismissError: () -> Unit = {},
+  onDismissVoiceError: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -187,7 +177,11 @@ fun PhasedChatContent(
   }
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
-  var draft by remember { mutableStateOf("") }
+  var localDraft by remember { mutableStateOf(state.draft) }
+  val draft = if (onDraftChange != null) state.draft else localDraft
+  val updateDraft: (String) -> Unit = { next ->
+    if (onDraftChange != null) onDraftChange(next) else localDraft = next
+  }
 
   LaunchedEffect(latestSignal) {
     if (latestSignal > 0 && listState.layoutInfo.totalItemsCount > 0) {
@@ -302,7 +296,7 @@ fun PhasedChatContent(
       )
     }
 
-    // Error banner bound directly to state.error.
+    // Dismissible error banner bound directly to state.error.
     state.error?.takeIf { it.isNotBlank() }?.let { err ->
       Surface(
         shape = RoundedCornerShape(12.dp),
@@ -311,12 +305,29 @@ fun PhasedChatContent(
           .fillMaxWidth()
           .padding(horizontal = 16.dp, vertical = 4.dp)
       ) {
-        Text(
-          err,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            err,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(48.dp)
+              .clickable(onClick = onDismissError)
+          ) {
+            Text(
+              "×",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onErrorContainer
+            )
+          }
+        }
       }
     }
 
@@ -448,35 +459,88 @@ fun PhasedChatContent(
 
     TokenFooter(state.tokenParts)
 
-    // Compact bordered composer pill: weighted SearchField + icon actions per mocks.
+    // Transient voice status or dismissible hint above the composer (never stuck in top banner).
+    if (state.listening) {
+      Text(
+        "Listening… speak to draft, tap mic to stop",
+        style = MaterialTheme.typography.labelSmall,
+        color = OperatorPalette.Accent,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+      )
+    } else if (!state.voiceError.isNullOrBlank()) {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = OperatorPalette.SurfaceHigh,
+        border = BorderStroke(1.dp, OperatorPalette.Hairline),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp)
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            state.voiceError,
+            style = MaterialTheme.typography.labelSmall,
+            color = OperatorPalette.TextSecondary,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp)
+          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(48.dp)
+              .clickable(onClick = onDismissVoiceError)
+          ) {
+            Text(
+              "×",
+              style = MaterialTheme.typography.titleSmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+        }
+      }
+    }
+
+    // Composer bottom bar per mocks: + attach left, growing multiline draft, mic icon, emerald send arrow right.
     Surface(
       shape = RoundedCornerShape(26.dp),
       color = OperatorPalette.Surface,
-      border = BorderStroke(1.dp, OperatorPalette.Hairline),
+      border = BorderStroke(
+        1.dp,
+        if (state.listening) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+      ),
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
       Row(
-        Modifier.padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.Bottom
       ) {
-        SearchField(
-          value = draft,
-          onValueChange = { draft = it },
-          placeholder = if (state.running) "Steer mid-run…" else "Message Sandy…",
-          modifier = Modifier.weight(1f)
-        )
         if (!state.running) {
           ComposerVectorIconButton(
-            icon = OperatorIcons.Attach,
+            icon = OperatorIcons.Add,
             contentDescription = "Attach",
             onClick = onAttach
           )
         }
+        SearchField(
+          value = draft,
+          onValueChange = updateDraft,
+          placeholder = when {
+            state.listening -> "Listening…"
+            state.running -> "Steer mid-run…"
+            state.isTemporary -> "Temporary message…"
+            else -> "Message Sandy…"
+          },
+          maxLines = 5,
+          modifier = Modifier.weight(1f)
+        )
         ComposerVectorIconButton(
           icon = OperatorIcons.Mic,
-          contentDescription = "Mic",
+          contentDescription = if (state.listening) "Stop dictation" else "Voice input",
+          highlighted = state.listening,
           onClick = onMic
         )
         if (state.running) {
@@ -484,16 +548,19 @@ fun PhasedChatContent(
           ComposerPillButton(
             label = "Steer",
             style = ComposerButtonStyle.SoftAccent,
-            onClick = { onSteer(draft); draft = "" }
+            onClick = {
+              onSteer(draft)
+              if (onDraftChange == null) localDraft = ""
+            }
           )
           Spacer(Modifier.width(4.dp))
           ComposerPillButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
         } else {
           ComposerSendIconButton(
-            active = draft.isNotBlank(),
+            active = draft.isNotBlank() || state.attachedFiles.isNotEmpty(),
             onClick = {
               onSend(draft)
-              draft = ""
+              if (onDraftChange == null) localDraft = ""
             }
           )
         }
@@ -540,9 +607,9 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   val recordAudioPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
-        viewModel.listenAndSteer()
+        viewModel.toggleVoiceDraft()
       } else {
-        attachToast = "Microphone permission required for voice steering"
+        viewModel.reportVoiceError("Microphone permission is required for voice input")
       }
     }
 
@@ -560,7 +627,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
       ) {
-        viewModel.listenAndSteer()
+        viewModel.toggleVoiceDraft()
       } else {
         recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
       }
@@ -573,6 +640,9 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onBrowserTakeover = viewModel::takeOverBrowser,
     onBrowserResume = viewModel::resumeBrowser,
     onInstallUpdate = viewModel::installUpdate,
+    onDraftChange = viewModel::updateDraft,
+    onDismissError = viewModel::dismissError,
+    onDismissVoiceError = viewModel::dismissVoiceError,
     showLatest = false,
     latestSignal = latestSignal,
     toastMessage = attachToast,
@@ -586,23 +656,34 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
 
 private enum class ComposerButtonStyle { Neutral, SoftAccent, SolidAccent, Danger }
 
-/** Compact 48dp touch-target icon button for Attach / Mic inside the composer pill. */
+/** 48dp touch-target icon button for + Attach / Mic inside the composer pill. */
 @Composable
 private fun ComposerVectorIconButton(
   icon: ImageVector,
   contentDescription: String,
+  highlighted: Boolean = false,
   onClick: () -> Unit
 ) {
   IconButton(
     onClick = onClick,
-    modifier = Modifier.size(44.dp)
+    modifier = Modifier.size(48.dp)
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = contentDescription,
-      tint = OperatorPalette.TextSecondary,
-      modifier = Modifier.size(20.dp)
-    )
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .size(34.dp)
+        .background(
+          color = if (highlighted) OperatorPalette.AccentSoft else OperatorPalette.Surface,
+          shape = CircleShape
+        )
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = if (highlighted) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+        modifier = Modifier.size(20.dp)
+      )
+    }
   }
 }
 
