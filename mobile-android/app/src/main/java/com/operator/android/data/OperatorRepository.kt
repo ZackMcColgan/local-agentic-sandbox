@@ -893,10 +893,17 @@ class OperatorRepository(private val settings: OperatorSettings) {
       val summary = overnight.optJSONObject("summary") ?: overnight
       MorningSummary(
         totalTasks = summary.optInt("totalTasks", overnight.optInt("total", 0)),
-        completed = summary.optInt("completed", 0),
-        failed = summary.optInt("failed", 0),
-        active = summary.optInt("active", summary.optInt("inProgress", 0)),
-        summaryText = overnight.optString("markdown")
+        completed = summary.optInt("completedCount", summary.optInt("completed", 0)),
+        failed = summary.optInt("failedCount", summary.optInt("failed", 0)),
+        active = summary.optInt(
+          "activeCount",
+          summary.optInt(
+            "parkedCount",
+            summary.optInt("active", summary.optInt("inProgress", 0))
+          )
+        ),
+        summaryText = overnight.optString("summaryMarkdown")
+          .ifBlank { overnight.optString("markdown") }
           .ifBlank { overnight.optString("headline") }
           .ifBlank { "No overnight tasks recorded yet." }
       )

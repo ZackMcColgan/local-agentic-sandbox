@@ -617,38 +617,46 @@ private fun MarkdownTable(
     border = BorderStroke(1.dp, OperatorPalette.Hairline),
     modifier = modifier.fillMaxWidth()
   ) {
-    Column(Modifier.horizontalScroll(scrollState)) {
-      Row(
-        modifier = Modifier
-          .background(OperatorPalette.CodeHeader)
-          .padding(horizontal = 10.dp, vertical = 8.dp)
-      ) {
-        headers.forEach { header ->
-          val annotated = remember(header) { parseInlineMarkdown(header) }
-          Text(
-            text = annotated,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = OperatorPalette.TextPrimary,
-            modifier = Modifier
-              .widthIn(min = 96.dp, max = 180.dp)
-              .padding(end = 12.dp)
-          )
-        }
-      }
-      rows.forEach { row ->
-        HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
-        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-          row.forEach { cell ->
-            val annotated = remember(cell) { parseInlineMarkdown(cell) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val minTableWidth = maxWidth
+      Column(Modifier.horizontalScroll(scrollState)) {
+        Row(
+          modifier = Modifier
+            .widthIn(min = minTableWidth)
+            .background(OperatorPalette.CodeHeader)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+          headers.forEach { header ->
+            val annotated = remember(header) { parseInlineMarkdown(header) }
             Text(
               text = annotated,
-              style = MaterialTheme.typography.bodySmall,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
               color = OperatorPalette.TextPrimary,
               modifier = Modifier
                 .widthIn(min = 96.dp, max = 180.dp)
                 .padding(end = 12.dp)
             )
+          }
+        }
+        rows.forEach { row ->
+          HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+          Row(
+            modifier = Modifier
+              .widthIn(min = minTableWidth)
+              .padding(horizontal = 10.dp, vertical = 7.dp)
+          ) {
+            row.forEach { cell ->
+              val annotated = remember(cell) { parseInlineMarkdown(cell) }
+              Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextPrimary,
+                modifier = Modifier
+                  .widthIn(min = 96.dp, max = 180.dp)
+                  .padding(end = 12.dp)
+              )
+            }
           }
         }
       }

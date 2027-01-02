@@ -168,8 +168,19 @@ internal val DIAGRAM_LANGUAGES = setOf(
 
 internal fun isSvgMimeOrName(mimeType: String, name: String): Boolean {
   val lowerMime = mimeType.lowercase()
-  val lowerName = name.lowercase()
-  return lowerMime.contains("svg") || lowerName.endsWith(".svg")
+  if (lowerMime.contains("svg")) return true
+  val cleanPath = name.substringBefore('?').substringBefore('#').lowercase()
+  if (cleanPath.endsWith(".svg")) return true
+  val query = name.substringAfter('?', "").substringBefore('#')
+  if (query.isNotEmpty()) {
+    val pathParam = query.split('&')
+      .firstOrNull { it.startsWith("path=", ignoreCase = true) }
+      ?.substringAfter('=')
+      ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+      ?.lowercase()
+    if (pathParam != null && pathParam.endsWith(".svg")) return true
+  }
+  return false
 }
 
 internal fun isImageMimeOrName(mimeType: String, name: String): Boolean {
@@ -1337,13 +1348,19 @@ private fun CompactChipButton(
     shape = RoundedCornerShape(6.dp),
     color = if (active) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
     border = BorderStroke(1.dp, if (active) OperatorPalette.AccentBorder else OperatorPalette.Hairline),
-    modifier = Modifier.clickable(onClick = onClick)
+    modifier = Modifier
+      .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+      .clickable(onClick = onClick)
   ) {
-    Text(
-      label,
-      style = MaterialTheme.typography.labelSmall,
-      color = if (active) OperatorPalette.Accent else OperatorPalette.TextPrimary,
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-    )
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+      Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (active) OperatorPalette.Accent else OperatorPalette.TextPrimary
+      )
+    }
   }
 }
