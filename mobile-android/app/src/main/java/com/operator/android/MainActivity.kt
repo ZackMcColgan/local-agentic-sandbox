@@ -3,8 +3,10 @@ package com.operator.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -51,10 +53,13 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.operator.android.data.AndroidCoarseLocationProvider
 import com.operator.android.data.AppUpdateController
+import com.operator.android.data.MAX_SHARED_FILE_BYTES
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.Session
 import com.operator.android.data.VoiceSteer
+import com.operator.android.data.parseIncomingShareIntent
+import com.operator.android.data.sanitizeShareFilename
 import com.operator.android.ui.ApprovalUi
 import com.operator.android.ui.BoardScreen
 import com.operator.android.ui.ChatScreen
@@ -72,11 +77,16 @@ import com.operator.android.ui.SchedulesScreen
 import com.operator.android.ui.SettingsScreen
 import com.operator.android.ui.SkillsScreen
 import com.operator.android.ui.WorkspaceScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
   private val settings: OperatorSettings by lazy { OperatorSettings(applicationContext) }
   private val repository: OperatorRepository by lazy { OperatorRepository(settings) }
+  private val openChatSignal = MutableStateFlow(0)
   private val chatViewModel: ChatViewModel by viewModels {
     val app = application as OperatorApplication
     val voiceSteer = VoiceSteer(applicationContext)
@@ -89,8 +99,62 @@ class MainActivity : ComponentActivity() {
     validatedThreadId(targetIntent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
+      openChatSignal.value += 1
     }
   }
+
+  private fun handleIncomingShare(targetIntent: Intent) {
+    val payload = parseIncomingShareIntent(targetIntent) ?: return
+    // Clear action so configuration changes do not re-process the same share intent.
+    targetIntent.action = Intent.ACTION_MAIN
+    openChatSignal.value += 1
+    payload.text?.let { shared ->
+      val currentDraft = chatViewModel.state.value.draft
+      val nextDraft = if (currentDraft.isBlank()) shared else "$currentDraft\n\n$shared"
+      chatViewModel.updateDraft(nextDraft)
+    }
+    if (payload.streamUris.isNotEmpty()) {
+      lifecycleScope.launch {
+        payload.streamUris.forEach { uri ->
+          readSharedUri(uri, payload.mimeType)?.let { (name, mime, bytes) ->
+            chatViewModel.uploadAttachment(name, mime, bytes)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun readSharedUri(uri: Uri, fallbackMime: String): Triple<String, String, ByteArray>? =
+    withContext(Dispatchers.IO) {
+      val resolver = contentResolver
+      val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() } ?: fallbackMime
+      var displayName = uri.lastPathSegment ?: "shared-file"
+      runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx)?.let { displayName = it }
+          }
+        }
+      }
+      val safeName = sanitizeShareFilename(displayName)
+      val bytes = runCatching {
+        resolver.openInputStream(uri)?.use { input ->
+          val out = ByteArrayOutputStream()
+          val buf = ByteArray(8192)
+          var total = 0L
+          while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_SHARED_FILE_BYTES) return@use null
+            out.write(buf, 0, read)
+          }
+          out.toByteArray()
+        }
+      }.getOrNull() ?: return@withContext null
+      Triple(safeName, mimeType, bytes)
+    }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -107,8 +171,9 @@ class MainActivity : ComponentActivity() {
       notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    // Deep link from a notification: validate threadId before opening.
+    // Deep link from a notification or incoming Android share sheet intent.
     handleDeepLink(intent)
+    handleIncomingShare(intent)
 
     // Wire UnifiedPush connection state + incoming push events so persistent
     // foreground polling is replaced by event-driven push refreshes whenever connected.
@@ -138,8 +203,9 @@ class MainActivity : ComponentActivity() {
     }
 
     setContent {
+      val openChatCount by openChatSignal.collectAsState()
       OperatorTheme {
-        OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager)
+        OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager, openChatCount)
       }
     }
   }
@@ -171,6 +237,7 @@ class MainActivity : ComponentActivity() {
     // notification's thread through the single activity ViewModel instance.
     setIntent(intent)
     handleDeepLink(intent)
+    handleIncomingShare(intent)
   }
 
   companion object {
@@ -363,12 +430,17 @@ private fun OperatorShell(
   chatViewModel: ChatViewModel,
   settings: OperatorSettings,
   repository: OperatorRepository,
-  pushRegistrationManager: PushRegistrationManager
+  pushRegistrationManager: PushRegistrationManager,
+  openChatSignal: Int = 0
 ) {
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
   val chatState by chatViewModel.state.collectAsState()
   var destination by remember { mutableStateOf(OperatorDestination.Chat) }
+
+  LaunchedEffect(openChatSignal) {
+    if (openChatSignal > 0) destination = OperatorDestination.Chat
+  }
 
   LaunchedEffect(Unit) {
     chatViewModel.loadSessions(autoOpenLatest = true)
