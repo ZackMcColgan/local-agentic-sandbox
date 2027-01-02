@@ -1006,10 +1006,7 @@ fun PhasedChatContent(
             modifier = Modifier.weight(1f)
           )
           if (draft.isNotBlank()) {
-            ComposerCopyDraftButton(
-              text = draft,
-              modifier = Modifier.padding(bottom = 6.dp)
-            )
+            ComposerCopyDraftButton(text = draft)
           }
           ComposerVectorIconButton(
             icon = OperatorIcons.Mic,
