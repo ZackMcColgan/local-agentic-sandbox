@@ -7,8 +7,11 @@ import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.ChatEvent
+import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.ModelOption
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
+import com.operator.android.data.ThreadModelPreferences
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
 import kotlinx.coroutines.Job
@@ -38,6 +41,47 @@ data class ApprovalUi(
   val targetDomain: String?
 )
 
+/** Supported reasoning effort levels sent to POST /api/chat and POST /api/threads/{id}. */
+val REASONING_EFFORTS: List<String> = listOf("low", "medium", "high", "xhigh")
+
+const val DEFAULT_REASONING_EFFORT: String = "xhigh"
+
+/** Fallback model catalog shown in the picker sheet before /api/sandbox-status responds. */
+val DEFAULT_MODEL_OPTIONS: List<ModelOption> = listOf(
+  ModelOption(
+    id = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+    name = "Swift Qwen4 35B-A3B",
+    subtitle = "Installed on local engine",
+    installed = true,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "qwen4-35b-a3b-ud-iq3_xxs",
+    name = "Qwen4 35B-A3B (IQ3_XXS)",
+    subtitle = "Local engine profile",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "qwen4-35b-a3b-q4_k_m",
+    name = "Qwen4 35B-A3B (Q4_K_M)",
+    subtitle = "Local engine profile",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "gemma4:e4b",
+    name = "Gemma 4 E4B",
+    subtitle = "Fast multimodal",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "low"
+  )
+)
+
 data class ChatUiState(
   val messages: List<ChatBubble> = emptyList(),
   /** Streamed [ChatEvent.Thinking] payloads accumulated per turn as a Thought chip. */
@@ -61,8 +105,12 @@ data class ChatUiState(
   val listening: Boolean = false,
   /** Transient, non-sticky voice error/hint message; auto-clears and dismissible. */
   val voiceError: String? = null,
-  /** Server-reported active model shown in the header pill; blank hides the pill. */
+  /** Server-reported or user-selected active model for this thread; blank hides raw id. */
   val model: String = "",
+  /** Active reasoning effort ("low" | "medium" | "high" | "xhigh"), persisted per thread. */
+  val reasoningEffort: String = DEFAULT_REASONING_EFFORT,
+  /** Selectable models fetched from GET /api/sandbox-status (with offline fallback). */
+  val availableModels: List<ModelOption> = DEFAULT_MODEL_OPTIONS,
   /** Live context token count reported by SSE usage events. */
   val contextTokens: Long? = null,
   /** Live token throughput/context/cache footer stats from SSE usage events. */
@@ -276,7 +324,8 @@ class ChatViewModel(
   private val approvalNotifier: ((Approval) -> Unit)? = null,
   private val updateController: AppUpdateController? = null,
   private val installedVersionCode: Int = 0,
-  private val notifiers: Notifications? = null
+  private val notifiers: Notifications? = null,
+  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences()
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -324,6 +373,9 @@ class ChatViewModel(
     if (id.isBlank() || (id == threadId && hasOpenedThread)) return
     hasOpenedThread = true
     threadId = id
+    val savedModel = threadPrefs.getThreadModel(id)
+    val savedEffort = threadPrefs.getThreadReasoningEffort(id)
+      ?.takeIf { it in REASONING_EFFORTS }
     _state.update {
       it.copy(
         messages = emptyList(),
@@ -332,16 +384,26 @@ class ChatViewModel(
         tokenParts = emptyList(),
         contextTokens = null,
         error = null,
-        busy = false
+        busy = false,
+        isTemporary = id.startsWith("temp-"),
+        model = savedModel ?: it.model,
+        reasoningEffort = savedEffort ?: DEFAULT_REASONING_EFFORT
       )
     }
     refreshApprovals()
     viewModelScope.launch {
-      repository.fetchThreadMessages(id)
-        .onSuccess { messages ->
+      repository.fetchThreadDetail(id)
+        .onSuccess { detail ->
+          val resolvedModel = detail.model?.takeIf { it.isNotBlank() }
+          val resolvedEffort = detail.reasoningEffort?.takeIf { it in REASONING_EFFORTS }
+          if (resolvedModel != null) threadPrefs.setThreadModel(id, resolvedModel)
+          if (resolvedEffort != null) threadPrefs.setThreadReasoningEffort(id, resolvedEffort)
           _state.update { current ->
-            current.copy(
-              messages = messages.map { storedMessageToBubble(it) }
+            if (threadId != id) current
+            else current.copy(
+              messages = detail.messages.map { storedMessageToBubble(it) },
+              model = resolvedModel ?: current.model,
+              reasoningEffort = resolvedEffort ?: current.reasoningEffort
             )
           }
         }
@@ -451,6 +513,22 @@ class ChatViewModel(
     }
   }
 
+  /** Fetches selectable models from GET /api/sandbox-status for the model picker sheet. */
+  fun loadAvailableModels() {
+    viewModelScope.launch {
+      repository.fetchAvailableModels()
+        .onSuccess { models ->
+          if (models.isEmpty()) return@onSuccess
+          _state.update { current ->
+            val nextModel = current.model.ifBlank {
+              models.firstOrNull { it.installed }?.id ?: models.first().id
+            }
+            current.copy(availableModels = models, model = nextModel)
+          }
+        }
+    }
+  }
+
   /** Fetches the active model name from the server so the header pill never uses a hardcoded fallback. */
   fun loadActiveModel() {
     viewModelScope.launch {
@@ -461,11 +539,45 @@ class ChatViewModel(
     }
   }
 
-  /** Updates the model pill label shown in the chat header. */
+  /** Updates the model pill label shown in the chat header (without overriding per-thread choice). */
   fun setModel(model: String) {
     val trimmed = model.trim()
     if (trimmed.isEmpty()) return
-    _state.update { it.copy(model = trimmed) }
+    _state.update { current ->
+      val models = if (current.availableModels.any { it.id.equals(trimmed, ignoreCase = true) }) {
+        current.availableModels
+      } else {
+        listOf(ModelOption(id = trimmed, name = trimmed, subtitle = "Active on engine", installed = true)) +
+          current.availableModels
+      }
+      current.copy(model = trimmed, availableModels = models)
+    }
+  }
+
+  /** Selects a model for the active thread, persists locally + server-side. */
+  fun selectModel(modelId: String) {
+    val trimmed = modelId.trim()
+    if (trimmed.isEmpty()) return
+    val activeThread = threadId
+    val effort = _state.value.reasoningEffort
+    threadPrefs.setThreadModel(activeThread, trimmed)
+    _state.update { current -> current.copy(model = trimmed) }
+    viewModelScope.launch {
+      repository.updateThreadModel(activeThread, model = trimmed, reasoningEffort = effort)
+    }
+  }
+
+  /** Selects a reasoning effort ("low" | "medium" | "high" | "xhigh") for the active thread. */
+  fun selectReasoningEffort(effort: String) {
+    val normalized = effort.trim().lowercase()
+    if (normalized !in REASONING_EFFORTS) return
+    val activeThread = threadId
+    val activeModel = _state.value.model.ifBlank { null }
+    threadPrefs.setThreadReasoningEffort(activeThread, normalized)
+    _state.update { current -> current.copy(reasoningEffort = normalized) }
+    viewModelScope.launch {
+      repository.updateThreadModel(activeThread, model = activeModel, reasoningEffort = normalized)
+    }
   }
 
   /**
@@ -547,9 +659,18 @@ class ChatViewModel(
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
       )
     }
+    val selectedModel = _state.value.model.ifBlank { null }
+    val selectedEffort = _state.value.reasoningEffort
+    if (selectedModel != null) threadPrefs.setThreadModel(threadId, selectedModel)
+    threadPrefs.setThreadReasoningEffort(threadId, selectedEffort)
     notifiers?.progressStarted(threadId)
     viewModelScope.launch {
-      repository.streamChat(threadId, outbound).collect { event ->
+      repository.streamChat(
+        threadId = threadId,
+        userMessage = outbound,
+        model = selectedModel,
+        reasoningEffort = selectedEffort
+      ).collect { event ->
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
           is ChatEvent.Token -> notifiers?.progressUpdated(threadId, event.text)

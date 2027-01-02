@@ -335,4 +335,23 @@ class ScreenshotTest {
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/chatRichMarkdown.png")
   }
+
+  /** Model & Thinking picker sheet with reasoning effort pills + model list. */
+  @Test fun modelThinkingPicker() {
+    composeRule.setContent {
+      OperatorTheme {
+        androidx.compose.material3.Surface(color = OperatorPalette.Surface) {
+          ModelThinkingPickerContent(
+            selectedModel = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+            selectedEffort = "xhigh",
+            availableModels = DEFAULT_MODEL_OPTIONS,
+            onSelectModel = {},
+            onSelectEffort = {},
+            onDone = {}
+          )
+        }
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/modelThinkingPicker.png")
+  }
 }

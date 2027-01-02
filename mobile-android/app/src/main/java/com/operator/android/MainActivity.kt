@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
     val app = application as OperatorApplication
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
-    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings)
   }
 
   private fun handleDeepLink(targetIntent: Intent) {
@@ -134,7 +134,8 @@ private class ChatViewModelFactory(
   private val repository: OperatorRepository,
   private val voiceSteer: VoiceSteer,
   private val updateController: AppUpdateController,
-  private val notifications: Notifications
+  private val notifications: Notifications,
+  private val settings: OperatorSettings
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -144,7 +145,8 @@ private class ChatViewModelFactory(
       approvalNotifier = { approval -> notifications.approval(approval) },
       updateController = updateController,
       installedVersionCode = BuildConfig.VERSION_CODE,
-      notifiers = notifications
+      notifiers = notifications,
+      threadPrefs = settings
     ) as T
 }
 
@@ -303,6 +305,7 @@ private fun OperatorShell(
   LaunchedEffect(Unit) {
     chatViewModel.loadSessions(autoOpenLatest = true)
     chatViewModel.loadActiveModel()
+    chatViewModel.loadAvailableModels()
     chatViewModel.refreshUpdate()
   }
 

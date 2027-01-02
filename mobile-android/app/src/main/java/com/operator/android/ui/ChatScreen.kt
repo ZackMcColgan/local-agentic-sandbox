@@ -35,13 +35,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.operator.android.data.ModelOption
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -75,6 +80,54 @@ fun briefPreview(content: String): String {
 /** One tool phase row in the phased transcript: tool, detail, completion state. */
 data class ToolPhase(val tool: String, val detail: String, val done: Boolean)
 
+/** Formats a raw model id into a concise header label (e.g. "swift-qwen4-35b-a3b-gsq-iq3_xxs" -> "Swift"). */
+fun compactModelLabel(modelId: String): String {
+  val trimmed = modelId.trim()
+  if (trimmed.isEmpty()) return "Auto"
+  val lower = trimmed.lowercase()
+  return when {
+    lower.startsWith("swift-1.5") || lower.startsWith("swift 1.5") -> "Swift 1.5"
+    lower.startsWith("swift") -> "Swift"
+    lower.startsWith("qwen4") -> "Qwen4 35B"
+    lower.startsWith("qwen3.8-flash") || lower.contains("flash-next") -> "Flash-Next"
+    lower.startsWith("qwen3.8") -> "Qwen 3.8"
+    lower.startsWith("gemma4") -> "Gemma 4"
+    lower.startsWith("hermes3:70b") -> "Hermes 3 70B"
+    lower.startsWith("hermes3") -> "Hermes 3"
+    trimmed.length <= 14 -> trimmed
+    else -> trimmed.substringBefore("-").substringBefore(":").take(14)
+  }
+}
+
+/** Compact pill label combining model and thinking effort (e.g. "Swift · xhigh"). */
+fun formatModelThinkingPill(modelId: String, reasoningEffort: String): String {
+  val label = compactModelLabel(modelId)
+  val effort = reasoningEffort.trim().lowercase().takeIf { it in REASONING_EFFORTS }
+  return if (effort != null) "$label · $effort" else label
+}
+
+/**
+ * True only when the transcript is genuinely scrolled up away from the bottom.
+ * Returns false when the list is empty, [canScrollForward] is false, or the last
+ * item is already within [bottomTolerancePx] of the viewport bottom.
+ */
+internal fun shouldShowLatestPill(
+  canScrollForward: Boolean,
+  totalItemsCount: Int,
+  lastVisibleIndex: Int?,
+  lastVisibleItemBottomPx: Int?,
+  viewportEndPx: Int,
+  bottomTolerancePx: Int = 24
+): Boolean {
+  if (totalItemsCount <= 0 || !canScrollForward) return false
+  if (lastVisibleIndex == null || lastVisibleItemBottomPx == null) return canScrollForward
+  if (lastVisibleIndex >= totalItemsCount - 1) {
+    val remainingPx = lastVisibleItemBottomPx - viewportEndPx
+    if (remainingPx <= bottomTolerancePx) return false
+  }
+  return true
+}
+
 /**
  * Live phased conversation state rendered by [PhasedChatContent]. Every field is
  * derived from [ChatUiState] and the streamed chat events - the screen itself
@@ -90,6 +143,8 @@ data class PhasedUiState(
   val running: Boolean = false,
   val busy: Boolean = false,
   val model: String = "",
+  val reasoningEffort: String = DEFAULT_REASONING_EFFORT,
+  val availableModels: List<ModelOption> = DEFAULT_MODEL_OPTIONS,
   val tokenParts: List<String> = emptyList(),
   val error: String? = null,
   val browserActive: Boolean = false,
@@ -120,6 +175,8 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     running = state.busy,
     busy = state.busy,
     model = state.model,
+    reasoningEffort = state.reasoningEffort,
+    availableModels = state.availableModels,
     tokenParts = state.tokenParts,
     error = state.error,
     browserActive = state.browserActive,
@@ -148,6 +205,7 @@ private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier)
  * code cards, collapsible Thought chip per turn, live tool phase rows, approval
  * cards, live token footer, and a compact rounded composer.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhasedChatContent(
   state: PhasedUiState,
@@ -167,20 +225,53 @@ fun PhasedChatContent(
   onDraftChange: ((String) -> Unit)? = null,
   onDismissError: () -> Unit = {},
   onDismissVoiceError: () -> Unit = {},
+  onSelectModel: (String) -> Unit = {},
+  onSelectReasoningEffort: (String) -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
 ) {
   val listState = rememberLazyListState()
   val isScrolledUp by remember(listState) {
-    derivedStateOf { listState.canScrollForward }
+    derivedStateOf {
+      val layout = listState.layoutInfo
+      val lastVisible = layout.visibleItemsInfo.lastOrNull()
+      shouldShowLatestPill(
+        canScrollForward = listState.canScrollForward,
+        totalItemsCount = layout.totalItemsCount,
+        lastVisibleIndex = lastVisible?.index,
+        lastVisibleItemBottomPx = lastVisible?.let { it.offset + it.size },
+        viewportEndPx = layout.viewportEndOffset
+      )
+    }
   }
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
+  var showModelPicker by remember { mutableStateOf(false) }
   var localDraft by remember { mutableStateOf(state.draft) }
   val draft = if (onDraftChange != null) state.draft else localDraft
   val updateDraft: (String) -> Unit = { next ->
     if (onDraftChange != null) onDraftChange(next) else localDraft = next
+  }
+
+  val firstMessageId = state.messages.firstOrNull()?.id
+  val messageCount = state.messages.size
+  val lastMessageLen = state.messages.lastOrNull()?.content?.length ?: 0
+
+  // Land at the bottom whenever a thread loads, switches, or gains a new message so canScrollForward is false at rest.
+  LaunchedEffect(firstMessageId, messageCount) {
+    val target = maxOf(listState.layoutInfo.totalItemsCount - 1, messageCount - 1)
+    if (target >= 0) {
+      listState.scrollToItem(target)
+    }
+  }
+
+  // Keep pinned to the bottom while streaming tokens if the user hasn't scrolled up.
+  LaunchedEffect(lastMessageLen) {
+    val total = listState.layoutInfo.totalItemsCount
+    if (total > 0 && state.running && !isScrolledUp) {
+      listState.scrollToItem(total - 1)
+    }
   }
 
   LaunchedEffect(latestSignal) {
@@ -194,11 +285,11 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Header: 48dp drawer hamburger + stacked Sandy wordmark & model pill + trailing context pill.
+    // Compact single-row header: 48dp drawer button + Sandy + compact "Swift · xhigh" picker pill + trailing badges.
     Row(
       Modifier
         .fillMaxWidth()
-        .padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+        .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       IconButton(
@@ -211,37 +302,42 @@ fun PhasedChatContent(
           tint = OperatorPalette.TextPrimary
         )
       }
-      Column(Modifier.weight(1f)) {
-        Text(
-          "Sandy",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.SemiBold,
-          color = OperatorPalette.TextPrimary
-        )
-        if (state.model.isNotBlank()) {
-          Spacer(Modifier.height(2.dp))
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = OperatorPalette.AccentSoft,
-            border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
-          ) {
-            Text(
-              state.model,
-              style = MaterialTheme.typography.labelSmall,
-              color = OperatorPalette.Accent,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-          }
+      Text(
+        "Sandy",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary
+      )
+      Spacer(Modifier.width(10.dp))
+      Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+          .weight(1f)
+          .defaultMinSize(minHeight = 48.dp)
+          .clickable { showModelPicker = true }
+      ) {
+        Surface(
+          shape = RoundedCornerShape(percent = 50),
+          color = OperatorPalette.AccentSoft,
+          border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
+        ) {
+          Text(
+            formatModelThinkingPill(state.model, state.reasoningEffort) + " ▾",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = OperatorPalette.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+          )
         }
       }
       state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         ContextTokensPill(tokens)
       }
       if (state.isTemporary) {
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.SurfaceHigh) {
           Text(
             "Temp",
@@ -250,6 +346,29 @@ fun PhasedChatContent(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
           )
         }
+      }
+    }
+
+    if (showModelPicker) {
+      val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      ModalBottomSheet(
+        onDismissRequest = { showModelPicker = false },
+        sheetState = sheetState,
+        containerColor = OperatorPalette.Surface,
+        contentColor = OperatorPalette.TextPrimary
+      ) {
+        ModelThinkingPickerContent(
+          selectedModel = state.model,
+          selectedEffort = state.reasoningEffort,
+          availableModels = state.availableModels,
+          onSelectModel = { modelId ->
+            onSelectModel(modelId)
+          },
+          onSelectEffort = { effort ->
+            onSelectReasoningEffort(effort)
+          },
+          onDone = { showModelPicker = false }
+        )
       }
     }
 
@@ -643,6 +762,8 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onDraftChange = viewModel::updateDraft,
     onDismissError = viewModel::dismissError,
     onDismissVoiceError = viewModel::dismissVoiceError,
+    onSelectModel = viewModel::selectModel,
+    onSelectReasoningEffort = viewModel::selectReasoningEffort,
     showLatest = false,
     latestSignal = latestSignal,
     toastMessage = attachToast,
@@ -761,6 +882,159 @@ private fun ComposerPillButton(
         color = fg,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
       )
+    }
+  }
+}
+
+/**
+ * Bottom sheet content for choosing the active model and reasoning effort
+ * (low / medium / high / xhigh). Selections persist per thread and are sent to the server.
+ */
+@Composable
+internal fun ModelThinkingPickerContent(
+  selectedModel: String,
+  selectedEffort: String,
+  availableModels: List<ModelOption>,
+  onSelectModel: (String) -> Unit,
+  onSelectEffort: (String) -> Unit,
+  onDone: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val models = remember(selectedModel, availableModels) {
+    val base = availableModels.ifEmpty { DEFAULT_MODEL_OPTIONS }
+    val trimmed = selectedModel.trim()
+    if (trimmed.isNotEmpty() && base.none { it.id.equals(trimmed, ignoreCase = true) }) {
+      listOf(ModelOption(id = trimmed, name = trimmed, subtitle = "Active on engine", installed = true)) + base
+    } else {
+      base
+    }
+  }
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp)
+      .padding(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        "Model & Thinking",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary,
+        modifier = Modifier.weight(1f)
+      )
+      TextButton(onClick = onDone) {
+        Text("Done", color = OperatorPalette.Accent, fontWeight = FontWeight.SemiBold)
+      }
+    }
+
+    Text(
+      "Reasoning effort",
+      style = MaterialTheme.typography.labelMedium,
+      color = OperatorPalette.TextSecondary
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      REASONING_EFFORTS.forEach { effort ->
+        val selected = selectedEffort.equals(effort, ignoreCase = true)
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onSelectEffort(effort) }
+        ) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+            border = BorderStroke(
+              1.dp,
+              if (selected) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+            ),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(vertical = 10.dp)
+            ) {
+              Text(
+                effort,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+              )
+            }
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+
+    Text(
+      "Model",
+      style = MaterialTheme.typography.labelMedium,
+      color = OperatorPalette.TextSecondary
+    )
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      models.take(6).forEach { option ->
+        val selected = selectedModel.equals(option.id, ignoreCase = true)
+        Surface(
+          onClick = { onSelectModel(option.id) },
+          shape = RoundedCornerShape(12.dp),
+          color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+          border = BorderStroke(
+            1.dp,
+            if (selected) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(
+                option.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = OperatorPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+              if (option.subtitle.isNotBlank()) {
+                Text(
+                  option.subtitle,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (option.installed) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
+            if (selected) {
+              Spacer(Modifier.width(8.dp))
+              Text(
+                "✓",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = OperatorPalette.Accent
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
