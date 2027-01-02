@@ -143,11 +143,16 @@ fun MorningScreenContent(
             Text("Failed: ${summary.failed}", color = MaterialTheme.colorScheme.error)
           }
         }
-        Text(
-          summary.summaryText,
-          style = MaterialTheme.typography.bodyMedium,
-          color = OperatorPalette.TextPrimary
-        )
+        val displayMarkdown = remember(summary.summaryText) {
+          val raw = summary.summaryText
+          if (raw.length <= 16_000) {
+            raw
+          } else {
+            val kb = (raw.length / 1024).coerceAtLeast(1)
+            raw.take(16_000).trimEnd() + "\n\n---\n*Report truncated (showing first 16 KB of ~${kb} KB).*"
+          }
+        }
+        MarkdownMessage(content = displayMarkdown)
       }
     }
   }
@@ -392,6 +397,8 @@ private fun SettingsCard(
 fun SettingsScreenContent(
   baseUrl: String,
   onBaseUrlChange: (String) -> Unit,
+  apiToken: String = "",
+  onApiTokenChange: (String) -> Unit = {},
   probeStatus: String?,
   hostSettings: HostSettingsSummary?,
   error: String?,
@@ -498,6 +505,23 @@ fun SettingsScreenContent(
             value = baseUrl,
             onValueChange = onBaseUrlChange,
             placeholder = OperatorSettings.DEFAULT_BASE_URL
+          )
+        }
+        Text(
+          "Operator API Token (optional)",
+          style = MaterialTheme.typography.labelMedium,
+          color = OperatorPalette.TextSecondary
+        )
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = OperatorPalette.SurfaceHigh,
+          border = BorderStroke(1.dp, OperatorPalette.Hairline),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          SearchField(
+            value = apiToken,
+            onValueChange = onApiTokenChange,
+            placeholder = "Optional X-Operator-Token"
           )
         }
         Row(
@@ -748,6 +772,7 @@ fun SettingsScreen(
   onCheckForUpdates: () -> Unit = {}
 ) {
   var baseUrl by remember { mutableStateOf(settings.baseUrl) }
+  var apiToken by remember { mutableStateOf(settings.apiToken) }
   var voiceDraftEnabled by remember { mutableStateOf(settings.voiceDraftEnabled) }
   var probeStatus by remember { mutableStateOf<String?>(null) }
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
@@ -779,6 +804,8 @@ fun SettingsScreen(
   SettingsScreenContent(
     baseUrl = baseUrl,
     onBaseUrlChange = { baseUrl = it },
+    apiToken = apiToken,
+    onApiTokenChange = { apiToken = it },
     probeStatus = probeStatus,
     hostSettings = hostSettings,
     error = error,
@@ -786,6 +813,7 @@ fun SettingsScreen(
     onRefresh = ::loadServerSettings,
     onSaveUrl = {
       settings.baseUrl = baseUrl
+      settings.apiToken = apiToken
       probeStatus = "Saved endpoint"
       loadServerSettings()
     },

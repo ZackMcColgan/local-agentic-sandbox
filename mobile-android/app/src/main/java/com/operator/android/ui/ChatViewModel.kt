@@ -1401,15 +1401,26 @@ class ChatViewModel(
 
   private fun handleBrowserInputResult(activeThread: String, result: BrowserInputResult) {
     if (threadId != activeThread) return
-    if (result is BrowserInputResult.Ok && result.privacyBlurred) {
-      _state.update { current ->
-        current.copy(
-          browserLive = current.browserLive.copy(
-            privacyBlurred = true,
-            privacyReason = "Credential field focused — live frame paused and blurred.",
-            frameBytes = null
+    when (result) {
+      is BrowserInputResult.Ok -> if (result.privacyBlurred) {
+        _state.update { current ->
+          current.copy(
+            browserLive = current.browserLive.copy(
+              privacyBlurred = true,
+              privacyReason = "Credential field focused — live frame paused and blurred.",
+              frameBytes = null
+            )
           )
-        )
+        }
+      }
+      is BrowserInputResult.Failure -> {
+        _state.update { current ->
+          current.copy(
+            browserLive = current.browserLive.copy(
+              error = result.message
+            )
+          )
+        }
       }
     }
   }

@@ -339,6 +339,13 @@ export async function POST(request: NextRequest) {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("multipart/form-data")) {
+    return NextResponse.json(
+      { error: "Expected multipart/form-data upload request" },
+      { status: 415 }
+    );
+  }
   try {
     const formData = await request.formData();
     const file = formData.get("file");

@@ -927,6 +927,8 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   LaunchedEffect(attachToast) {
     val message = attachToast ?: return@LaunchedEffect
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    kotlinx.coroutines.delay(2_200L)
+    if (attachToast == message) attachToast = null
   }
 
   val mediaResolver = remember(viewModel) { viewModel.mediaResolver() }

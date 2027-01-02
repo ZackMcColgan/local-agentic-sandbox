@@ -386,7 +386,8 @@ class BrowserLiveClient(private val settings: OperatorSettings) {
     val path = "/api/host/browser/live/stream?threadId=$encodedId&fps=$fps&quality=$quality&maxWidth=$maxWidth"
     val conn = openConnection("GET", path, sessionToken = token)
     try {
-      conn.readTimeout = 60_000
+      // SSE live streams may sit idle between frames; rely on coroutine cancellation rather than a 60s read timeout.
+      conn.readTimeout = 0
       val status = conn.responseCode
       if (status == 401) {
         // Session token may have expired; clear cache so next reconnect mints a fresh one.
