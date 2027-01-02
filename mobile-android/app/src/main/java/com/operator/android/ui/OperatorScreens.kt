@@ -69,6 +69,9 @@ enum class OperatorDestination(val label: String) {
   Morning("Morning"),
   Projects("Projects"),
   Workspace("Workspace"),
+  Schedules("Schedules"),
+  Skills("Skills"),
+  Memory("Memory"),
   Settings("Settings")
 }
 
