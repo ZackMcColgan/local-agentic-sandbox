@@ -75,6 +75,7 @@ services:
       - OTEL_SERVICE_NAME=local-agentic-sandbox
       - APP_APK_PATH=/workspace/releases/operator-android.apk
       - APP_VERSION_CODE=2
+      - NTFY_BASE_URL=http://ntfy:80
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -85,8 +86,21 @@ services:
     depends_on:
       - mcp-server
       - browser-mcp
+      - ntfy
 
-  # 5. OpenTelemetry & Jaeger Distributed Tracing Collector
+  # 5. Self-Hosted Local-First Push Server (UnifiedPush / ntfy)
+  ntfy:
+    image: binwiederhier/ntfy:latest
+    container_name: local-agentic-ntfy
+    restart: unless-stopped
+    command: ["serve"]
+    ports:
+      - "8090:80"
+    networks:
+      - ai-mesh
+      - egress-mesh
+
+  # 6. OpenTelemetry & Jaeger Distributed Tracing Collector
   jaeger:
     image: jaegertracing/all-in-one:1.53
     container_name: local-agentic-jaeger

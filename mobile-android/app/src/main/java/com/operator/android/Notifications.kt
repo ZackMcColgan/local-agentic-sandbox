@@ -218,33 +218,6 @@ class Notifications(
     handler.post { manager.notify("attn:$threadId".hashCode(), notification) }
   }
 
-  /** Ongoing silent notification used by [BackgroundSyncService] while keeping live sync active. */
-  fun buildBackgroundSyncNotification(activeRuns: Int): android.app.Notification {
-    val text = when {
-      activeRuns == 1 -> "1 active run · watching for approvals & replies"
-      activeRuns > 1 -> "$activeRuns active runs · watching for approvals & replies"
-      else -> "Connected · watching for approvals & replies"
-    }
-    return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
-      .setSmallIcon(android.R.drawable.ic_menu_info_details)
-      .setContentTitle("Sandy live sync")
-      .setContentText(text)
-      .setOngoing(true)
-      .setOnlyAlertOnce(true)
-      .setSilent(true)
-      .setContentIntent(
-        PendingIntent.getActivity(
-          context,
-          BACKGROUND_SYNC_NOTIFICATION_ID,
-          Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-          },
-          PENDING_INTENT_FLAGS
-        )
-      )
-      .build()
-  }
-
   fun cancel(id: Int) {
     handler.post { manager.cancel(id) }
   }
@@ -295,7 +268,6 @@ class Notifications(
     const val CHANNEL_PROGRESS = "operator-progress"
     const val CHANNEL_MESSAGES = "operator-messages"
     const val PROGRESS_NOTIFICATION_ID = 1_001
-    const val BACKGROUND_SYNC_NOTIFICATION_ID = 1_002
     private const val PROGRESS_PREVIEW_CHARS = 80
     private const val PROGRESS_BUFFER_MAX_CHARS = 240
     const val PROGRESS_THROTTLE_MS = 2_000L

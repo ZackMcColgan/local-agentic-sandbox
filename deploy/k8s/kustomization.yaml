@@ -16,6 +16,7 @@ resources:
   - observability.yaml
   - builder-tier.yaml
   - qdrant.yaml
+  - ntfy.yaml
   - ingress.yaml
 
 commonLabels:

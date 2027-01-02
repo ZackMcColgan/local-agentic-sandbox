@@ -43,6 +43,7 @@ import {
 } from "@/lib/tokenEconomics";
 import { isValidSafeId } from "@/lib/securityHardening";
 import { parseJsonBody } from "@/lib/apiJson";
+import { publishPushEvent } from "@/lib/pushNotifications";
 
 // Store is created per request so a runtime THREADS_DIR change (tests, container env
 // refresh) is always honored — mirrors the chat route's per-request store.
@@ -119,6 +120,15 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
               : {}),
           });
           getThreadStore().saveThread(currentThread);
+          void publishPushEvent({
+            type: "run_finished",
+            threadId: activeThreadId,
+            title: currentThread.title || "Task completed",
+            body: targetFile
+              ? `Task completed: ${targetFile}`
+              : "Task completed successfully!",
+            status: "completed",
+          }).catch(() => {});
         }
       } else {
         const currentThread = await getThreadStore().getThread(activeThreadId);
@@ -161,6 +171,23 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
               : {}),
           });
           getThreadStore().saveThread(currentThread);
+          if (currentThread.status === "blocked") {
+            void publishPushEvent({
+              type: "needs_attention",
+              threadId: activeThreadId,
+              title: currentThread.title || "Needs attention",
+              body: reason,
+              status: "blocked",
+            }).catch(() => {});
+          } else if (currentThread.status === "failed") {
+            void publishPushEvent({
+              type: "run_finished",
+              threadId: activeThreadId,
+              title: currentThread.title || "Task failed",
+              body: `Task failed: ${reason}`,
+              status: "failed",
+            }).catch(() => {});
+          }
         }
       }
     } catch (err: unknown) {
@@ -181,6 +208,13 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
             timestamp: new Date().toISOString(),
           });
           getThreadStore().saveThread(currentThread);
+          void publishPushEvent({
+            type: "run_finished",
+            threadId: activeThreadId,
+            title: currentThread.title || "Task failed",
+            body: `Task failed: ${errReason}`,
+            status: "failed",
+          }).catch(() => {});
         }
       } catch {}
     } finally {

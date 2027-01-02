@@ -35,6 +35,7 @@ import { computeUnifiedFileDiff, TurnFileDiff } from "./chatDiffs";
 import { getHostSettings, type BrowserProfileMode } from "./hostSettings";
 import { evaluateFileRestriction } from "./hostPathRestriction";
 import { detectProtocolLeak, validateFilePayload } from "./subagents/fileMutationGateway";
+import { publishPushEvent } from "./pushNotifications";
 
 export interface BrowserPolicyPayload {
   allowedDomains?: string[];
@@ -531,6 +532,14 @@ export function createPendingApproval(
     ...(metadata?.ownerKey ? { ownerKey: metadata.ownerKey } : {}),
   };
   pendingApprovals.set(id, approval);
+  void publishPushEvent({
+    type: "approval",
+    threadId: approval.threadId,
+    approvalId: approval.id,
+    title: `Approval: ${approval.tool}`,
+    body: approval.riskReason || "Awaiting decision in Operator",
+    status: "pending",
+  }).catch(() => {});
   return approval;
 }
 
