@@ -1,8 +1,6 @@
 package com.operator.android.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,11 +13,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,7 +48,15 @@ internal sealed class MarkdownBlock {
   data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
   data class SvgBlock(val svgXml: String, val language: String? = "svg") : MarkdownBlock()
   data class ImageBlock(val alt: String, val url: String) : MarkdownBlock()
+  data class ImageGallery(val images: List<ImageBlock>) : MarkdownBlock()
   data class DiagramBlock(val language: String, val code: String, val diagramType: String) : MarkdownBlock()
+  data class ChartBlock(val language: String, val code: String, val spec: ChartSpec) : MarkdownBlock()
+  data class Callout(val type: CalloutType, val title: String, val body: String) : MarkdownBlock()
+  data class ChecklistItem(val indent: Int, val checked: Boolean, val text: String) : MarkdownBlock()
+  data class Collapsible(val summary: String, val body: String, val initiallyOpen: Boolean = false) : MarkdownBlock()
+  data class DiffBlock(val code: String) : MarkdownBlock()
+  data class MathBlock(val latex: String) : MarkdownBlock()
+  data class LinkPreview(val title: String, val url: String, val domain: String) : MarkdownBlock()
   data object HorizontalRule : MarkdownBlock()
 }
 
@@ -88,6 +92,17 @@ internal fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
           isSvgContent(segment.code, lang) -> {
             result.add(MarkdownBlock.SvgBlock(svgXml = segment.code.trim(), language = segment.language))
           }
+          isDiffLanguage(lang) -> {
+            result.add(MarkdownBlock.DiffBlock(code = segment.code))
+          }
+          isChartLanguage(lang, segment.code) -> {
+            val spec = parseChartSpec(segment.code, lang)
+            if (spec != null) {
+              result.add(MarkdownBlock.ChartBlock(language = lang ?: "chart", code = segment.code, spec = spec))
+            } else {
+              result.add(MarkdownBlock.CodeBlock(segment.language, segment.code))
+            }
+          }
           isDiagramLanguage(lang) -> {
             val safeLang = lang ?: "diagram"
             result.add(
@@ -108,7 +123,7 @@ internal fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
       }
     }
   }
-  return result
+  return groupConsecutiveImages(result)
 }
 
 private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
@@ -242,6 +257,59 @@ private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
       continue
     }
 
+    // Block math: $$...$$ (single-line or multi-line).
+    if (trimmed.startsWith("$$")) {
+      flushParagraph()
+      val afterOpen = trimmed.substring(2)
+      if (afterOpen.endsWith("$$") && afterOpen.length > 2) {
+        out.add(MarkdownBlock.MathBlock(afterOpen.dropLast(2).trim()))
+        i++
+        continue
+      }
+      val mathLines = mutableListOf<String>()
+      if (afterOpen.isNotEmpty()) mathLines.add(afterOpen)
+      var scanIdx = i + 1
+      var foundClose = false
+      while (scanIdx < lines.size) {
+        val mLine = lines[scanIdx].trim()
+        if (mLine.endsWith("$$")) {
+          val before = mLine.dropLast(2).trim()
+          if (before.isNotEmpty()) mathLines.add(before)
+          foundClose = true
+          break
+        }
+        mathLines.add(lines[scanIdx])
+        scanIdx++
+      }
+      if (foundClose) {
+        out.add(MarkdownBlock.MathBlock(mathLines.joinToString("\n").trim()))
+        i = scanIdx + 1
+        continue
+      }
+    }
+
+    // Collapsible <details><summary>...</summary>...</details> block.
+    if (DETAILS_OPEN_REGEX.containsMatchIn(trimmed)) {
+      flushParagraph()
+      val detailsBuilder = StringBuilder()
+      var scanIdx = i
+      var foundClose = false
+      while (scanIdx < lines.size) {
+        if (scanIdx > i) detailsBuilder.append('\n')
+        detailsBuilder.append(lines[scanIdx])
+        if (DETAILS_CLOSE_REGEX.containsMatchIn(lines[scanIdx])) {
+          foundClose = true
+          break
+        }
+        scanIdx++
+      }
+      if (foundClose) {
+        out.add(parseDetailsBlock(detailsBuilder.toString()))
+        i = scanIdx + 1
+        continue
+      }
+    }
+
     if (BLOCKQUOTE_REGEX.matchEntire(line) != null) {
       flushParagraph()
       val quoteLines = mutableListOf<String>()
@@ -250,7 +318,22 @@ private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
         quoteLines.add(qm.groupValues[1])
         i++
       }
-      out.add(MarkdownBlock.BlockQuote(quoteLines.joinToString("\n").trim()))
+      val callout = parseCalloutBlock(quoteLines)
+      if (callout != null) {
+        out.add(callout)
+      } else {
+        out.add(MarkdownBlock.BlockQuote(quoteLines.joinToString("\n").trim()))
+      }
+      continue
+    }
+
+    val checklistMatch = CHECKLIST_REGEX.matchEntire(line)
+    if (checklistMatch != null) {
+      flushParagraph()
+      val indent = (checklistMatch.groupValues[1].length / 2).coerceAtMost(4)
+      val checked = checklistMatch.groupValues[2].equals("x", ignoreCase = true)
+      out.add(MarkdownBlock.ChecklistItem(indent = indent, checked = checked, text = checklistMatch.groupValues[3].trim()))
+      i++
       continue
     }
 
@@ -274,6 +357,15 @@ private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
           text = orderedMatch.groupValues[3].trim()
         )
       )
+      i++
+      continue
+    }
+
+    // Standalone URL or [title](https://...) line -> LinkPreview card.
+    val linkPreview = parseStandaloneLinkPreview(trimmed)
+    if (linkPreview != null) {
+      flushParagraph()
+      out.add(linkPreview)
       i++
       continue
     }
@@ -444,6 +536,38 @@ internal fun parseInlineMarkdown(
       }
     }
 
+    // Inline math: $...$ (currency-guarded so "$5" or "$5 and $10" stay literal).
+    if (ch == '$') {
+      val mathMatch = matchInlineMath(text, i)
+      if (mathMatch != null) {
+        val formatted = formatLatexMath(mathMatch.first)
+        val start = length
+        append(formatted)
+        addStyle(
+          SpanStyle(
+            fontFamily = FontFamily.Serif,
+            fontStyle = FontStyle.Italic,
+            color = OperatorPalette.Accent,
+            background = OperatorPalette.AccentSoft.copy(alpha = 0.6f)
+          ),
+          start,
+          length
+        )
+        i = mathMatch.second
+        continue
+      }
+    }
+
+    // Emoji shortcode: :rocket: -> 🚀
+    if (ch == ':') {
+      val emojiMatch = matchEmojiShortcodeAt(text, i)
+      if (emojiMatch != null) {
+        append(emojiMatch.first)
+        i = emojiMatch.second
+        continue
+      }
+    }
+
     append(ch)
     i++
   }
@@ -569,7 +693,7 @@ fun MarkdownMessage(
           }
         }
         is MarkdownBlock.Table -> {
-          MarkdownTable(headers = block.headers, rows = block.rows)
+          RichTableCard(headers = block.headers, rows = block.rows)
         }
         is MarkdownBlock.CodeBlock -> {
           CodeBlockCard(language = block.language, code = block.code)
@@ -588,13 +712,45 @@ fun MarkdownMessage(
             onOpenFullscreen = openFullscreen
           )
         }
+        is MarkdownBlock.ImageGallery -> {
+          ImageGalleryCard(
+            images = block.images,
+            onOpenFullscreen = openFullscreen
+          )
+        }
         is MarkdownBlock.DiagramBlock -> {
-          DiagramFallbackCard(
+          MermaidOrDiagramCard(
             language = block.language,
             code = block.code,
             diagramType = block.diagramType,
             onOpenFullscreen = openFullscreen
           )
+        }
+        is MarkdownBlock.ChartBlock -> {
+          RichChartCard(spec = block.spec, rawCode = block.code)
+        }
+        is MarkdownBlock.Callout -> {
+          CalloutCard(type = block.type, title = block.title, body = block.body)
+        }
+        is MarkdownBlock.ChecklistItem -> {
+          ChecklistItemRow(indent = block.indent, checked = block.checked, text = block.text)
+        }
+        is MarkdownBlock.Collapsible -> {
+          CollapsibleCard(
+            summary = block.summary,
+            body = block.body,
+            initiallyOpen = block.initiallyOpen,
+            onOpenFullscreen = openFullscreen
+          )
+        }
+        is MarkdownBlock.DiffBlock -> {
+          DiffBlockCard(code = block.code)
+        }
+        is MarkdownBlock.MathBlock -> {
+          MathBlockCard(latex = block.latex)
+        }
+        is MarkdownBlock.LinkPreview -> {
+          LinkPreviewCard(title = block.title, url = block.url, domain = block.domain)
         }
         MarkdownBlock.HorizontalRule -> {
           HorizontalDivider(
@@ -602,66 +758,6 @@ fun MarkdownMessage(
             color = OperatorPalette.Hairline,
             modifier = Modifier.padding(vertical = 4.dp)
           )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun MarkdownTable(
-  headers: List<String>,
-  rows: List<List<String>>,
-  modifier: Modifier = Modifier
-) {
-  val scrollState = rememberScrollState()
-  Surface(
-    shape = RoundedCornerShape(10.dp),
-    color = OperatorPalette.Surface,
-    border = BorderStroke(1.dp, OperatorPalette.Hairline),
-    modifier = modifier.fillMaxWidth()
-  ) {
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-      val minTableWidth = maxWidth
-      Column(Modifier.horizontalScroll(scrollState)) {
-        Row(
-          modifier = Modifier
-            .widthIn(min = minTableWidth)
-            .background(OperatorPalette.CodeHeader)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-        ) {
-          headers.forEach { header ->
-            val annotated = remember(header) { parseInlineMarkdown(header) }
-            Text(
-              text = annotated,
-              style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = OperatorPalette.TextPrimary,
-              modifier = Modifier
-                .widthIn(min = 96.dp, max = 180.dp)
-                .padding(end = 12.dp)
-            )
-          }
-        }
-        rows.forEach { row ->
-          HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
-          Row(
-            modifier = Modifier
-              .widthIn(min = minTableWidth)
-              .padding(horizontal = 10.dp, vertical = 7.dp)
-          ) {
-            row.forEach { cell ->
-              val annotated = remember(cell) { parseInlineMarkdown(cell) }
-              Text(
-                text = annotated,
-                style = MaterialTheme.typography.bodySmall,
-                color = OperatorPalette.TextPrimary,
-                modifier = Modifier
-                  .widthIn(min = 96.dp, max = 180.dp)
-                  .padding(end = 12.dp)
-              )
-            }
-          }
         }
       }
     }
