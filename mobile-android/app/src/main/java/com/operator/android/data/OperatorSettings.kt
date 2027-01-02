@@ -51,6 +51,13 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putBoolean(KEY_VOICE_DRAFT_ENABLED, value).apply()
     }
 
+  /** When true, key interactions emit tactile haptic feedback (also honors Android OS settings). */
+  var hapticsEnabled: Boolean
+    get() = prefs.getBoolean(KEY_HAPTICS_ENABLED, true)
+    set(value) {
+      prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, value).apply()
+    }
+
   /** When true, the app registers with an installed UnifiedPush distributor (e.g. ntfy). */
   var pushEnabled: Boolean
     get() = prefs.getBoolean(KEY_PUSH_ENABLED, true)
@@ -130,6 +137,7 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_API_TOKEN = "api_token"
     private const val KEY_VOICE_DRAFT_ENABLED = "voice_draft_enabled"
+    private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
     private const val KEY_PUSH_ENABLED = "push_enabled"
     private const val KEY_PUSH_TOKEN = "push_token"
     private const val KEY_PUSH_ENDPOINT = "push_endpoint"

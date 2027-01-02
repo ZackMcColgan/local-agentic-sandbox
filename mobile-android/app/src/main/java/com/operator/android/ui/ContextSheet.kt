@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -94,6 +96,7 @@ internal fun resolveEffectiveContextMeter(
  * - Last compaction summary boundary card
  * - Compact result verdict banner + primary Compact action button
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ContextSheetContent(
   meter: ContextMeter,
@@ -136,24 +139,26 @@ internal fun ContextSheetContent(
 
     HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
 
-    // Big monospace used / window readout
-    Row(
+    // Big monospace used / window readout (wraps gracefully under large fontScale)
+    FlowRow(
       modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.Bottom,
-      horizontalArrangement = Arrangement.SpaceBetween
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
       Text(
         meter.usedLabel.ifBlank { formatContextK(meter.usedTokens) },
         style = MaterialTheme.typography.headlineSmall,
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.SemiBold,
-        color = OperatorPalette.TextPrimary
+        color = OperatorPalette.TextPrimary,
+        modifier = Modifier.align(Alignment.Bottom)
       )
       Text(
         "/ ${meter.windowLabel.ifBlank { formatContextK(meter.windowTokens) }} · ${meter.fillPercent}% · ${formatContextK(freeTokens)} free",
         style = MaterialTheme.typography.bodySmall,
         fontFamily = FontFamily.Monospace,
-        color = OperatorPalette.TextSecondary
+        color = OperatorPalette.TextSecondary,
+        modifier = Modifier.align(Alignment.Bottom)
       )
     }
 

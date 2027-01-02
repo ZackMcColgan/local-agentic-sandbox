@@ -235,6 +235,7 @@ fun BoardScreenBody(
 ) {
   var selectedTask by remember(initialSelectedTask) { mutableStateOf(initialSelectedTask) }
   var showIntakeDialog by remember(initialShowIntakeDialog) { mutableStateOf(initialShowIntakeDialog) }
+  val haptics = rememberOperatorHaptics()
 
   val counts = overview.counts
   val filteredTasks = remember(overview.tasks, selectedFilter) {
@@ -258,15 +259,24 @@ fun BoardScreenBody(
       counts = counts,
       control = overview.control,
       busy = busy,
-      onTogglePauseResume = onTogglePauseResume,
-      onDrain = onDrain,
+      onTogglePauseResume = {
+        haptics.confirm()
+        onTogglePauseResume()
+      },
+      onDrain = {
+        haptics.confirm()
+        onDrain()
+      },
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
     )
 
     BoardFilterChips(
       selected = selectedFilter,
       counts = counts,
-      onSelect = onSelectFilter,
+      onSelect = {
+        haptics.tap()
+        onSelectFilter(it)
+      },
       modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
     )
 

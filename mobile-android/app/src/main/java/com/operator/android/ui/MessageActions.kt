@@ -520,6 +520,7 @@ fun AssistantActionRow(
 ) {
   val clipboard = LocalClipboardManager.current
   val context = LocalContext.current
+  val haptics = rememberOperatorHaptics()
   var copied by remember(text) { mutableStateOf(false) }
 
   LaunchedEffect(copied) {
@@ -541,6 +542,7 @@ fun AssistantActionRow(
         label = if (copied) "Copied" else null,
         highlighted = copied,
         onClick = {
+          haptics.tap()
           clipboard.setText(AnnotatedString(text))
           copied = true
           onCopied?.invoke()
@@ -550,6 +552,7 @@ fun AssistantActionRow(
         icon = MessageActionIcons.Share,
         contentDescription = "Share response",
         onClick = {
+          haptics.tap()
           if (onShare != null) onShare(text) else sharePlainText(context, text)
         }
       )
@@ -557,7 +560,10 @@ fun AssistantActionRow(
         icon = if (isSpeaking) MessageActionIcons.StopSpeech else MessageActionIcons.ReadAloud,
         contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
         highlighted = isSpeaking,
-        onClick = onToggleTts
+        onClick = {
+          haptics.tap()
+          onToggleTts()
+        }
       )
     }
   }
@@ -576,6 +582,7 @@ fun UserMessageActionRow(
 ) {
   val clipboard = LocalClipboardManager.current
   val context = LocalContext.current
+  val haptics = rememberOperatorHaptics()
   var copied by remember(text) { mutableStateOf(false) }
 
   LaunchedEffect(copied) {
@@ -597,6 +604,7 @@ fun UserMessageActionRow(
         label = if (copied) "Copied" else null,
         highlighted = copied,
         onClick = {
+          haptics.tap()
           clipboard.setText(AnnotatedString(text))
           copied = true
           onCopied?.invoke()
@@ -606,6 +614,7 @@ fun UserMessageActionRow(
         icon = MessageActionIcons.Share,
         contentDescription = "Share message",
         onClick = {
+          haptics.tap()
           if (onShare != null) onShare(text) else sharePlainText(context, text)
         }
       )
@@ -621,6 +630,7 @@ fun ComposerCopyDraftButton(
   onCopied: (() -> Unit)? = null
 ) {
   val clipboard = LocalClipboardManager.current
+  val haptics = rememberOperatorHaptics()
   var copied by remember(text) { mutableStateOf(false) }
 
   LaunchedEffect(copied) {
@@ -635,6 +645,7 @@ fun ComposerCopyDraftButton(
     contentDescription = if (copied) "Draft copied" else "Copy draft",
     highlighted = copied,
     onClick = {
+      haptics.tap()
       clipboard.setText(AnnotatedString(text))
       copied = true
       onCopied?.invoke()
@@ -657,7 +668,7 @@ private fun ActionIconChip(
   Box(
     contentAlignment = Alignment.Center,
     modifier = modifier
-      .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
+      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .clip(RoundedCornerShape(10.dp))
       .background(bg)
       .semantics {

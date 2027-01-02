@@ -290,6 +290,7 @@ fun PhasedChatContent(
   onDismissOfflineItem: (String) -> Unit = {}
 ) {
   val listState = rememberLazyListState()
+  val haptics = rememberOperatorHaptics()
   val bottomTolerancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
   val isScrolledUp by remember(listState, bottomTolerancePx) {
     derivedStateOf {
@@ -415,16 +416,20 @@ fun PhasedChatContent(
           )
         }
       }
-      // Hide duplicate ctx header pill when telemetry is already shown in the footer.
-      if (state.tokenParts.isEmpty()) {
+      // Hide duplicate ctx header pill when telemetry is shown in footer or at large fontScale where it squeezes the model pill.
+      val isLargeFontScale = LocalDensity.current.fontScale >= 1.5f
+      if (state.tokenParts.isEmpty() && !isLargeFontScale) {
         state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
           Spacer(Modifier.width(6.dp))
           ContextTokensPill(tokens, onClick = { showContextSheet = true })
         }
       }
       IconButton(
-        onClick = onToggleTempChat,
-        modifier = Modifier.size(40.dp)
+        onClick = {
+          haptics.tap()
+          onToggleTempChat()
+        },
+        modifier = Modifier.size(48.dp)
       ) {
         Box(
           contentAlignment = Alignment.Center,
@@ -736,7 +741,7 @@ fun PhasedChatContent(
       }
 
       if (state.toolPhases.isNotEmpty()) {
-        item {
+        item(key = "active-tool-phases") {
           Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             state.toolPhases.forEach { phase -> ToolPhaseRow(phase.tool, phase.detail, phase.done) }
           }
@@ -746,14 +751,20 @@ fun PhasedChatContent(
       items(state.approvals, key = { "a-" + it.id }) { approval ->
         ApprovalCard(
           approval = approval,
-          onApprove = { onApprove(approval) },
-          onReject = { onDeny(approval) },
+          onApprove = {
+            haptics.confirm()
+            onApprove(approval)
+          },
+          onReject = {
+            haptics.warning()
+            onDeny(approval)
+          },
           modifier = Modifier.padding(vertical = 4.dp)
         )
       }
 
       if (state.assistantReply.isNotBlank()) {
-        item {
+        item(key = "assistant-reply-preview") {
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AssistantMessageBody(
               content = state.assistantReply,
@@ -774,7 +785,10 @@ fun PhasedChatContent(
 
       if (showLatest || isScrolledUp) {
         LatestPill(
-          onClick = onLatest,
+          onClick = {
+            haptics.tap()
+            onLatest()
+          },
           modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 8.dp)
@@ -907,6 +921,8 @@ fun PhasedChatContent(
     }
 
     // Composer bottom bar per mocks: + attach left, growing multiline draft, mic icon, emerald send arrow right.
+    // Under large fontScale while running, stack controls beneath the draft so text stays full-width and readable.
+    val stackRunningComposer = state.running && LocalDensity.current.fontScale >= 1.3f
     Surface(
       shape = RoundedCornerShape(26.dp),
       color = OperatorPalette.Surface,
@@ -918,61 +934,116 @@ fun PhasedChatContent(
         .fillMaxWidth()
         .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-      Row(
-        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.Bottom
-      ) {
-        if (!state.running) {
+      if (stackRunningComposer) {
+        Column(
+          Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+          SearchField(
+            value = draft,
+            onValueChange = updateDraft,
+            placeholder = if (state.listening) "Listening…" else "Steer mid-run…",
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth()
+          )
+          Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+          ) {
+            if (draft.isNotBlank()) {
+              ComposerCopyDraftButton(text = draft)
+            }
+            ComposerVectorIconButton(
+              icon = OperatorIcons.Mic,
+              contentDescription = if (state.listening) "Stop dictation" else "Voice input",
+              highlighted = state.listening,
+              onClick = onMic
+            )
+            Spacer(Modifier.width(2.dp))
+            ComposerPillButton(
+              label = "Steer",
+              style = ComposerButtonStyle.SoftAccent,
+              onClick = {
+                haptics.tap()
+                onSteer(draft)
+                if (onDraftChange == null) localDraft = ""
+              }
+            )
+            Spacer(Modifier.width(4.dp))
+            ComposerPillButton(
+              label = "Stop",
+              style = ComposerButtonStyle.Danger,
+              onClick = {
+                haptics.warning()
+                onStop()
+              }
+            )
+          }
+        }
+      } else {
+        Row(
+          Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+          verticalAlignment = Alignment.Bottom
+        ) {
+          if (!state.running) {
+            ComposerVectorIconButton(
+              icon = OperatorIcons.Add,
+              contentDescription = "Attach",
+              onClick = onAttach
+            )
+          }
+          SearchField(
+            value = draft,
+            onValueChange = updateDraft,
+            placeholder = when {
+              state.listening -> "Listening…"
+              state.running -> "Steer mid-run…"
+              state.isTemporary -> "Temporary message…"
+              else -> "Message Sandy…"
+            },
+            maxLines = 5,
+            modifier = Modifier.weight(1f)
+          )
+          if (draft.isNotBlank()) {
+            ComposerCopyDraftButton(text = draft)
+          }
           ComposerVectorIconButton(
-            icon = OperatorIcons.Add,
-            contentDescription = "Attach",
-            onClick = onAttach
+            icon = OperatorIcons.Mic,
+            contentDescription = if (state.listening) "Stop dictation" else "Voice input",
+            highlighted = state.listening,
+            onClick = onMic
           )
-        }
-        SearchField(
-          value = draft,
-          onValueChange = updateDraft,
-          placeholder = when {
-            state.listening -> "Listening…"
-            state.running -> "Steer mid-run…"
-            state.isTemporary -> "Temporary message…"
-            else -> "Message Sandy…"
-          },
-          maxLines = 5,
-          modifier = Modifier.weight(1f)
-        )
-        if (draft.isNotBlank()) {
-          ComposerCopyDraftButton(
-            text = draft,
-            modifier = Modifier.padding(bottom = 6.dp)
-          )
-        }
-        ComposerVectorIconButton(
-          icon = OperatorIcons.Mic,
-          contentDescription = if (state.listening) "Stop dictation" else "Voice input",
-          highlighted = state.listening,
-          onClick = onMic
-        )
-        if (state.running) {
-          Spacer(Modifier.width(2.dp))
-          ComposerPillButton(
-            label = "Steer",
-            style = ComposerButtonStyle.SoftAccent,
-            onClick = {
-              onSteer(draft)
-              if (onDraftChange == null) localDraft = ""
-            }
-          )
-          Spacer(Modifier.width(4.dp))
-          ComposerPillButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
-        } else {
-          ComposerSendIconButton(
-            active = draft.isNotBlank() || state.attachedFiles.isNotEmpty() || state.attachments.isNotEmpty(),
-            onClick = {
-              onSend(draft)
-              if (onDraftChange == null) localDraft = ""
-            }
-          )
+          if (state.running) {
+            Spacer(Modifier.width(2.dp))
+            ComposerPillButton(
+              label = "Steer",
+              style = ComposerButtonStyle.SoftAccent,
+              onClick = {
+                haptics.tap()
+                onSteer(draft)
+                if (onDraftChange == null) localDraft = ""
+              }
+            )
+            Spacer(Modifier.width(4.dp))
+            ComposerPillButton(
+              label = "Stop",
+              style = ComposerButtonStyle.Danger,
+              onClick = {
+                haptics.warning()
+                onStop()
+              }
+            )
+          } else {
+            ComposerSendIconButton(
+              active = draft.isNotBlank() || state.attachedFiles.isNotEmpty() || state.attachments.isNotEmpty(),
+              onClick = {
+                haptics.tap()
+                onSend(draft)
+                if (onDraftChange == null) localDraft = ""
+              }
+            )
+          }
         }
       }
     }
