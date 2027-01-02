@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +91,8 @@ data class PhasedUiState(
   val browserActive: Boolean = false,
   val browserMessage: String? = null,
   val isTemporary: Boolean = false,
-  val attachedFiles: List<String> = emptyList()
+  val attachedFiles: List<String> = emptyList(),
+  val update: UpdateState? = null
 )
 
 /**
@@ -113,7 +118,8 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     browserActive = state.browserActive,
     browserMessage = state.browserMessage,
     isTemporary = state.isTemporary,
-    attachedFiles = state.attachedFiles
+    attachedFiles = state.attachedFiles,
+    update = if (state.updateDownloading) UpdateState.Downloading else state.update
   )
 }
 
@@ -164,6 +170,7 @@ fun PhasedChatContent(
   onOpenDrawer: () -> Unit = {},
   onBrowserTakeover: () -> Unit = {},
   onBrowserResume: () -> Unit = {},
+  onInstallUpdate: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -184,11 +191,11 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Header: 48dp drawer hamburger + app wordmark + server model pill + context-tokens pill.
+    // Header: 48dp drawer hamburger + stacked Sandy wordmark & model pill + trailing context pill.
     Row(
       Modifier
         .fillMaxWidth()
-        .padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        .padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       IconButton(
@@ -201,25 +208,27 @@ fun PhasedChatContent(
           tint = OperatorPalette.TextPrimary
         )
       }
-      Text(
-        "Sandy",
-        style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = OperatorPalette.TextPrimary
-      )
-      if (state.model.isNotBlank()) {
-        Spacer(Modifier.width(10.dp))
-        Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.AccentSoft) {
-          Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
+      Column(Modifier.weight(1f)) {
+        Text(
+          "Sandy",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = OperatorPalette.TextPrimary
+        )
+        if (state.model.isNotBlank()) {
+          Spacer(Modifier.height(2.dp))
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = OperatorPalette.AccentSoft,
+            border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
           ) {
             Text(
               state.model,
-              style = MaterialTheme.typography.labelMedium,
+              style = MaterialTheme.typography.labelSmall,
               color = OperatorPalette.Accent,
               maxLines = 1,
-              overflow = TextOverflow.Ellipsis
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
             )
           }
         }
@@ -274,6 +283,15 @@ fun PhasedChatContent(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
       )
     }
+    HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+
+    if (state.update != null) {
+      UpdateBanner(
+        state = state.update,
+        onTap = onInstallUpdate,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+      )
+    }
 
     // Error banner bound directly to state.error.
     state.error?.takeIf { it.isNotBlank() }?.let { err ->
@@ -302,12 +320,6 @@ fun PhasedChatContent(
       )
     }
 
-    if (showLatest) {
-      Row(Modifier.fillMaxWidth().padding(end = 16.dp), horizontalArrangement = Arrangement.End) {
-        LatestPill(onClick = onLatest)
-      }
-    }
-
     LazyColumn(
       modifier = Modifier.weight(1f).fillMaxWidth(),
       state = listState,
@@ -319,6 +331,7 @@ fun PhasedChatContent(
           AssistantMessageBody(content = message.content)
         } else {
           val expanded = briefExpandedIds.contains(message.id)
+          val truncated = message.content.length > USER_BRIEF_MAX_CHARS || message.content.contains('\n')
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
               shape = RoundedCornerShape(
@@ -327,28 +340,29 @@ fun PhasedChatContent(
                 bottomStart = 18.dp,
                 bottomEnd = 6.dp
               ),
-              color = OperatorPalette.AccentDeep,
+              color = OperatorPalette.UserBubble,
+              border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
               modifier = Modifier.widthIn(max = 300.dp)
             ) {
-              Column(Modifier.padding(12.dp)) {
-                Text("You", style = MaterialTheme.typography.labelMedium, color = OperatorPalette.Accent)
-                Spacer(Modifier.height(4.dp))
+              Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 Text(
                   if (expanded) message.content else briefPreview(message.content),
                   style = MaterialTheme.typography.bodyMedium,
                   color = OperatorPalette.TextPrimary
                 )
-                Box(
-                  contentAlignment = Alignment.CenterStart,
-                  modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
-                ) {
-                  Text(
-                    if (expanded) "Show less" else "Expand",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = OperatorPalette.Accent
-                  )
+                if (truncated) {
+                  Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                      .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                      .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
+                  ) {
+                    Text(
+                      if (expanded) "Show less" else "Expand",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = OperatorPalette.Accent
+                    )
+                  }
                 }
               }
             }
@@ -368,7 +382,7 @@ fun PhasedChatContent(
 
       if (state.toolPhases.isNotEmpty()) {
         item {
-          Column(Modifier.fillMaxWidth()) {
+          Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             state.toolPhases.forEach { phase -> ToolPhaseRow(phase.tool, phase.detail, phase.done) }
           }
         }
@@ -379,7 +393,7 @@ fun PhasedChatContent(
           approval = approval,
           onApprove = { onApprove(approval) },
           onReject = { onDeny(approval) },
-          modifier = Modifier.padding(vertical = 6.dp)
+          modifier = Modifier.padding(vertical = 4.dp)
         )
       }
 
@@ -390,12 +404,19 @@ fun PhasedChatContent(
       }
     }
 
+    if (showLatest) {
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        LatestPill(onClick = onLatest)
+      }
+    }
+
     TokenFooter(state.tokenParts)
 
-    // Compact rounded composer pill: weighted SearchField + 48dp action buttons.
+    // Compact bordered composer pill: weighted SearchField + 48dp action buttons.
     Surface(
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(26.dp),
       color = OperatorPalette.Surface,
+      border = BorderStroke(1.dp, OperatorPalette.Hairline),
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -407,24 +428,27 @@ fun PhasedChatContent(
         SearchField(
           value = draft,
           onValueChange = { draft = it },
-          placeholder = "Message Sandy",
+          placeholder = if (state.running) "Steer mid-run…" else "Message Sandy…",
           modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Attach", onClick = onAttach)
+        ComposerIconButton(label = "Attach", style = ComposerButtonStyle.Neutral, onClick = onAttach)
         Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Mic", accentWhenActive = false, onClick = onMic)
+        ComposerIconButton(label = "Mic", style = ComposerButtonStyle.Neutral, onClick = onMic)
         Spacer(Modifier.width(4.dp))
         if (state.running) {
           ComposerIconButton(
             label = "Steer",
-            accentWhenActive = false,
+            style = ComposerButtonStyle.SoftAccent,
             onClick = { onSteer(draft); draft = "" }
           )
           Spacer(Modifier.width(4.dp))
-          ComposerIconButton(label = "Stop", accentWhenActive = true, onClick = onStop)
+          ComposerIconButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
         } else {
-          ComposerIconButton(label = "Send", accentWhenActive = draft.isNotBlank()) {
+          ComposerIconButton(
+            label = "Send",
+            style = if (draft.isNotBlank()) ComposerButtonStyle.SolidAccent else ComposerButtonStyle.SoftAccent
+          ) {
             onSend(draft)
             draft = ""
           }
@@ -504,6 +528,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onOpenDrawer = onOpenDrawer,
     onBrowserTakeover = viewModel::takeOverBrowser,
     onBrowserResume = viewModel::resumeBrowser,
+    onInstallUpdate = viewModel::installUpdate,
     showLatest = state.messages.size > 1,
     latestSignal = latestSignal,
     toastMessage = attachToast,
@@ -513,34 +538,58 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   )
 }
 
-/** Composer action pill with 48dp minimum touch target and emerald fill when active. */
+private enum class ComposerButtonStyle { Neutral, SoftAccent, SolidAccent, Danger }
+
+/** Composer action pill with 48dp minimum touch target and semantic mock styling. */
 @Composable
 private fun ComposerIconButton(
   label: String,
-  accentWhenActive: Boolean = false,
+  style: ComposerButtonStyle = ComposerButtonStyle.Neutral,
   onClick: () -> Unit
 ) {
-  Surface(
-    shape = RoundedCornerShape(percent = 50),
-    color = if (accentWhenActive) OperatorPalette.Accent else OperatorPalette.SurfaceHigh,
+  val bg = when (style) {
+    ComposerButtonStyle.Neutral -> OperatorPalette.SurfaceHigh
+    ComposerButtonStyle.SoftAccent -> OperatorPalette.AccentSoft
+    ComposerButtonStyle.SolidAccent -> OperatorPalette.Accent
+    ComposerButtonStyle.Danger -> OperatorPalette.Danger
+  }
+  val fg = when (style) {
+    ComposerButtonStyle.Neutral -> OperatorPalette.TextSecondary
+    ComposerButtonStyle.SoftAccent -> OperatorPalette.Accent
+    ComposerButtonStyle.SolidAccent -> OperatorPalette.OnAccent
+    ComposerButtonStyle.Danger -> OperatorPalette.OnDanger
+  }
+  val border = when (style) {
+    ComposerButtonStyle.SoftAccent -> BorderStroke(1.dp, OperatorPalette.AccentBorder)
+    else -> null
+  }
+  Box(
+    contentAlignment = Alignment.Center,
     modifier = Modifier
       .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
       .clickable(onClick = onClick)
   ) {
-    Box(
-      contentAlignment = Alignment.Center,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+    Surface(
+      shape = RoundedCornerShape(percent = 50),
+      color = bg,
+      border = border
     ) {
       Text(
         label,
         style = MaterialTheme.typography.labelSmall,
-        color = if (accentWhenActive) OperatorPalette.OnAccent else OperatorPalette.Accent
+        fontWeight = if (style == ComposerButtonStyle.Danger || style == ComposerButtonStyle.SolidAccent) {
+          FontWeight.SemiBold
+        } else {
+          FontWeight.Medium
+        },
+        color = fg,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
       )
     }
   }
 }
 
-/** Approval card with "Approve once" / "Deny" actions. */
+/** Approval card with warm amber border, solid amber "Approve once", and neutral "Deny". */
 @Composable
 private fun ApprovalCard(
   approval: ApprovalUi,
@@ -549,17 +598,49 @@ private fun ApprovalCard(
   modifier: Modifier = Modifier
 ) {
   Surface(
-    shape = RoundedCornerShape(16.dp),
-    color = OperatorPalette.AccentSoft,
+    shape = RoundedCornerShape(14.dp),
+    color = OperatorPalette.WarnSurface,
+    border = BorderStroke(1.dp, OperatorPalette.WarnBorder),
     modifier = modifier.fillMaxWidth()
   ) {
-    Column(Modifier.padding(12.dp)) {
-      Text("Approval: ${approval.tool}", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.Warn)
-      Text(approval.riskReason, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.TextPrimary)
-      Spacer(Modifier.height(8.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = onApprove) { Text("Approve once") }
-        OutlinedButton(onClick = onReject) { Text("Deny") }
+    Column(Modifier.padding(14.dp)) {
+      Text(
+        "Approval: ${approval.tool}",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.Warn
+      )
+      Spacer(Modifier.height(4.dp))
+      Text(
+        approval.riskReason,
+        style = MaterialTheme.typography.bodySmall,
+        color = OperatorPalette.TextPrimary
+      )
+      Spacer(Modifier.height(12.dp))
+      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+          onClick = onApprove,
+          shape = RoundedCornerShape(10.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Warn,
+            contentColor = OperatorPalette.Background
+          ),
+          modifier = Modifier.weight(1f)
+        ) {
+          Text("Approve once", fontWeight = FontWeight.SemiBold)
+        }
+        OutlinedButton(
+          onClick = onReject,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, OperatorPalette.Hairline),
+          colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = OperatorPalette.SurfaceHigh,
+            contentColor = OperatorPalette.TextPrimary
+          ),
+          modifier = Modifier.weight(1f)
+        ) {
+          Text("Deny")
+        }
       }
     }
   }

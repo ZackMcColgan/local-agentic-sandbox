@@ -73,6 +73,8 @@ services:
       - PLANNER_MODEL=swift-15-27b-mtp
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
       - OTEL_SERVICE_NAME=local-agentic-sandbox
+      - APP_APK_PATH=/workspace/releases/operator-android.apk
+      - APP_VERSION_CODE=2
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

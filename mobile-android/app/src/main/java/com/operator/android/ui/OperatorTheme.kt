@@ -14,14 +14,23 @@ object OperatorPalette {
   val Background = Color(0xFF000000)
   val Surface = Color(0xFF111111)
   val SurfaceHigh = Color(0xFF181818)
+  val CodeHeader = Color(0xFF16181A)
   val Hairline = Color(0xFF262626)
   val Accent = Color(0xFF10B981)
   val AccentDeep = Color(0xFF065F46)
   val AccentSoft = Color(0xFF0F2922)
+  val AccentBorder = Color(0xFF194D3D)
+  val UserBubble = Color(0xFF0E2B21)
   val OnAccent = Color(0xFF000000)
   val TextPrimary = Color(0xFFF3F4F6)
   val TextSecondary = Color(0xFF9CA3AF)
   val Warn = Color(0xFFF59E0B)
+  val WarnSurface = Color(0xFF1A140A)
+  val WarnBorder = Color(0xFF6B4A14)
+  val Danger = Color(0xFFDC2626)
+  val OnDanger = Color(0xFFFFFFFF)
+  val TempAccent = Color(0xFF9B7BFF)
+  val TempSurface = Color(0xFF231942)
 }
 
 /** Applies the Operator dark emerald color scheme over the Material theme. */
