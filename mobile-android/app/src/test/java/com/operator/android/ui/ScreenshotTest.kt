@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.operator.android.OperatorShellContent
+import com.operator.android.data.MessageDiff
 import com.operator.android.data.Session
 import org.junit.Rule
 import org.junit.Test
@@ -520,5 +521,43 @@ class ScreenshotTest {
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/fullscreenMediaViewer.png")
+  }
+
+  /** Artifact bottom sheet inspecting multi-file unified diffs with color-coded rows. */
+  @Test fun artifactDiffSheet() {
+    val sampleDiffs = listOf(
+      MessageDiff(
+        path = "web-ui/lib/tokenEconomics.ts",
+        diff = """
+          @@ -12,4 +12,5 @@ export function formatContextK(tokens: number) {
+           if (tokens <= 0) return "0";
+          -return `${'$'}{Math.round(tokens / 1000)}k`;
+          +if (tokens >= 100_000) return `${'$'}{Math.round(tokens / 1000)}K`;
+          +return `${'$'}{(tokens / 1000).toFixed(1)}K`;
+          }
+        """.trimIndent(),
+        addedLines = 2,
+        removedLines = 1
+      ),
+      MessageDiff(
+        path = "mobile-android/app/build.gradle.kts",
+        diff = """
+          @@ -14,3 +14,3 @@ android {
+          -    versionCode = 3
+          +    versionCode = 4
+          """.trimIndent(),
+        addedLines = 1,
+        removedLines = 1
+      )
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        ArtifactSheetContent(
+          artifact = SheetArtifact.Diff(title = "Changes", files = sampleDiffs),
+          onDone = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/artifactDiffSheet.png")
   }
 }

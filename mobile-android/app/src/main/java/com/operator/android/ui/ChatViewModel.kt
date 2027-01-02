@@ -8,6 +8,7 @@ import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.MessageDiff
 import com.operator.android.data.ModelOption
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
@@ -32,7 +33,8 @@ data class ChatBubble(
   val thought: String? = null,
   val toolPhases: List<ToolPhase> = emptyList(),
   val rawContent: String = content,
-  val attachments: List<ChatAttachment> = emptyList()
+  val attachments: List<ChatAttachment> = emptyList(),
+  val diffs: List<MessageDiff> = emptyList()
 )
 
 data class ApprovalUi(
@@ -198,7 +200,8 @@ internal fun storedMessageToBubble(message: com.operator.android.data.StoredMess
     content = parsed.cleanText,
     thought = message.thought?.trim()?.ifEmpty { null },
     toolPhases = parsed.toolPhases,
-    rawContent = message.content
+    rawContent = message.content,
+    diffs = message.diffs
   )
 }
 

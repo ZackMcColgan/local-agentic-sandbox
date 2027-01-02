@@ -207,12 +207,21 @@ sealed class BrowserActionResult {
   data class Failure(val message: String) : BrowserActionResult()
 }
 
+/** Per-file unified diff attached to an assistant message (GET /api/threads/{id}). */
+data class MessageDiff(
+  val path: String,
+  val diff: String,
+  val addedLines: Int = 0,
+  val removedLines: Int = 0
+)
+
 /** Past chat message stored on a thread (GET /api/threads/{id}). */
 data class StoredMessage(
   val id: String,
   val role: String,
   val content: String,
-  val thought: String? = null
+  val thought: String? = null,
+  val diffs: List<MessageDiff> = emptyList()
 )
 
 /** Full thread detail returned by GET /api/threads/{id}, including per-thread model & thinking effort. */
@@ -415,12 +424,30 @@ class OperatorRepository(private val settings: OperatorSettings) {
         val message = messages.getJSONObject(index)
         val id = message.optString("id")
         if (id.isBlank()) null
-        else StoredMessage(
-          id = id,
-          role = message.optString("role"),
-          content = message.optString("content"),
-          thought = message.optString("thought").ifBlank { null }
-        )
+        else {
+          val diffsArr = message.optJSONArray("diffs")
+          val parsedDiffs = if (diffsArr != null) {
+            (0 until diffsArr.length()).mapNotNull { dIdx ->
+              val dObj = diffsArr.optJSONObject(dIdx) ?: return@mapNotNull null
+              val path = dObj.optString("path").trim()
+              val diff = dObj.optString("diff")
+              if (path.isEmpty() && diff.isBlank()) null
+              else MessageDiff(
+                path = path.ifBlank { "changes.diff" },
+                diff = diff,
+                addedLines = dObj.optInt("addedLines", 0).coerceAtLeast(0),
+                removedLines = dObj.optInt("removedLines", 0).coerceAtLeast(0)
+              )
+            }
+          } else emptyList()
+          StoredMessage(
+            id = id,
+            role = message.optString("role"),
+            content = message.optString("content"),
+            thought = message.optString("thought").ifBlank { null },
+            diffs = parsedDiffs
+          )
+        }
       }
       val model = thread.optString("model").trim().ifBlank { null }
       val reasoningEffort = thread.optString("reasoningEffort").trim().lowercase()

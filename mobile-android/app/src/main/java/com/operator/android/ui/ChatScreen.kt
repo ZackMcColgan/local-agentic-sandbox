@@ -257,6 +257,7 @@ fun PhasedChatContent(
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var showModelPicker by remember { mutableStateOf(false) }
   var fullscreenMedia by remember { mutableStateOf<FullscreenMediaContent?>(null) }
+  var activeArtifact by remember { mutableStateOf<SheetArtifact?>(null) }
   var localDraft by remember { mutableStateOf(state.draft) }
   val draft = if (onDraftChange != null) state.draft else localDraft
   val updateDraft: (String) -> Unit = { next ->
@@ -291,6 +292,21 @@ fun PhasedChatContent(
 
   fullscreenMedia?.let { media ->
     FullscreenMediaDialog(media = media, onDismiss = { fullscreenMedia = null })
+  }
+
+  activeArtifact?.let { artifact ->
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { activeArtifact = null },
+      sheetState = sheetState,
+      containerColor = OperatorPalette.Surface,
+      contentColor = OperatorPalette.TextPrimary
+    ) {
+      ArtifactSheetContent(
+        artifact = artifact,
+        onDone = { activeArtifact = null }
+      )
+    }
   }
 
   Column(
@@ -498,6 +514,12 @@ fun PhasedChatContent(
                   ToolPhaseRow(phase.tool, phase.detail, phase.done)
                 }
               }
+            }
+            if (message.diffs.isNotEmpty()) {
+              ArtifactDiffDoorCard(
+                diffs = message.diffs,
+                onOpen = { activeArtifact = SheetArtifact.Diff(title = "Changes", files = message.diffs) }
+              )
             }
             if (parsedInline.cleanText.isNotBlank()) {
               AssistantMessageBody(
