@@ -148,6 +148,18 @@ jobs:
             echo "branches: n/a" >> coverage-summary.txt
           fi
           cat coverage-summary.txt
+          # Strip synthetic esbuild virtual module HTML files (e.g. <define:import.meta>.html)
+          # whose names contain NTFS-disallowed characters rejected by upload-artifact@v4.
+          python3 - <<'PY'
+          import os
+          bad = set(':"<>|*?\r\n')
+          if os.path.isdir("coverage"):
+              for root, _, files in os.walk("coverage"):
+                  for name in files:
+                      if any(ch in bad for ch in name):
+                          os.remove(os.path.join(root, name))
+                          print(f"Removed non-NTFS-safe artifact file: {name}")
+          PY
 
       - name: Upload HTML Report
         uses: actions/upload-artifact@v4
