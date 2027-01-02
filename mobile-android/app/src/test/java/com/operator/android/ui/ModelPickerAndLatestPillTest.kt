@@ -31,16 +31,45 @@ class ModelPickerAndLatestPillTest {
 
   @Test
   fun formatsCompactModelLabelsAndThinkingPill() {
-    assertEquals("Swift", compactModelLabel("swift-qwen4-35b-a3b-gsq-iq3_xxs"))
+    assertEquals("Qwen4 35B", compactModelLabel("swift-qwen4-35b-a3b-gsq-iq3_xxs"))
+    assertEquals("Qwen4 35B", compactModelLabel("Pi Qwen4 35B"))
     assertEquals("Swift 1.5", compactModelLabel("Swift-1.5-Qwen3.8-27B-IQ3_XS"))
+    assertEquals("Swift", compactModelLabel("swift-15-27b-mtp"))
     assertEquals("Qwen4 35B", compactModelLabel("qwen4-35b-a3b-ud-iq3_xxs"))
     assertEquals("Gemma 4", compactModelLabel("gemma4:e4b"))
     assertEquals("Auto", compactModelLabel(""))
 
-    assertEquals("Swift · xhigh", formatModelThinkingPill("swift-qwen4-35b-a3b-gsq-iq3_xxs", "xhigh"))
+    assertEquals("Qwen4 35B · xhigh", formatModelThinkingPill("swift-qwen4-35b-a3b-gsq-iq3_xxs", "xhigh"))
     assertEquals("Qwen4 35B · low", formatModelThinkingPill("qwen4-35b-a3b-q4_k_m", "low"))
     assertEquals("Auto · high", formatModelThinkingPill("", "high"))
-    assertEquals("Swift", formatModelThinkingPill("swift-qwen4-35b-a3b-gsq-iq3_xxs", "invalid"))
+    assertEquals("Qwen4 35B", formatModelThinkingPill("swift-qwen4-35b-a3b-gsq-iq3_xxs", "invalid"))
+  }
+
+  @Test
+  fun headerHidesDuplicateCtxPillWhenFooterTelemetryPresent() {
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = PhasedUiState(
+            model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+            reasoningEffort = "xhigh",
+            contextTokens = 48_000L,
+            tokenParts = listOf("48 tok/s", "ctx 48k", "cache 71%")
+          ),
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Qwen4 35B · xhigh ▾").assertIsDisplayed()
+    composeRule.onNodeWithText("ctx 48k").assertDoesNotExist()
   }
 
   @Test
@@ -162,7 +191,7 @@ class ModelPickerAndLatestPillTest {
       }
     }
     composeRule.waitForIdle()
-    composeRule.onNodeWithText("Swift · xhigh ▾").assertIsDisplayed()
+    composeRule.onNodeWithText("Qwen4 35B · xhigh ▾").assertIsDisplayed()
     composeRule.onNodeWithText("↓ Latest").assertDoesNotExist()
   }
 
@@ -191,7 +220,7 @@ class ModelPickerAndLatestPillTest {
         )
       }
     }
-    composeRule.onNodeWithText("Swift · xhigh ▾").performClick()
+    composeRule.onNodeWithText("Qwen4 35B · xhigh ▾").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithText("Model & Thinking").assertIsDisplayed()
     composeRule.onNodeWithText("low").performSemanticsAction(SemanticsActions.OnClick)

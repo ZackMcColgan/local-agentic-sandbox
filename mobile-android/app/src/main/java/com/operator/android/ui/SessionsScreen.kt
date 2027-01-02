@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.operator.android.data.Session
@@ -108,7 +111,7 @@ fun OperatorDrawer(
       .navigationBarsPadding()
   ) {
     Row(
-      Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+      Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
@@ -131,17 +134,17 @@ fun OperatorDrawer(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
         Surface(
-          shape = RoundedCornerShape(14.dp),
+          shape = RoundedCornerShape(12.dp),
           color = OperatorPalette.AccentSoft,
           border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
           modifier = Modifier
             .weight(1f)
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .clickable { onNewChat() }
         ) {
           Box(
             contentAlignment = Alignment.CenterStart,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
           ) {
             Text(
               "+ New chat",
@@ -152,16 +155,16 @@ fun OperatorDrawer(
           }
         }
         Surface(
-          shape = RoundedCornerShape(14.dp),
+          shape = RoundedCornerShape(12.dp),
           color = OperatorPalette.SurfaceHigh,
           border = BorderStroke(1.dp, OperatorPalette.Hairline),
           modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .clickable { onTempChat() }
         ) {
           Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
           ) {
             Text(
               "Temp",
@@ -174,18 +177,18 @@ fun OperatorDrawer(
       }
     } else {
       Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = OperatorPalette.AccentSoft,
         border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 16.dp)
-          .defaultMinSize(minHeight = 48.dp)
+          .defaultMinSize(minHeight = 44.dp)
           .clickable { onNewChat() }
       ) {
         Box(
           contentAlignment = Alignment.CenterStart,
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
           Text(
             "+ New chat",
@@ -196,10 +199,12 @@ fun OperatorDrawer(
         }
       }
     }
+    Spacer(Modifier.height(4.dp))
     if (onSelectDestination != null) {
       OperatorDestination.entries.forEach { dest ->
         DrawerNavRow(
           label = dest.label,
+          icon = drawerNavIcon(dest.label),
           selected = dest == selectedDestination,
           onClick = { onSelectDestination(dest) }
         )
@@ -209,10 +214,20 @@ fun OperatorDrawer(
       DrawerNavItems.forEach { label ->
         val action = navActions[label]
         if (action != null) {
-          DrawerNavRow(label = label, selected = false, onClick = action)
+          DrawerNavRow(
+            label = label,
+            icon = drawerNavIcon(label),
+            selected = false,
+            onClick = action
+          )
         }
       }
     }
+    HorizontalDivider(
+      thickness = 0.5.dp,
+      color = OperatorPalette.Hairline,
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    )
     Box(Modifier.fillMaxWidth().weight(1f)) {
       RecentsScreen(
         sessions = sessions,
@@ -226,20 +241,42 @@ fun OperatorDrawer(
   }
 }
 
-/** A single wired drawer navigation row with a 48dp minimum touch target. */
+private fun drawerNavIcon(label: String): ImageVector = when (label.lowercase()) {
+  "chat" -> OperatorIcons.NavChat
+  "board" -> OperatorIcons.NavBoard
+  "morning" -> OperatorIcons.NavMorning
+  "projects" -> OperatorIcons.NavProjects
+  "workspace" -> OperatorIcons.NavWorkspace
+  else -> OperatorIcons.NavSettings
+}
+
+/** A single compact (~44dp) wired drawer navigation row with a leading monochrome icon. */
 @Composable
-private fun DrawerNavRow(label: String, selected: Boolean = false, onClick: () -> Unit) {
+private fun DrawerNavRow(
+  label: String,
+  icon: ImageVector,
+  selected: Boolean = false,
+  onClick: () -> Unit
+) {
   Row(
     Modifier
       .fillMaxWidth()
-      .defaultMinSize(minHeight = 48.dp)
+      .defaultMinSize(minHeight = 44.dp)
       .clickable(onClick = onClick)
-      .padding(horizontal = 20.dp, vertical = 12.dp),
+      .padding(horizontal = 16.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically
   ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+      modifier = Modifier.size(18.dp)
+    )
+    Spacer(Modifier.width(12.dp))
     Text(
       label,
-      style = MaterialTheme.typography.bodyLarge,
+      style = MaterialTheme.typography.bodyMedium,
+      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
       color = if (selected) OperatorPalette.Accent else OperatorPalette.TextPrimary
     )
   }
@@ -271,14 +308,19 @@ fun RecentsScreen(
     filterSessions(sessions, filter, query)
   }
 
-  Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp)) {
+  Column(
+    modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background)
+      .padding(horizontal = 16.dp, vertical = 8.dp)
+  ) {
     Row(
       Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically
     ) {
       Text(
         "Recents",
-        style = MaterialTheme.typography.titleLarge,
+        style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.SemiBold,
         color = OperatorPalette.TextPrimary
       )
@@ -291,7 +333,7 @@ fun RecentsScreen(
       Spacer(Modifier.weight(1f))
       IconButton(
         onClick = onRefresh,
-        modifier = Modifier.size(48.dp)
+        modifier = Modifier.size(40.dp)
       ) {
         Icon(
           imageVector = Icons.Default.Refresh,
@@ -304,7 +346,7 @@ fun RecentsScreen(
       shape = RoundedCornerShape(12.dp),
       color = OperatorPalette.Surface,
       border = BorderStroke(1.dp, OperatorPalette.Hairline),
-      modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+      modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -325,7 +367,7 @@ fun RecentsScreen(
       }
     }
     Row(
-      Modifier.fillMaxWidth().padding(top = 6.dp),
+      Modifier.fillMaxWidth().padding(top = 4.dp),
       horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
       availableFilters.forEach { chip ->
@@ -341,12 +383,12 @@ fun RecentsScreen(
         it,
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 8.dp)
+        modifier = Modifier.padding(top = 6.dp)
       )
     }
     LazyColumn(
       modifier = Modifier.fillMaxWidth().weight(1f),
-      contentPadding = PaddingValues(top = 12.dp),
+      contentPadding = PaddingValues(top = 6.dp),
       verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
       items(filtered, key = { it.id }) { session ->

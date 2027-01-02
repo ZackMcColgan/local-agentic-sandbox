@@ -81,15 +81,15 @@ fun briefPreview(content: String): String {
 /** One tool phase row in the phased transcript: tool, detail, completion state. */
 data class ToolPhase(val tool: String, val detail: String, val done: Boolean)
 
-/** Formats a raw model id into a concise header label (e.g. "swift-qwen4-35b-a3b-gsq-iq3_xxs" -> "Swift"). */
+/** Formats a raw model id into a concise header label (e.g. "swift-qwen4-35b-a3b-gsq-iq3_xxs" -> "Qwen4 35B"). */
 fun compactModelLabel(modelId: String): String {
   val trimmed = modelId.trim()
   if (trimmed.isEmpty()) return "Auto"
   val lower = trimmed.lowercase()
   return when {
+    lower.contains("qwen4") -> "Qwen4 35B"
     lower.startsWith("swift-1.5") || lower.startsWith("swift 1.5") -> "Swift 1.5"
     lower.startsWith("swift") -> "Swift"
-    lower.startsWith("qwen4") -> "Qwen4 35B"
     lower.startsWith("qwen3.8-flash") || lower.contains("flash-next") -> "Flash-Next"
     lower.startsWith("qwen3.8") -> "Qwen 3.8"
     lower.startsWith("gemma4") -> "Gemma 4"
@@ -345,9 +345,12 @@ fun PhasedChatContent(
           )
         }
       }
-      state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
-        Spacer(Modifier.width(6.dp))
-        ContextTokensPill(tokens)
+      // Hide duplicate ctx header pill when telemetry is already shown in the footer.
+      if (state.tokenParts.isEmpty()) {
+        state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
+          Spacer(Modifier.width(6.dp))
+          ContextTokensPill(tokens)
+        }
       }
       if (state.isTemporary) {
         Spacer(Modifier.width(6.dp))

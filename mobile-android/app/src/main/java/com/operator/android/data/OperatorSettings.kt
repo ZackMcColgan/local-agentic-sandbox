@@ -44,6 +44,18 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putString(KEY_API_TOKEN, value.trim()).apply()
     }
 
+  /** When true, mic dictation populates the composer draft before sending. */
+  var voiceDraftEnabled: Boolean
+    get() = prefs.getBoolean(KEY_VOICE_DRAFT_ENABLED, true)
+    set(value) {
+      prefs.edit().putBoolean(KEY_VOICE_DRAFT_ENABLED, value).apply()
+    }
+
+  /** Resets the sandbox endpoint back to [DEFAULT_BASE_URL]. */
+  fun resetBaseUrl() {
+    baseUrl = DEFAULT_BASE_URL
+  }
+
   override fun getThreadModel(threadId: String): String? =
     prefs.getString("$KEY_THREAD_MODEL_PREFIX$threadId", null)?.trim()?.ifBlank { null }
 
@@ -66,6 +78,7 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
     const val DEFAULT_BASE_URL = "http://192.168.50.254:3000"
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_API_TOKEN = "api_token"
+    private const val KEY_VOICE_DRAFT_ENABLED = "voice_draft_enabled"
     private const val KEY_THREAD_MODEL_PREFIX = "thread_model_"
     private const val KEY_THREAD_EFFORT_PREFIX = "thread_effort_"
   }

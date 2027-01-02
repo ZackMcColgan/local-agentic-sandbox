@@ -129,13 +129,29 @@ class OperatorScreensTest {
           onRefresh = {},
           onSaveUrl = {},
           onTestConnection = {},
+          onResetUrl = {},
           onToggleHostAccess = {},
-          onToggleBrowserLane = {}
+          onToggleBrowserLane = {},
+          activeModel = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+          voiceDraftEnabled = true,
+          onToggleVoiceDraft = {},
+          installedVersionName = "0.2.0",
+          installedVersionCode = 4,
+          updateStatusText = "Up to date",
+          onCheckForUpdates = {}
         )
       }
     }
+    composeRule.onNodeWithText("Connection").assertIsDisplayed()
+    composeRule.onNodeWithText("Connected").assertIsDisplayed()
+    composeRule.onNodeWithText("Reset").assertIsDisplayed()
     composeRule.onNodeWithText("Sandbox Server URL").assertIsDisplayed()
     composeRule.onNodeWithText("Host Runner (connected)").assertIsDisplayed()
+    composeRule.onNodeWithText("Model & Voice").assertIsDisplayed()
+    composeRule.onNodeWithText("Qwen4 35B").assertIsDisplayed()
+    composeRule.onNodeWithText("App Updates").assertIsDisplayed()
+    composeRule.onNodeWithText("SHA-256 verified").assertIsDisplayed()
+    composeRule.onNodeWithText("Check for Updates").assertIsDisplayed()
     composeRule.onRoot().captureRoboImage("src/test/snapshots/screenSettings.png")
   }
 }

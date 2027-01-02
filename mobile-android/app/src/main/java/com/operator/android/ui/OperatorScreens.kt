@@ -1,8 +1,10 @@
 package com.operator.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,10 +44,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.operator.android.BuildConfig
 import com.operator.android.data.BoardItem
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.MorningSummary
@@ -484,7 +490,28 @@ fun WorkspaceScreen(
   )
 }
 
-/** Stateless Settings UI used by [SettingsScreen] and Roborazzi screenshot tests. */
+/** OLED #111111 settings section card with hairline border. */
+@Composable
+private fun SettingsCard(
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit
+) {
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = OperatorPalette.Surface,
+    border = BorderStroke(1.dp, OperatorPalette.Hairline),
+    modifier = modifier.fillMaxWidth()
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+      content()
+    }
+  }
+}
+
+/** Stateless Settings UI grouped into OLED #111111 cards: Connection, Model & Voice, App Updates. */
 @Composable
 fun SettingsScreenContent(
   baseUrl: String,
@@ -498,8 +525,29 @@ fun SettingsScreenContent(
   onTestConnection: () -> Unit,
   onToggleHostAccess: (Boolean) -> Unit,
   onToggleBrowserLane: (Boolean) -> Unit,
-  contentPadding: PaddingValues = PaddingValues(0.dp)
+  contentPadding: PaddingValues = PaddingValues(0.dp),
+  onResetUrl: () -> Unit = {},
+  activeModel: String = "",
+  voiceDraftEnabled: Boolean = true,
+  onToggleVoiceDraft: (Boolean) -> Unit = {},
+  installedVersionName: String = BuildConfig.VERSION_NAME,
+  installedVersionCode: Int = BuildConfig.VERSION_CODE,
+  updateStatusText: String = "Up to date",
+  onCheckForUpdates: () -> Unit = {}
 ) {
+  val isConnected = probeStatus.equals("Reachable", ignoreCase = true) ||
+    hostSettings?.runnerState.equals("connected", ignoreCase = true)
+  val connectionBadgeLabel = when {
+    isConnected -> "Connected"
+    probeStatus.equals("Unreachable", ignoreCase = true) -> "Offline"
+    else -> "Standby"
+  }
+  val connectionDotColor = when {
+    isConnected -> OperatorPalette.Accent
+    probeStatus.equals("Unreachable", ignoreCase = true) -> MaterialTheme.colorScheme.error
+    else -> OperatorPalette.Warn
+  }
+
   Column(
     Modifier
       .fillMaxSize()
@@ -512,33 +560,197 @@ fun SettingsScreenContent(
         .weight(1f)
         .verticalScroll(rememberScrollState())
         .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp)
+      verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-      Text("Sandbox Server URL", style = MaterialTheme.typography.labelLarge, color = OperatorPalette.TextSecondary)
-      Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
-        SearchField(value = baseUrl, onValueChange = onBaseUrlChange, placeholder = "http://192.168.50.254:3000")
-      }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onSaveUrl) {
-          Text("Save")
+      // Card 1: Connection (with Reset + Connected dot + Host Runner toggles)
+      SettingsCard {
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            "Connection",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          Surface(
+            shape = RoundedCornerShape(percent = 50),
+            color = OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, OperatorPalette.Hairline)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Box(
+                Modifier
+                  .size(7.dp)
+                  .clip(CircleShape)
+                  .background(connectionDotColor)
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                connectionBadgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isConnected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+              )
+            }
+          }
         }
-        OutlinedButton(onClick = onTestConnection) {
-          Text("Test connection")
+        Text(
+          "Sandbox Server URL",
+          style = MaterialTheme.typography.labelMedium,
+          color = OperatorPalette.TextSecondary
+        )
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = OperatorPalette.SurfaceHigh,
+          border = BorderStroke(1.dp, OperatorPalette.Hairline),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          SearchField(
+            value = baseUrl,
+            onValueChange = onBaseUrlChange,
+            placeholder = OperatorSettings.DEFAULT_BASE_URL
+          )
+        }
+        Row(
+          Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Button(onClick = onSaveUrl) {
+            Text("Save")
+          }
+          OutlinedButton(onClick = onTestConnection) {
+            Text("Test")
+          }
+          Spacer(Modifier.weight(1f))
+          TextButton(onClick = onResetUrl) {
+            Text("Reset", color = OperatorPalette.TextSecondary)
+          }
+        }
+        probeStatus?.let {
+          Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.Accent)
+        }
+        error?.let {
+          Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        hostSettings?.let { hs ->
+          HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+          Text(
+            "Host Runner (${hs.runnerState})",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = OperatorPalette.TextPrimary
+          )
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              "Host access enabled",
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary,
+              modifier = Modifier.weight(1f)
+            )
+            Switch(checked = hs.hostAccessEnabled, onCheckedChange = onToggleHostAccess)
+          }
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              "Browser lane enabled",
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary,
+              modifier = Modifier.weight(1f)
+            )
+            Switch(checked = hs.browserEnabled, onCheckedChange = onToggleBrowserLane)
+          }
         }
       }
-      probeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = OperatorPalette.Accent) }
-      error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
 
-      hostSettings?.let { hs ->
-        HorizontalDivider(color = OperatorPalette.SurfaceHigh)
-        Text("Host Runner (${hs.runnerState})", style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("Host access enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
-          Switch(checked = hs.hostAccessEnabled, onCheckedChange = onToggleHostAccess)
+      // Card 2: Model & Voice (active formatted model + voice-draft toggle)
+      SettingsCard {
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            "Model & Voice",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          if (activeModel.isNotBlank()) {
+            Surface(
+              shape = RoundedCornerShape(percent = 50),
+              color = OperatorPalette.AccentSoft,
+              border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
+            ) {
+              Text(
+                compactModelLabel(activeModel),
+                style = MaterialTheme.typography.labelSmall,
+                color = OperatorPalette.Accent,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+              )
+            }
+          }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("Browser lane enabled", color = OperatorPalette.TextPrimary, modifier = Modifier.weight(1f))
-          Switch(checked = hs.browserEnabled, onCheckedChange = onToggleBrowserLane)
+          Column(Modifier.weight(1f)) {
+            Text(
+              "Voice-to-draft dictation",
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary
+            )
+            Text(
+              "Insert mic transcripts into the composer before sending",
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+          Spacer(Modifier.width(12.dp))
+          Switch(checked = voiceDraftEnabled, onCheckedChange = onToggleVoiceDraft)
+        }
+      }
+
+      // Card 3: App Updates (version + SHA-256 verified badge + Check for Updates)
+      SettingsCard {
+        Row(
+          Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            "App Updates",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = OperatorPalette.TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          Surface(
+            shape = RoundedCornerShape(percent = 50),
+            color = OperatorPalette.AccentSoft,
+            border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
+          ) {
+            Text(
+              "SHA-256 verified",
+              style = MaterialTheme.typography.labelSmall,
+              color = OperatorPalette.Accent,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+          }
+        }
+        Text(
+          "Version $installedVersionName (build $installedVersionCode)",
+          style = MaterialTheme.typography.bodyMedium,
+          color = OperatorPalette.TextPrimary
+        )
+        Text(
+          updateStatusText,
+          style = MaterialTheme.typography.bodySmall,
+          color = OperatorPalette.TextSecondary
+        )
+        OutlinedButton(onClick = onCheckForUpdates) {
+          Text("Check for Updates")
         }
       }
     }
@@ -551,12 +763,17 @@ fun SettingsScreen(
   settings: OperatorSettings,
   repository: OperatorRepository,
   onOpenDrawer: () -> Unit,
-  contentPadding: PaddingValues
+  contentPadding: PaddingValues,
+  activeModel: String = "",
+  updateState: UpdateState? = null,
+  onCheckForUpdates: () -> Unit = {}
 ) {
   var baseUrl by remember { mutableStateOf(settings.baseUrl) }
+  var voiceDraftEnabled by remember { mutableStateOf(settings.voiceDraftEnabled) }
   var probeStatus by remember { mutableStateOf<String?>(null) }
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
   var error by remember { mutableStateOf<String?>(null) }
+  var checkTriggered by remember { mutableStateOf(false) }
   val scope = rememberCoroutineScope()
 
   fun loadServerSettings() {
@@ -569,6 +786,14 @@ fun SettingsScreen(
   }
 
   LaunchedEffect(Unit) { loadServerSettings() }
+
+  val updateStatusText = when (updateState) {
+    is UpdateState.Available -> "Update available: build ${updateState.versionCode}"
+    is UpdateState.Downloading -> "Downloading verified APK…"
+    is UpdateState.Downloaded -> "Ready to install: build ${updateState.versionCode}"
+    is UpdateState.Failed -> updateState.message
+    null -> if (checkTriggered) "Checked · up to date" else "Up to date"
+  }
 
   SettingsScreenContent(
     baseUrl = baseUrl,
@@ -589,6 +814,12 @@ fun SettingsScreen(
         probeStatus = if (ok) "Reachable" else "Unreachable"
       }
     },
+    onResetUrl = {
+      settings.resetBaseUrl()
+      baseUrl = settings.baseUrl
+      probeStatus = "Reset to default"
+      loadServerSettings()
+    },
     onToggleHostAccess = { checked ->
       scope.launch {
         repository.updateHostSettings(hostAccessEnabled = checked)
@@ -602,6 +833,17 @@ fun SettingsScreen(
           .onSuccess { hostSettings = it }
           .onFailure { error = it.message }
       }
+    },
+    activeModel = activeModel,
+    voiceDraftEnabled = voiceDraftEnabled,
+    onToggleVoiceDraft = { enabled ->
+      voiceDraftEnabled = enabled
+      settings.voiceDraftEnabled = enabled
+    },
+    updateStatusText = updateStatusText,
+    onCheckForUpdates = {
+      checkTriggered = true
+      onCheckForUpdates()
     },
     contentPadding = contentPadding
   )
