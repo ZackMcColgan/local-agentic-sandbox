@@ -1469,6 +1469,7 @@ export class ThreadStore {
           }
         : {}),
       ...(t.queuedForExecution ? { queuedForExecution: true } : {}),
+      ...(t.pinned ? { pinned: true } : {}),
     };
 
     const digestParts: string[] = [];

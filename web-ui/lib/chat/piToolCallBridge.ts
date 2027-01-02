@@ -118,6 +118,9 @@ export class StreamingToolCallFilter {
     };
 
     const pairedChecks: Array<[string, string]> = [
+      ["<|im_start|>function_calls>", "</function_calls>"],
+      ["<|tool_call|>", "<|/tool_call|>"],
+      ["<|tool_calls_section_begin|>", "<|tool_calls_section_end|>"],
       ["<tool_call", "</tool_call>"],
       ["<function_calls", "</function_calls>"],
       ["<antml:function_calls", "</antml:function_calls>"],

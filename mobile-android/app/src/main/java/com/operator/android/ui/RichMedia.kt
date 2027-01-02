@@ -186,14 +186,26 @@ internal fun isSvgMimeOrName(mimeType: String, name: String): Boolean {
 internal fun isImageMimeOrName(mimeType: String, name: String): Boolean {
   val lowerMime = mimeType.lowercase()
   if (lowerMime.startsWith("image/")) return true
+  if (isSvgMimeOrName(mimeType, name)) return true
+  fun hasRasterExt(candidate: String): Boolean =
+    candidate.endsWith(".png") ||
+      candidate.endsWith(".jpg") ||
+      candidate.endsWith(".jpeg") ||
+      candidate.endsWith(".webp") ||
+      candidate.endsWith(".gif") ||
+      candidate.endsWith(".bmp")
   val lowerName = name.substringBefore('?').substringBefore('#').lowercase()
-  return lowerName.endsWith(".png") ||
-    lowerName.endsWith(".jpg") ||
-    lowerName.endsWith(".jpeg") ||
-    lowerName.endsWith(".webp") ||
-    lowerName.endsWith(".gif") ||
-    lowerName.endsWith(".bmp") ||
-    lowerName.endsWith(".svg")
+  if (hasRasterExt(lowerName)) return true
+  val query = name.substringAfter('?', "").substringBefore('#')
+  if (query.isNotEmpty()) {
+    val pathParam = query.split('&')
+      .firstOrNull { it.startsWith("path=", ignoreCase = true) }
+      ?.substringAfter('=')
+      ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+      ?.lowercase()
+    if (pathParam != null && hasRasterExt(pathParam)) return true
+  }
+  return false
 }
 
 /** True when a fenced block's language/content is an SVG vector graphic. */
@@ -698,12 +710,14 @@ fun MarkdownImageCard(
     Column {
       when {
         resolvedBitmap != null -> {
+          val isSvgImage = isSvgMimeOrName("", url)
+          var lightCanvas by remember(url) { mutableStateOf(isSvgImage) }
           Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
               .fillMaxWidth()
               .heightIn(min = 96.dp, max = 260.dp)
-              .background(Color(0xFF0A0C0E))
+              .background(if (lightCanvas) Color(0xFFF8FAFC) else Color(0xFF0A0C0E))
               .clickable(enabled = onOpenFullscreen != null) {
                 onOpenFullscreen?.invoke(
                   FullscreenMediaContent.Image(
@@ -722,6 +736,24 @@ fun MarkdownImageCard(
                 .fillMaxWidth()
                 .heightIn(min = 96.dp, max = 260.dp)
             )
+            if (isSvgImage) {
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = OperatorPalette.Surface.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, OperatorPalette.Hairline),
+                modifier = Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(6.dp)
+                  .clickable { lightCanvas = !lightCanvas }
+              ) {
+                Text(
+                  if (lightCanvas) "Dark" else "Light",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = OperatorPalette.TextPrimary,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+              }
+            }
           }
         }
         loading -> {

@@ -194,6 +194,8 @@ export interface ThreadSummary {
   hasStreamingMessage: boolean;
   /** True while the turn is queued waiting for a queue/slot before round-0 execution starts. */
   queuedForExecution?: boolean;
+  /** True when the user pinned this thread to the top of the sessions list. */
+  pinned?: boolean;
   matchSnippet?: string;
 }
 
@@ -263,6 +265,8 @@ export interface Thread {
   chunkBudget?: ChunkBudgetConfig | null;
   /** True while waiting in the turn queue/slot scheduler before execution begins; excluded from stall clock. */
   queuedForExecution?: boolean;
+  /** True when the user pinned this thread to the top of the sessions list. */
+  pinned?: boolean;
 }
 
 /**

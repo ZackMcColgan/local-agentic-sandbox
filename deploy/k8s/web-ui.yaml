@@ -116,6 +116,8 @@ spec:
               value: "/workspace/releases/operator-android.apk"
             - name: APP_VERSION_CODE
               value: "2"
+            - name: NTFY_BASE_URL
+              value: "http://ntfy:80"
             - name: HOST_RUNNER_URL
               value: "http://host-runner-service:8765"
             - name: HOST_CHECKOUT_PATH

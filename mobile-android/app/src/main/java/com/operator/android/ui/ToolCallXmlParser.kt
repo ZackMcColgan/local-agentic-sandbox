@@ -11,7 +11,7 @@ data class ParsedToolXml(
 
 private val XML_CALL_REGEX =
   Regex(
-    """<((?:antml:)?(?:invoke|function))(?:\s+name=|=)["']?([A-Za-z0-9_.-]+)["']?[^>]*>([\s\S]*?)</\1>""",
+    """<((?:antml:)?(?:invoke|function))(?:\s+name=|=)["']?([A-Za-z0-9_.-]+)["']?[^>]*(?:/>|>([\s\S]*?)</\1>)""",
     RegexOption.IGNORE_CASE
   )
 private val PARAM_XML_REGEX =
@@ -24,7 +24,7 @@ private val TOOL_CALL_BLOCK_REGEX =
 private val FUNCTION_CALLS_BLOCK_REGEX =
   Regex("""<((?:antml:)?function_calls)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
 private val IM_START_CALLS_REGEX =
-  Regex("""<\|im_start\|>function_calls>[\s\S]*?(?:</(?:antml:)?(?:function_calls|invoke)>|$)""", RegexOption.IGNORE_CASE)
+  Regex("""<\|im_start\|>function_calls>[\s\S]*?(?:</(?:antml:)?function_calls>|$)""", RegexOption.IGNORE_CASE)
 private val UNCLOSED_TOOL_TAG_REGEX =
   Regex(
     """<(?:tool_call\b|(?:antml:)?function_calls\b|(?:antml:)?(?:invoke|function|parameter|param|arg)(?:\s+name=|=))[\s\S]*$""",

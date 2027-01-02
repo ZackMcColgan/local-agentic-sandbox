@@ -858,6 +858,48 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }
 
+  /** Pins or unpins a thread via PATCH /api/threads/{id} {action:"pin", pinned}. */
+  suspend fun pinThread(threadId: String, pinned: Boolean): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (threadId.isBlank()) throw IllegalArgumentException("threadId is blank")
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        val body = JSONObject()
+          .put("action", "pin")
+          .put("pinned", pinned)
+        openJson("PATCH", path, body.toString())
+        Unit
+      }
+    }
+
+  /** Renames a thread via PATCH /api/threads/{id} {action:"rename", title}. */
+  suspend fun renameThread(threadId: String, title: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val trimmed = title.trim()
+        if (threadId.isBlank() || trimmed.isEmpty()) {
+          throw IllegalArgumentException("threadId or title is blank")
+        }
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        val body = JSONObject()
+          .put("action", "rename")
+          .put("title", trimmed)
+        openJson("PATCH", path, body.toString())
+        Unit
+      }
+    }
+
+  /** Deletes a thread via DELETE /api/threads/{id}. */
+  suspend fun deleteThread(threadId: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (threadId.isBlank()) throw IllegalArgumentException("threadId is blank")
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        openJson("DELETE", path, null)
+        Unit
+      }
+    }
+
   /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
   suspend fun stopTurn(threadId: String): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
@@ -1107,6 +1149,39 @@ class OperatorRepository(private val settings: OperatorSettings) {
   /** Creates an authenticated [BrowserLiveClient] backed by the same [OperatorSettings]. */
   fun browserLiveClient(): BrowserLiveClient = BrowserLiveClient(settings)
 
+  /** Registers a UnifiedPush endpoint with the local-first orchestrator (`POST /api/push/register`). */
+  suspend fun registerPushEndpoint(
+    endpoint: String,
+    token: String,
+    label: String = "Android"
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val payload = JSONObject()
+        .put("endpoint", endpoint)
+        .put("token", token)
+        .put("label", label)
+      openJson("POST", "/api/push/register", payload.toString())
+      Unit
+    }
+  }
+
+  /** Unregisters a UnifiedPush endpoint from the orchestrator (`DELETE /api/push/register`). */
+  suspend fun unregisterPushEndpoint(token: String): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val payload = JSONObject().put("token", token)
+      openJson("DELETE", "/api/push/register", payload.toString())
+      Unit
+    }
+  }
+
+  /** Triggers a test push notification from the orchestrator (`POST /api/push/test`). */
+  suspend fun sendTestPush(): Result<Int> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("POST", "/api/push/test", "{}")
+      json.optInt("delivered", 0)
+    }
+  }
+
   private fun connect(method: String, path: String): HttpURLConnection {
     val url = URI(settings.baseUrl + path).toURL()
     return (url.openConnection() as HttpURLConnection).apply {
@@ -1119,7 +1194,7 @@ class OperatorRepository(private val settings: OperatorSettings) {
         setRequestProperty("X-Operator-Token", token)
         setRequestProperty("Authorization", "Bearer $token")
       }
-      if (method == "POST") setRequestProperty("Content-Type", "application/json")
+      if (method == "POST" || method == "PATCH") setRequestProperty("Content-Type", "application/json")
     }
   }
 }

@@ -136,15 +136,19 @@ open class VoiceSteer(private val context: Context) {
           onResult(lastPartial)
           return
         }
-        // Retry once on transient recognizer startup glitches when nothing was captured yet.
+        // Retry once on transient recognizer startup glitches after a short cooldown so
+        // Android's SpeechRecognizer binder finishes tearing down (prevents instant ERROR_RECOGNIZER_BUSY).
         if (attempt < MAX_RETRIES && isRetryableSpeechError(error)) {
           finished = true
-          startAttempt(
-            attempt = attempt + 1,
-            onResult = onResult,
-            onFailure = onFailure,
-            onPartial = onPartial
-          )
+          destroyRecognizer()
+          android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            startAttempt(
+              attempt = attempt + 1,
+              onResult = onResult,
+              onFailure = onFailure,
+              onPartial = onPartial
+            )
+          }, 250L)
           return
         }
         finished = true

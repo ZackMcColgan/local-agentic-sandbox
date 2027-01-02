@@ -51,11 +51,41 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putBoolean(KEY_VOICE_DRAFT_ENABLED, value).apply()
     }
 
-  /** When true, [com.operator.android.BackgroundSyncService] keeps polling for approvals & run updates off-screen. */
-  var backgroundSyncEnabled: Boolean
-    get() = prefs.getBoolean(KEY_BACKGROUND_SYNC_ENABLED, true)
+  /** When true, the app registers with an installed UnifiedPush distributor (e.g. ntfy). */
+  var pushEnabled: Boolean
+    get() = prefs.getBoolean(KEY_PUSH_ENABLED, true)
     set(value) {
-      prefs.edit().putBoolean(KEY_BACKGROUND_SYNC_ENABLED, value).apply()
+      prefs.edit().putBoolean(KEY_PUSH_ENABLED, value).apply()
+    }
+
+  /** Stable UnifiedPush registration token for this device install. */
+  var pushToken: String
+    get() = prefs.getString(KEY_PUSH_TOKEN, "")!!
+    set(value) {
+      prefs.edit().putString(KEY_PUSH_TOKEN, value.trim()).apply()
+    }
+
+  /** Returns existing [pushToken] or generates and persists a new UUID token. */
+  fun ensurePushToken(): String {
+    val current = pushToken.trim()
+    if (current.isNotEmpty()) return current
+    val generated = java.util.UUID.randomUUID().toString()
+    pushToken = generated
+    return generated
+  }
+
+  /** UnifiedPush endpoint URL assigned by the distributor. */
+  var pushEndpoint: String
+    get() = prefs.getString(KEY_PUSH_ENDPOINT, "")!!
+    set(value) {
+      prefs.edit().putString(KEY_PUSH_ENDPOINT, value.trim()).apply()
+    }
+
+  /** Package name of the selected UnifiedPush distributor (e.g. `io.heckel.ntfy`). */
+  var pushDistributor: String
+    get() = prefs.getString(KEY_PUSH_DISTRIBUTOR, "")!!
+    set(value) {
+      prefs.edit().putString(KEY_PUSH_DISTRIBUTOR, value.trim()).apply()
     }
 
   /** Resets the sandbox endpoint back to [DEFAULT_BASE_URL]. */
@@ -86,7 +116,10 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_API_TOKEN = "api_token"
     private const val KEY_VOICE_DRAFT_ENABLED = "voice_draft_enabled"
-    private const val KEY_BACKGROUND_SYNC_ENABLED = "background_sync_enabled"
+    private const val KEY_PUSH_ENABLED = "push_enabled"
+    private const val KEY_PUSH_TOKEN = "push_token"
+    private const val KEY_PUSH_ENDPOINT = "push_endpoint"
+    private const val KEY_PUSH_DISTRIBUTOR = "push_distributor"
     private const val KEY_THREAD_MODEL_PREFIX = "thread_model_"
     private const val KEY_THREAD_EFFORT_PREFIX = "thread_effort_"
   }

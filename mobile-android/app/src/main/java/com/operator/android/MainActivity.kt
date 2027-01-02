@@ -106,7 +106,8 @@ class MainActivity : ComponentActivity() {
     handleDeepLink(intent)
     setContent {
       OperatorTheme {
-        OperatorShell(chatViewModel, settings, repository)
+        val app = application as OperatorApplication
+        OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager)
       }
     }
   }
@@ -114,9 +115,9 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     val app = application as OperatorApplication
-    BackgroundSyncService.stop(this)
     app.liveSyncManager.setPollInterval(LiveSyncManager.FOREGROUND_POLL_MS)
     app.liveSyncManager.startPolling(LiveSyncManager.FOREGROUND_POLL_MS)
+    app.pushRegistrationManager.registerIfEnabled()
     chatViewModel.startLiveThreadSync()
     chatViewModel.syncNow()
   }
@@ -125,10 +126,7 @@ class MainActivity : ComponentActivity() {
     super.onStop()
     chatViewModel.stopLiveThreadSync()
     val app = application as OperatorApplication
-    val hasActiveRuns = app.liveSyncManager.status.value.activeRuns > 0 || chatViewModel.state.value.busy
-    if (!isChangingConfigurations && (settings.backgroundSyncEnabled || hasActiveRuns)) {
-      runCatching { BackgroundSyncService.start(this) }
-    } else if (!isChangingConfigurations) {
+    if (!isChangingConfigurations) {
       app.liveSyncManager.stopPolling()
     }
   }
@@ -192,6 +190,9 @@ internal fun OperatorShellFrame(
   onOpenSession: (Session) -> Unit,
   onNewChat: () -> Unit,
   onTempChat: (() -> Unit)? = null,
+  onPinSession: ((Session, Boolean) -> Unit)? = null,
+  onRenameSession: ((Session, String) -> Unit)? = null,
+  onDeleteSession: ((Session) -> Unit)? = null,
   selectedDestination: OperatorDestination = OperatorDestination.Chat,
   onSelectDestination: ((OperatorDestination) -> Unit)? = null,
   navActions: Map<String, () -> Unit> = emptyMap(),
@@ -238,6 +239,9 @@ internal fun OperatorShellFrame(
               scope.launch { drawerState.close() }
             }
           },
+          onPinSession = onPinSession,
+          onRenameSession = onRenameSession,
+          onDeleteSession = onDeleteSession,
           selectedDestination = selectedDestination,
           onSelectDestination = onSelectDestination?.let { handler ->
             { next ->
@@ -322,7 +326,8 @@ internal fun OperatorShellContent(
 private fun OperatorShell(
   chatViewModel: ChatViewModel,
   settings: OperatorSettings,
-  repository: OperatorRepository
+  repository: OperatorRepository,
+  pushRegistrationManager: PushRegistrationManager
 ) {
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
@@ -354,6 +359,9 @@ private fun OperatorShell(
       chatViewModel.startTemporaryChat()
       destination = OperatorDestination.Chat
     },
+    onPinSession = { session, pinned -> chatViewModel.pinSession(session, pinned) },
+    onRenameSession = { session, newTitle -> chatViewModel.renameSession(session, newTitle) },
+    onDeleteSession = { session -> chatViewModel.deleteSession(session) },
     selectedDestination = destination,
     onSelectDestination = { destination = it }
   ) { contentPadding, openDrawer ->
@@ -373,6 +381,7 @@ private fun OperatorShell(
       OperatorDestination.Settings -> SettingsScreen(
         settings = settings,
         repository = repository,
+        pushRegistrationManager = pushRegistrationManager,
         onOpenDrawer = openDrawer,
         contentPadding = contentPadding,
         activeModel = chatState.model,

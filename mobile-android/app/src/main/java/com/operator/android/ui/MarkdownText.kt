@@ -135,7 +135,11 @@ private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
     }
 
     // Inline <svg ...>...</svg> block (single-line or multi-line).
-    val svgOpen = INLINE_SVG_OPEN_REGEX.find(line)
+    // Ignore <svg> tokens that appear inside inline backtick code spans (e.g. "The `<svg>` tag").
+    val svgOpen = INLINE_SVG_OPEN_REGEX.find(line)?.takeIf { match ->
+      val backticksBefore = line.substring(0, match.range.first).count { it == '`' }
+      backticksBefore % 2 == 0
+    }
     if (svgOpen != null) {
       val before = line.substring(0, svgOpen.range.first).trim()
       if (before.isNotEmpty()) {

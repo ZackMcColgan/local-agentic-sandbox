@@ -21,8 +21,12 @@ class OperatorApplication : Application() {
   lateinit var notifications: Notifications
     private set
 
-  /** Live sync coordinator for `/api/threads` + `/api/host/approvals` polling and notifications. */
+  /** Live sync coordinator for foreground `/api/threads` + `/api/host/approvals` polling. */
   lateinit var liveSyncManager: LiveSyncManager
+    private set
+
+  /** Local-first UnifiedPush connector manager (self-hosted ntfy). */
+  lateinit var pushRegistrationManager: PushRegistrationManager
     private set
 
   /** Coroutine scope for fire-and-forget notification action calls. */
@@ -41,6 +45,12 @@ class OperatorApplication : Application() {
     liveSyncManager = LiveSyncManager(
       repository = repository,
       notifications = notifications,
+      scope = scope
+    )
+    pushRegistrationManager = PushRegistrationManager(
+      context = this,
+      settings = settings,
+      repository = repository,
       scope = scope
     )
   }

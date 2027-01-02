@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <!-- Needed for ACTION_VIEW APK installs via the system package installer (API 26+). -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-  <!-- Required on Android 11+ (API 30+) to query and bind on-device SpeechRecognizer services. -->
+  <!-- Required on Android 11+ (API 30+) to query SpeechRecognizer and UnifiedPush distributors. -->
   <queries>
     <intent>
       <action android:name="android.speech.RecognitionService" />
+    </intent>
+    <intent>
+      <action android:name="org.unifiedpush.android.distributor.REGISTER" />
     </intent>
   </queries>
   <application
@@ -49,10 +51,17 @@
     <receiver
       android:name=".NotificationActionReceiver"
       android:exported="false" />
-    <!-- Background live sync service for off-screen approval & run completion alerts. -->
-    <service
-      android:name=".BackgroundSyncService"
-      android:exported="false"
-      android:foregroundServiceType="dataSync" />
+    <!-- UnifiedPush connector receiver for local-first push notifications (e.g. self-hosted ntfy). -->
+    <receiver
+      android:name=".UnifiedPushReceiver"
+      android:exported="true"
+      tools:ignore="ExportedReceiver">
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.NEW_ENDPOINT" />
+        <action android:name="org.unifiedpush.android.connector.MESSAGE" />
+        <action android:name="org.unifiedpush.android.connector.UNREGISTERED" />
+        <action android:name="org.unifiedpush.android.connector.REGISTRATION_FAILED" />
+      </intent-filter>
+    </receiver>
   </application>
 </manifest>
