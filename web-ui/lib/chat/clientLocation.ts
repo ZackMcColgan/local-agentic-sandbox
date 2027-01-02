@@ -20,7 +20,7 @@ function roundCoarse(n: number): number {
 function sanitizeLabel(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const cleaned = raw
-    // eslint-disable-next-line no-control-regex
+     
     .replace(/[\u0000-\u001f\u007f<>]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
