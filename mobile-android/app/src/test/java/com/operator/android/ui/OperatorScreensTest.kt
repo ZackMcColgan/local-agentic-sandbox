@@ -5,12 +5,17 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.operator.android.data.BoardItem
+import com.operator.android.data.HostRunnerStatus
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.MorningSummary
 import com.operator.android.data.ProjectInfo
 import com.operator.android.data.WorkspaceNode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -200,5 +205,83 @@ class OperatorScreensTest {
     }
     composeRule.onNodeWithText("Push Notifications").assertIsDisplayed()
     composeRule.onRoot().captureRoboImage("src/test/snapshots/screenSettingsPush.png")
+  }
+
+  @Test fun workspacePathHelpersAndReadyConnectionState() {
+    assertEquals("", normalizeWorkspacePath("."))
+    assertEquals("", normalizeWorkspacePath("./"))
+    assertEquals("host-bridge", normalizeWorkspacePath("./host-bridge/"))
+    assertEquals("", parentWorkspacePath("./host-bridge"))
+    assertEquals("web-ui", parentWorkspacePath("./web-ui/app"))
+
+    assertTrue(
+      isSettingsConnected(
+        probeStatus = null,
+        hostSettings = HostSettingsSummary(
+          hostAccessEnabled = true,
+          browserEnabled = true,
+          browserHeadedDefault = true,
+          runnerState = "READY"
+        )
+      )
+    )
+    assertTrue(
+      isSettingsConnected(
+        probeStatus = null,
+        hostSettings = null,
+        hostRunnerStatus = HostRunnerStatus(runnerAvailable = true, runnerState = "READY")
+      )
+    )
+    assertFalse(isSettingsConnected(probeStatus = "Unreachable", hostSettings = null))
+  }
+
+  @Test fun workspaceCopyShowsCopiedFeedbackAndRootHidesUpButton() {
+    composeRule.setContent {
+      OperatorTheme {
+        WorkspaceScreenContent(
+          currentPath = ".",
+          nodes = listOf(WorkspaceNode(name = "web-ui", path = "./web-ui", isDirectory = true)),
+          selectedFile = "web-ui/package.json",
+          fileContent = "{\"name\":\"web-ui\"}",
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onNavigateUp = {},
+          onSelectNode = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("Copy").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Copied").assertIsDisplayed()
+  }
+
+  @Test fun settingsApiTokenSupportsShowHideToggle() {
+    composeRule.setContent {
+      OperatorTheme {
+        SettingsScreenContent(
+          baseUrl = "http://10.0.2.2:3001",
+          onBaseUrlChange = {},
+          apiToken = "secret-operator-token",
+          onApiTokenChange = {},
+          probeStatus = null,
+          hostSettings = HostSettingsSummary(
+            hostAccessEnabled = true,
+            browserEnabled = true,
+            browserHeadedDefault = true,
+            runnerState = "READY"
+          ),
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onSaveUrl = {},
+          onTestConnection = {},
+          onToggleHostAccess = {},
+          onToggleBrowserLane = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("Connected").assertIsDisplayed()
+    composeRule.onNodeWithText("Show").assertIsDisplayed().performClick()
+    composeRule.onNodeWithText("Hide").assertIsDisplayed()
   }
 }

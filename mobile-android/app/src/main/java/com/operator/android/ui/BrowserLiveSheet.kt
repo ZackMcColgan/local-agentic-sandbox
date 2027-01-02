@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.operator.android.data.BrowserLiveAction
 import com.operator.android.data.BrowserLiveUiState
 import com.operator.android.data.BrowserSessionState
@@ -175,6 +179,38 @@ internal fun BrowserLiveModalSheet(
   onSendText: (String) -> Unit = {},
   onSendSpecialKey: (BrowserSpecialKey) -> Unit = {}
 ) {
+  var isFullscreen by remember { mutableStateOf(false) }
+
+  if (isFullscreen) {
+    Dialog(
+      onDismissRequest = { isFullscreen = false },
+      properties = DialogProperties(
+        usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false
+      )
+    ) {
+      BrowserLiveSheetContent(
+        liveState = liveState,
+        browserApprovals = browserApprovals,
+        onReconnect = onReconnect,
+        onStartTakeover = onStartTakeover,
+        onEndTakeover = onEndTakeover,
+        onTogglePrivacy = onTogglePrivacy,
+        onApprove = onApprove,
+        onReject = onReject,
+        onClose = onDismiss,
+        modifier = Modifier.fillMaxSize(),
+        onViewportTap = onViewportTap,
+        onViewportScroll = onViewportScroll,
+        onSendText = onSendText,
+        onSendSpecialKey = onSendSpecialKey,
+        fullscreen = true,
+        onFullscreenChange = { isFullscreen = it }
+      )
+    }
+    return
+  }
+
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -214,7 +250,9 @@ internal fun BrowserLiveModalSheet(
       onViewportTap = onViewportTap,
       onViewportScroll = onViewportScroll,
       onSendText = onSendText,
-      onSendSpecialKey = onSendSpecialKey
+      onSendSpecialKey = onSendSpecialKey,
+      fullscreen = false,
+      onFullscreenChange = { isFullscreen = it }
     )
   }
 }
@@ -248,7 +286,9 @@ internal fun BrowserLiveSheetContent(
   onViewportScroll: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
   onSendText: (String) -> Unit = {},
   onSendSpecialKey: (BrowserSpecialKey) -> Unit = {},
-  initialFullscreen: Boolean = false
+  initialFullscreen: Boolean = false,
+  fullscreen: Boolean? = null,
+  onFullscreenChange: ((Boolean) -> Unit)? = null
 ) {
   val hasPendingApproval = browserApprovals.isNotEmpty()
   val isTakeover = liveState.takeoverActive || liveState.sessionState == BrowserSessionState.OWNER_TAKEOVER
@@ -256,7 +296,12 @@ internal fun BrowserLiveSheetContent(
   val canSendInput = liveState.sessionActive && (isTakeover || isHandoff) && !liveState.privacyBlurred
   var touchMode by remember { mutableStateOf(BrowserTouchMode.TAP) }
   var keyboardDraft by remember { mutableStateOf("") }
-  var isFullscreen by remember(initialFullscreen) { mutableStateOf(initialFullscreen) }
+  var localFullscreen by remember(initialFullscreen) { mutableStateOf(initialFullscreen) }
+  val isFullscreen = fullscreen ?: localFullscreen
+  val setFullscreen: (Boolean) -> Unit = { next ->
+    localFullscreen = next
+    onFullscreenChange?.invoke(next)
+  }
 
   val (statusTitle, dotColor, badgeLabel) = when {
     !liveState.error.isNullOrBlank() -> Triple("Connection interrupted", OperatorPalette.Danger, "ERROR")
@@ -332,7 +377,7 @@ internal fun BrowserLiveSheetContent(
           )
         }
       }
-      TextButton(onClick = { isFullscreen = true }) {
+      TextButton(onClick = { setFullscreen(true) }) {
         Text("Full", color = OperatorPalette.TextSecondary)
       }
       TextButton(onClick = onReconnect) {
@@ -383,16 +428,16 @@ internal fun BrowserLiveSheetContent(
     }
 
     Surface(
-      shape = RoundedCornerShape(16.dp),
-      color = OperatorPalette.Surface,
-      border = BorderStroke(
+      shape = RoundedCornerShape(if (isFullscreen) 0.dp else 16.dp),
+      color = if (isFullscreen) Color.Black else OperatorPalette.Surface,
+      border = if (isFullscreen) null else BorderStroke(
         width = 1.dp,
         color = if (isTakeover) OperatorPalette.Accent else OperatorPalette.Hairline
       ),
       modifier = Modifier
         .fillMaxWidth()
         .weight(1f, fill = true)
-        .defaultMinSize(minHeight = 320.dp)
+        .then(if (isFullscreen) Modifier else Modifier.defaultMinSize(minHeight = 320.dp))
     ) {
       Box(
         modifier = Modifier
@@ -515,6 +560,7 @@ internal fun BrowserLiveSheetContent(
             modifier = Modifier
               .align(Alignment.TopCenter)
               .fillMaxWidth()
+              .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
               .padding(horizontal = 10.dp, vertical = 10.dp)
           ) {
             Row(
@@ -550,9 +596,10 @@ internal fun BrowserLiveSheetContent(
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
             modifier = Modifier
               .align(Alignment.BottomStart)
+              .navigationBarsPadding()
               .padding(10.dp)
               .clip(RoundedCornerShape(10.dp))
-              .clickable { isFullscreen = false }
+              .clickable { setFullscreen(false) }
           ) {
             Text(
               text = "Exit full",
@@ -572,6 +619,7 @@ internal fun BrowserLiveSheetContent(
             border = BorderStroke(1.dp, dotColor.copy(alpha = 0.65f)),
             modifier = Modifier
               .align(Alignment.BottomEnd)
+              .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
               .padding(10.dp)
           ) {
             Row(

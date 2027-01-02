@@ -168,4 +168,31 @@ class RichRenderingTest {
     assertTrue(resolver.isSameOrigin("http://192.168.50.254:3000/api/files?path=a.svg"))
     assertFalse(resolver.isSameOrigin("https://evil.example.com/a.png"))
   }
+
+  @Test
+  fun rendersLiveGeneratedGradientAndMarkerSvg() {
+    val liveSvg = """
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 160" width="960" height="160" role="img" aria-label="Pipeline diagram: Input to Agent to Output to Verify">
+        <defs>
+          <marker id="arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#059669"/>
+          </marker>
+          <linearGradient id="emeraldFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#34d399"/>
+            <stop offset="100%" stop-color="#059669"/>
+          </linearGradient>
+        </defs>
+        <line x1="206" y1="80" x2="270" y2="80" stroke="#059669" stroke-width="3" marker-end="url(#arrowhead)"/>
+        <rect x="40" y="40" width="160" height="80" rx="14" ry="14" fill="url(#emeraldFill)"/>
+        <text x="120" y="80" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#ffffff">Input</text>
+        <rect x="280" y="40" width="160" height="80" rx="14" ry="14" fill="url(#emeraldFill)"/>
+        <text x="360" y="80" text-anchor="middle" dominant-baseline="central" font-size="17" fill="#ffffff">Verify</text>
+      </svg>
+    """.trimIndent()
+    assertTrue(isSvgContent(liveSvg, "svg"))
+    assertEquals("960×160", extractSvgDimensionsLabel(liveSvg))
+    val bmp = renderSvgToBitmap(liveSvg)
+    assertNotNull("Expected live gradient/marker SVG to render via AndroidSVG", bmp)
+    assertTrue(bmp!!.width > bmp.height)
+  }
 }
