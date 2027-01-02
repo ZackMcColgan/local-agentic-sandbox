@@ -7,6 +7,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.operator.android.OperatorShellContent
+import com.operator.android.data.BrowserLiveAction
+import com.operator.android.data.BrowserLiveUiState
+import com.operator.android.data.BrowserSessionState
 import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
@@ -566,5 +569,51 @@ class ScreenshotTest {
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/contextSheet.png")
+  }
+
+  /** Browser Live View bottom sheet showing live status, URL bar, approvals, and recent actions. */
+  @Test fun browserLiveSheet() {
+    composeRule.setContent {
+      OperatorTheme {
+        BrowserLiveSheetContent(
+          liveState = BrowserLiveUiState(
+            sheetOpen = true,
+            sessionActive = true,
+            sessionState = BrowserSessionState.AGENT_ACTING,
+            url = "https://github.com/ZackMcColgan/local-agentic-sandbox/pulls",
+            title = "Pull requests · local-agentic-sandbox",
+            recentActions = listOf(
+              BrowserLiveAction(
+                tool = "browser_navigate",
+                url = "https://github.com/ZackMcColgan/local-agentic-sandbox/pulls",
+                outcome = "ok"
+              ),
+              BrowserLiveAction(
+                tool = "browser_act",
+                action = "click",
+                elementName = "Merge pull request",
+                outcome = "ok"
+              )
+            )
+          ),
+          browserApprovals = listOf(
+            ApprovalUi(
+              id = "appr-browser-1",
+              tool = "browser_act",
+              riskReason = "Click \"Merge pull request\" on github.com",
+              targetDomain = "github.com"
+            )
+          ),
+          onReconnect = {},
+          onStartTakeover = {},
+          onEndTakeover = {},
+          onTogglePrivacy = {},
+          onApprove = {},
+          onReject = {},
+          onClose = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/browserLiveSheet.png")
   }
 }
