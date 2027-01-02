@@ -1,6 +1,7 @@
 package com.operator.android
 
 import android.app.Application
+import com.operator.android.data.AppDiagnostics
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +35,8 @@ class OperatorApplication : Application() {
 
   override fun onCreate() {
     super.onCreate()
+    installCrashBreadcrumbHandler()
+    AppDiagnostics.logBuffer.info("app", "OperatorApplication created (v${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE})")
     val settings = OperatorSettings(applicationContext)
     repository = OperatorRepository(settings)
     notifications = Notifications(
@@ -53,5 +56,16 @@ class OperatorApplication : Application() {
       repository = repository,
       scope = scope
     )
+  }
+
+  private fun installCrashBreadcrumbHandler() {
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+      AppDiagnostics.logBuffer.error(
+        "crash",
+        "${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}"
+      )
+      previous?.uncaughtException(thread, throwable)
+    }
   }
 }

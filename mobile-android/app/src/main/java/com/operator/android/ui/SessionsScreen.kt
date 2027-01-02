@@ -119,6 +119,7 @@ fun OperatorDrawer(
   navActions: Map<String, () -> Unit> = emptyMap(),
   nowMillis: Long = System.currentTimeMillis()
 ) {
+  val haptics = rememberOperatorHaptics()
   Column(
     modifier
       .fillMaxSize()
@@ -146,8 +147,11 @@ fun OperatorDrawer(
       Spacer(Modifier.weight(1f))
       if (onTempChat != null) {
         IconButton(
-          onClick = onTempChat,
-          modifier = Modifier.size(40.dp)
+          onClick = {
+            haptics.tap()
+            onTempChat()
+          },
+          modifier = Modifier.size(48.dp)
         ) {
           Icon(
             imageVector = OperatorIcons.TempChat,
@@ -165,8 +169,11 @@ fun OperatorDrawer(
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 16.dp)
-        .defaultMinSize(minHeight = 44.dp)
-        .clickable { onNewChat() }
+        .defaultMinSize(minHeight = 48.dp)
+        .clickable {
+          haptics.tap()
+          onNewChat()
+        }
     ) {
       Box(
         contentAlignment = Alignment.CenterStart,
@@ -443,6 +450,7 @@ fun RecentsScreen(
     )
   }
 
+  val haptics = rememberOperatorHaptics()
   Column(
     modifier
       .fillMaxSize()

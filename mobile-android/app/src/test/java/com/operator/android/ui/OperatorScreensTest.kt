@@ -284,4 +284,48 @@ class OperatorScreensTest {
     composeRule.onNodeWithText("Show").assertIsDisplayed().performClick()
     composeRule.onNodeWithText("Hide").assertIsDisplayed()
   }
+
+  @Test
+  @Config(sdk = [35], qualifiers = "w412dp-h1800dp-xxxhdpi")
+  fun settingsDiagnosticsAndHapticsCallbacksFire() {
+    var copied = false
+    var shared = false
+    var cleared = false
+    var toggledHaptics: Boolean? = null
+    composeRule.setContent {
+      OperatorTheme {
+        SettingsScreenContent(
+          baseUrl = "http://10.0.2.2:3001",
+          onBaseUrlChange = {},
+          probeStatus = "Reachable",
+          hostSettings = null,
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onSaveUrl = {},
+          onTestConnection = {},
+          onToggleHostAccess = {},
+          onToggleBrowserLane = {},
+          hapticsEnabled = true,
+          onToggleHaptics = { toggledHaptics = it },
+          showDiagnosticsCard = true,
+          diagnosticsEventCount = 5,
+          diagnosticsFeedback = null,
+          onCopyDiagnostics = { copied = true },
+          onShareDiagnostics = { shared = true },
+          onClearDiagnostics = { cleared = true }
+        )
+      }
+    }
+    composeRule.onNodeWithText("Haptic feedback").assertIsDisplayed()
+    composeRule.onNodeWithText("Diagnostics").assertIsDisplayed()
+    composeRule.onNodeWithText("5 events").assertIsDisplayed()
+    composeRule.onNodeWithText("Copy").performClick()
+    composeRule.onNodeWithText("Share").performClick()
+    composeRule.onNodeWithText("Clear").performClick()
+    assertTrue(copied)
+    assertTrue(shared)
+    assertTrue(cleared)
+    assertEquals(null, toggledHaptics)
+  }
 }

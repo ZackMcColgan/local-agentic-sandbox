@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +64,9 @@ import kotlinx.coroutines.delay
 import com.operator.android.BuildConfig
 import com.operator.android.PushRegistrationManager
 import com.operator.android.data.AndroidCoarseLocationProvider
+import com.operator.android.data.AppDiagnostics
+import com.operator.android.data.DiagnosticDeviceInfo
+import com.operator.android.data.DiagnosticsSnapshot
 import com.operator.android.data.HostRunnerStatus
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.NotificationSettingsSummary
@@ -71,6 +75,7 @@ import com.operator.android.data.OperatorSettings
 import com.operator.android.data.ProjectInfo
 import com.operator.android.data.WorkspaceFilePreview
 import com.operator.android.data.WorkspaceNode
+import com.operator.android.data.buildDiagnosticsReport
 import com.operator.android.data.fetchHostStatus
 import com.operator.android.data.fetchNotificationSettings
 import com.operator.android.data.fetchWorkspaceFilePreview
@@ -474,6 +479,8 @@ fun SettingsScreenContent(
   activeModel: String = "",
   voiceDraftEnabled: Boolean = true,
   onToggleVoiceDraft: (Boolean) -> Unit = {},
+  hapticsEnabled: Boolean = true,
+  onToggleHaptics: (Boolean) -> Unit = {},
   installedVersionName: String = BuildConfig.VERSION_NAME,
   installedVersionCode: Int = BuildConfig.VERSION_CODE,
   updateStatusText: String = "Up to date",
@@ -500,8 +507,15 @@ fun SettingsScreenContent(
   onToggleLocationEnabled: (Boolean) -> Unit = {},
   onLocationLabelChange: (String) -> Unit = {},
   onSaveLocationLabel: () -> Unit = {},
-  onDetectLocation: () -> Unit = {}
+  onDetectLocation: () -> Unit = {},
+  showDiagnosticsCard: Boolean = false,
+  diagnosticsEventCount: Int = 0,
+  diagnosticsFeedback: String? = null,
+  onCopyDiagnostics: () -> Unit = {},
+  onShareDiagnostics: () -> Unit = {},
+  onClearDiagnostics: () -> Unit = {}
 ) {
+  val haptics = rememberOperatorHaptics()
   val isConnected = isSettingsConnected(probeStatus, hostSettings, hostRunnerStatus)
   var showApiToken by remember { mutableStateOf(false) }
   val connectionBadgeLabel = when {
@@ -750,7 +764,36 @@ fun SettingsScreenContent(
             )
           }
           Spacer(Modifier.width(12.dp))
-          Switch(checked = voiceDraftEnabled, onCheckedChange = onToggleVoiceDraft)
+          Switch(
+            checked = voiceDraftEnabled,
+            onCheckedChange = {
+              haptics.tap()
+              onToggleVoiceDraft(it)
+            }
+          )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Column(Modifier.weight(1f)) {
+            Text(
+              "Haptic feedback",
+              style = MaterialTheme.typography.bodyMedium,
+              color = OperatorPalette.TextPrimary
+            )
+            Text(
+              "Subtle tactile pulses on sends, approvals, and toggles",
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+          Spacer(Modifier.width(12.dp))
+          Switch(
+            checked = hapticsEnabled,
+            onCheckedChange = {
+              haptics.tap()
+              onToggleHaptics(it)
+            }
+          )
         }
       }
 
@@ -1018,6 +1061,81 @@ fun SettingsScreenContent(
           }
         }
       }
+
+      // Card 7: Diagnostics export (privacy-safe, redacted tokens/endpoints/messages)
+      if (showDiagnosticsCard) {
+        SettingsCard {
+          Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              "Diagnostics",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.TextPrimary,
+              modifier = Modifier.weight(1f)
+            )
+            Surface(
+              shape = RoundedCornerShape(percent = 50),
+              color = OperatorPalette.SurfaceHigh,
+              border = BorderStroke(1.dp, OperatorPalette.Hairline)
+            ) {
+              Text(
+                "$diagnosticsEventCount ${if (diagnosticsEventCount == 1) "event" else "events"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = OperatorPalette.TextSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+              )
+            }
+          }
+          Text(
+            "Export app version, device info, connection health, and recent breadcrumbs. Tokens, message contents, and URL paths are redacted.",
+            style = MaterialTheme.typography.bodySmall,
+            color = OperatorPalette.TextSecondary
+          )
+          Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Button(
+              onClick = {
+                haptics.confirm()
+                onCopyDiagnostics()
+              }
+            ) {
+              Text("Copy")
+            }
+            OutlinedButton(
+              onClick = {
+                haptics.tap()
+                onShareDiagnostics()
+              }
+            ) {
+              Text("Share")
+            }
+            Spacer(Modifier.weight(1f))
+            if (diagnosticsEventCount > 0) {
+              TextButton(
+                onClick = {
+                  haptics.tap()
+                  onClearDiagnostics()
+                }
+              ) {
+                Text("Clear", color = OperatorPalette.TextSecondary)
+              }
+            }
+          }
+          diagnosticsFeedback?.let { feedback ->
+            Text(
+              feedback,
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.Accent
+            )
+          }
+        }
+      }
     }
   }
 }
@@ -1032,11 +1150,14 @@ fun SettingsScreen(
   contentPadding: PaddingValues,
   activeModel: String = "",
   updateState: UpdateState? = null,
+  offlineQueueCount: Int = 0,
+  onHapticsEnabledChange: (Boolean) -> Unit = {},
   onCheckForUpdates: () -> Unit = {}
 ) {
   var baseUrl by remember { mutableStateOf(settings.baseUrl) }
   var apiToken by remember { mutableStateOf(settings.apiToken) }
   var voiceDraftEnabled by remember { mutableStateOf(settings.voiceDraftEnabled) }
+  var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
   var probeStatus by remember { mutableStateOf<String?>(null) }
   var hostSettings by remember { mutableStateOf<HostSettingsSummary?>(null) }
   var hostRunnerStatus by remember { mutableStateOf<HostRunnerStatus?>(null) }
@@ -1047,13 +1168,45 @@ fun SettingsScreen(
   var locationEnabled by remember { mutableStateOf(settings.locationEnabled) }
   var locationLabel by remember { mutableStateOf(settings.locationLabel) }
   var locationStatusText by remember { mutableStateOf<String?>(null) }
+  var diagnosticsFeedback by remember { mutableStateOf<String?>(null) }
+  var diagnosticsCount by remember { mutableIntStateOf(AppDiagnostics.logBuffer.size()) }
   var error by remember { mutableStateOf<String?>(null) }
   var checkTriggered by remember { mutableStateOf(false) }
   var pushActionFeedback by remember { mutableStateOf<String?>(null) }
   val pushState = pushRegistrationManager?.state?.collectAsState()?.value
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
+  val clipboard = LocalClipboardManager.current
   val locationProvider = remember(context, settings) { AndroidCoarseLocationProvider(context.applicationContext, settings) }
+
+  fun buildDiagnosticsText(): String {
+    val cfg = context.resources.configuration
+    return buildDiagnosticsReport(
+      DiagnosticsSnapshot(
+        versionName = BuildConfig.VERSION_NAME,
+        versionCode = BuildConfig.VERSION_CODE,
+        buildType = BuildConfig.BUILD_TYPE,
+        device = DiagnosticDeviceInfo.current(fontScale = cfg.fontScale, densityDpi = cfg.densityDpi),
+        baseUrl = settings.baseUrl,
+        hasApiToken = settings.apiToken.isNotBlank(),
+        probeStatus = probeStatus,
+        runnerState = hostRunnerStatus?.runnerState ?: hostSettings?.runnerState,
+        runnerAvailable = hostRunnerStatus?.runnerAvailable,
+        runnerShaDrift = hostRunnerStatus?.hasShaDrift,
+        contractShaDrift = hostRunnerStatus?.hasContractDrift,
+        activeModel = activeModel,
+        voiceDraftEnabled = voiceDraftEnabled,
+        hapticsEnabled = hapticsEnabled,
+        pushEnabled = pushState?.enabled ?: settings.pushEnabled,
+        pushConnected = pushState?.connected ?: (settings.pushEnabled && settings.pushEndpoint.isNotBlank()),
+        pushDistributor = settings.pushDistributor,
+        pushEndpoint = pushState?.endpoint ?: settings.pushEndpoint,
+        locationEnabled = locationEnabled,
+        offlineQueueCount = offlineQueueCount,
+        entries = AppDiagnostics.logBuffer.snapshot()
+      )
+    )
+  }
   val coarseLocationPermission = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission()
   ) { granted ->
@@ -1143,6 +1296,12 @@ fun SettingsScreen(
     onToggleVoiceDraft = { enabled ->
       voiceDraftEnabled = enabled
       settings.voiceDraftEnabled = enabled
+    },
+    hapticsEnabled = hapticsEnabled,
+    onToggleHaptics = { enabled ->
+      hapticsEnabled = enabled
+      settings.hapticsEnabled = enabled
+      onHapticsEnabledChange(enabled)
     },
     updateStatusText = updateStatusText,
     onCheckForUpdates = {
@@ -1242,6 +1401,24 @@ fun SettingsScreen(
       } else {
         coarseLocationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
       }
+    },
+    showDiagnosticsCard = true,
+    diagnosticsEventCount = diagnosticsCount,
+    diagnosticsFeedback = diagnosticsFeedback,
+    onCopyDiagnostics = {
+      val report = buildDiagnosticsText()
+      clipboard.setText(AnnotatedString(report))
+      diagnosticsFeedback = "Diagnostics copied (${report.lines().size} lines)"
+    },
+    onShareDiagnostics = {
+      val report = buildDiagnosticsText()
+      val launched = sharePlainText(context, report, chooserTitle = "Share diagnostics")
+      diagnosticsFeedback = if (launched) "Opened share sheet" else "Diagnostics ready (share unavailable)"
+    },
+    onClearDiagnostics = {
+      AppDiagnostics.logBuffer.clear()
+      diagnosticsCount = 0
+      diagnosticsFeedback = "Log buffer cleared"
     },
     contentPadding = contentPadding
   )

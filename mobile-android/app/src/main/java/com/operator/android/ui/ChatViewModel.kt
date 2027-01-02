@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.operator.android.Notifications
 import com.operator.android.PushMessagePayload
+import com.operator.android.data.AppDiagnostics
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
@@ -1084,6 +1085,7 @@ class ChatViewModel(
 
   /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
   fun stopTurn() {
+    AppDiagnostics.logBuffer.info("chat", "stopTurn requested")
     _state.update { current ->
       val messages = current.messages.toMutableList()
       val lastIndex = messages.lastIndex
@@ -1097,6 +1099,7 @@ class ChatViewModel(
   }
 
   fun decide(approval: ApprovalUi, approved: Boolean) {
+    AppDiagnostics.logBuffer.info("approval", "${approval.tool} -> ${if (approved) "approve" else "deny"}")
     _state.update { current -> current.copy(approvals = current.approvals.filter { it.id != approval.id }) }
     viewModelScope.launch { repository.decideApproval(approval.id, approved) }
   }
@@ -1507,6 +1510,7 @@ class ChatViewModel(
 
   /** Handles an incoming UnifiedPush payload by refreshing the active UI immediately. */
   fun onPushEvent(payload: PushMessagePayload) {
+    AppDiagnostics.logBuffer.info("push", "received event type=${payload.type.ifBlank { "unknown" }}")
     syncNow()
     if (payload.type.equals("approval", ignoreCase = true)) {
       viewModelScope.launch { refreshApprovals() }
@@ -1553,6 +1557,7 @@ class ChatViewModel(
       return
     }
     flushingOutbox = true
+    AppDiagnostics.logBuffer.info("outbox", "flushing ${snapshot.size} queued item(s)")
     _state.update { it.copy(offlineFlushing = true, offlineQueue = snapshot) }
     viewModelScope.launch {
       try {

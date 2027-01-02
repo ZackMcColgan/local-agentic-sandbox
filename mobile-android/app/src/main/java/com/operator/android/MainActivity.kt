@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.operator.android.data.AppDiagnostics
 import com.operator.android.data.AndroidCoarseLocationProvider
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.MAX_SHARED_FILE_BYTES
@@ -68,6 +70,7 @@ import com.operator.android.ui.ApprovalUi
 import com.operator.android.ui.BoardScreen
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
+import com.operator.android.ui.LocalHapticsEnabled
 import com.operator.android.ui.MemoryScreen
 import com.operator.android.ui.MorningScreen
 import com.operator.android.ui.OperatorDestination
@@ -110,6 +113,7 @@ class MainActivity : ComponentActivity() {
 
   private fun handleDeepLink(targetIntent: Intent) {
     validatedThreadId(targetIntent.getStringExtra(EXTRA_THREAD_ID))?.let { threadId ->
+      AppDiagnostics.logBuffer.info("nav", "deep-link opened thread")
       chatViewModel.openSession(threadId)
       chatViewModel.loadHistory()
       openChatSignal.value += 1
@@ -217,8 +221,18 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val openChatCount by openChatSignal.collectAsState()
+      var hapticsEnabled by remember { mutableStateOf(settings.hapticsEnabled) }
       OperatorTheme {
-        OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager, openChatCount)
+        CompositionLocalProvider(LocalHapticsEnabled provides hapticsEnabled) {
+          OperatorShell(
+            chatViewModel = chatViewModel,
+            settings = settings,
+            repository = repository,
+            pushRegistrationManager = app.pushRegistrationManager,
+            openChatSignal = openChatCount,
+            onHapticsEnabledChange = { hapticsEnabled = it }
+          )
+        }
       }
     }
   }
@@ -456,7 +470,8 @@ private fun OperatorShell(
   settings: OperatorSettings,
   repository: OperatorRepository,
   pushRegistrationManager: PushRegistrationManager,
-  openChatSignal: Int = 0
+  openChatSignal: Int = 0,
+  onHapticsEnabledChange: (Boolean) -> Unit = {}
 ) {
   val sessions by chatViewModel.sessions.collectAsState()
   val sessionsLoading by chatViewModel.sessionsLoading.collectAsState()
@@ -521,6 +536,8 @@ private fun OperatorShell(
         contentPadding = contentPadding,
         activeModel = chatState.model,
         updateState = chatState.update,
+        offlineQueueCount = chatState.offlineQueue.size,
+        onHapticsEnabledChange = onHapticsEnabledChange,
         onCheckForUpdates = { chatViewModel.refreshUpdate() }
       )
     }
