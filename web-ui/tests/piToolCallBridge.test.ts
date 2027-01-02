@@ -138,3 +138,28 @@ test("normalizeUsageForClient hides zero usage and zero cache while preserving r
   assert.equal(realWithCache.cacheReadTokens, 7500);
   assert.equal(realWithCache.tokensPerSec, 50);
 });
+
+test("StreamingToolCallFilter strips [Tool: search_web] and fenced/special-token leaks across chunks while keeping markdown links", () => {
+  const filter = new StreamingToolCallFilter();
+  const chunks = [
+    "[To",
+    "ol: search_web]\n",
+    "Here is the answer.\n",
+    '[Tool Call: search_web({"items": [1, 2]})]',
+    '\n```tool_call\n{"name":"search_web"}\n```\n',
+    "<tool_use>raw</tool_use><|call|>noop<|/call|>",
+    "See [Tools](https://example.com) for docs.",
+  ];
+  let emitted = "";
+  for (const chunk of chunks) {
+    emitted += filter.push(chunk);
+  }
+  emitted += filter.flush();
+  assert.equal(emitted.includes("[Tool:"), false);
+  assert.equal(emitted.includes("[Tool Call:"), false);
+  assert.equal(emitted.includes("```tool_call"), false);
+  assert.equal(emitted.includes("<tool_use>"), false);
+  assert.equal(emitted.includes("<|call|>"), false);
+  assert.equal(emitted.includes("Here is the answer."), true);
+  assert.equal(emitted.includes("See [Tools](https://example.com) for docs."), true);
+});

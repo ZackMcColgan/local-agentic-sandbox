@@ -22,16 +22,40 @@ private val PARAM_XML_REGEX =
 private val TOOL_CALL_BLOCK_REGEX =
   Regex("""<tool_call\b[^>]*>([\s\S]*?)</tool_call>""", RegexOption.IGNORE_CASE)
 private val FUNCTION_CALLS_BLOCK_REGEX =
-  Regex("""<((?:antml:)?function_calls)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+  Regex("""<((?:antml:)?function_calls?)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+private val EXTRA_XML_TOOL_BLOCK_REGEX =
+  Regex("""<(tool_use|tool_code|tool_result|tool_response)\b[^>]*>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+private val SPECIAL_TOKEN_TOOL_REGEX =
+  Regex(
+    """<\|(?:tool_calls_section_begin\|>[\s\S]*?(?:<\|tool_calls_section_end\|>|$)|tool_call\|>[\s\S]*?(?:<\|/tool_call\|>|$)|call\|>[\s\S]*?(?:<\|/call\|>|$)|plugin\|>[\s\S]*?(?:<\|/plugin\|>|$))""",
+    RegexOption.IGNORE_CASE
+  )
+private val FENCED_TOOL_BLOCK_REGEX =
+  Regex("""```(?:tool_call|function_call|tool_code|tool_use)\b[\s\S]*?(?:```|$)""", RegexOption.IGNORE_CASE)
+private val BRACKET_TOOL_EXTRACT_REGEX =
+  Regex(
+    """\[(?:Tool(?:\s+(?:Call|Use|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:\s*([A-Za-z0-9_.-]+)(?:\s*(?:\(([^)]*)\)|(\{[^}]*\})|:\s*([^\]]+)))?\s*\]""",
+    RegexOption.IGNORE_CASE
+  )
+private val BRACKET_TOOL_STRIP_REGEX =
+  Regex(
+    """\[(?:Tool(?:\s+(?:Call|Use|Result|Output|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:(?:[^\[\]]|\[[^\[\]]*\])*\]""",
+    RegexOption.IGNORE_CASE
+  )
+private val UNCLOSED_BRACKET_TOOL_REGEX =
+  Regex(
+    """\[(?:Tool(?:\s+(?:Call|Use|Result|Output|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:[^\]]*$""",
+    RegexOption.IGNORE_CASE
+  )
 private val IM_START_CALLS_REGEX =
-  Regex("""<\|im_start\|>function_calls>[\s\S]*?(?:</(?:antml:)?function_calls>|$)""", RegexOption.IGNORE_CASE)
+  Regex("""<\|im_start\|>(?:function_calls>|tool_call\b)[\s\S]*?(?:</(?:antml:)?(?:function_calls|invoke|tool_call)>|<\|im_end\|>|$)""", RegexOption.IGNORE_CASE)
 private val UNCLOSED_TOOL_TAG_REGEX =
   Regex(
-    """<(?:tool_call\b|(?:antml:)?function_calls\b|(?:antml:)?(?:invoke|function|parameter|param|arg)(?:\s+name=|=))[\s\S]*$""",
+    """<(?:tool_call\b|tool_use\b|tool_code\b|tool_result\b|tool_response\b|(?:antml:)?function_calls?\b|(?:antml:)?(?:invoke|function|parameter|param|arg)(?:\s+name=|=))[\s\S]*$""",
     RegexOption.IGNORE_CASE
   )
 private val RESIDUAL_TAG_REGEX =
-  Regex("""</?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>""", RegexOption.IGNORE_CASE)
+  Regex("""</?(?:antml:)?(?:tool_call|tool_use|tool_code|tool_result|tool_response|function_calls?|invoke|function|parameter|param|arg)[^>]*>""", RegexOption.IGNORE_CASE)
 
 /**
  * Extracts structured [ToolPhase] entries from raw XML (`<invoke name=...>`,
@@ -95,11 +119,31 @@ fun parseAndStripToolCallXml(raw: String, markDone: Boolean = true): ParsedToolX
     }
   }
 
+  // 3. Bracketed tool markers: [Tool: search_web], [Tool: search_web("query")], [Tool Call: ...]
+  for (match in BRACKET_TOOL_EXTRACT_REGEX.findAll(raw)) {
+    val name = match.groupValues[1].trim()
+    if (name.isEmpty()) continue
+    val rawDetail = match.groupValues[2].trim()
+      .ifEmpty { match.groupValues[3].trim() }
+      .ifEmpty { match.groupValues[4].trim() }
+      .ifEmpty { name }
+      .trim('"', '\'')
+      .take(120)
+    if (phases.none { it.tool == name && it.detail == rawDetail }) {
+      phases.add(ToolPhase(tool = name, detail = rawDetail, done = markDone))
+    }
+  }
+
   val stripped = raw
     .replace(TOOL_CALL_BLOCK_REGEX, "")
     .replace(FUNCTION_CALLS_BLOCK_REGEX, "")
+    .replace(EXTRA_XML_TOOL_BLOCK_REGEX, "")
+    .replace(SPECIAL_TOKEN_TOOL_REGEX, "")
+    .replace(FENCED_TOOL_BLOCK_REGEX, "")
     .replace(IM_START_CALLS_REGEX, "")
     .replace(XML_CALL_REGEX, "")
+    .replace(BRACKET_TOOL_STRIP_REGEX, "")
+    .replace(UNCLOSED_BRACKET_TOOL_REGEX, "")
     .replace(UNCLOSED_TOOL_TAG_REGEX, "")
     .replace(RESIDUAL_TAG_REGEX, "")
     .replace(Regex("""\n{3,}"""), "\n\n")

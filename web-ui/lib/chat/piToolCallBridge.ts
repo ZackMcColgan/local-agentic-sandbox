@@ -4,10 +4,21 @@ import { executeAgentWebResearchTool, type WebResearchToolExecutor } from "../ag
 const TOOL_TAG_OPEN_MARKERS = [
   "<tool_call>",
   "<tool_call ",
+  "<tool_use>",
+  "<tool_use ",
+  "<tool_code>",
+  "<tool_code ",
+  "<tool_result>",
+  "<tool_result ",
+  "<tool_response>",
+  "<tool_response ",
   "<function_calls>",
   "<function_calls ",
+  "<function_call>",
+  "<function_call ",
   "<antml:function_calls",
   "<|im_start|>function_calls>",
+  "<|im_start|>tool_call",
   "<invoke ",
   "<invoke=",
   "<invoke>",
@@ -20,10 +31,32 @@ const TOOL_TAG_OPEN_MARKERS = [
   "<antml:parameter",
   "<|tool_call|>",
   "<|tool_calls_section_begin|>",
+  "<|call|>",
+  "<|plugin|>",
+  "```tool_call",
+  "```function_call",
+  "```tool_code",
+  "```tool_use",
+  "[tool:",
+  "[tool call:",
+  "[tool use:",
+  "[tool result:",
+  "[tool output:",
+  "[tool execution:",
+  "[calling tool:",
+  "[using tool:",
+  "[function:",
+  "[function call:",
+  "[tool_call:",
 ];
 const TOOL_TAG_CLOSE_MARKERS = [
   "</tool_call>",
+  "</tool_use>",
+  "</tool_code>",
+  "</tool_result>",
+  "</tool_response>",
   "</function_calls>",
+  "</function_call>",
   "</antml:function_calls>",
   "</invoke>",
   "</antml:invoke>",
@@ -108,6 +141,26 @@ export class StreamingToolCallFilter {
 
   private findEarliestClose(text: string): { index: number; length: number } | null {
     const lower = text.toLowerCase();
+
+    // Bracketed tool markers: [Tool: search_web], [Tool: search_web({"items":[1,2]})]
+    if (lower.startsWith("[")) {
+      let depth = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === "[") depth++;
+        else if (text[i] === "]") {
+          depth--;
+          if (depth === 0) return { index: i, length: 1 };
+        }
+      }
+      return null;
+    }
+
+    // Fenced tool blocks: ```tool_call ... ```
+    if (lower.startsWith("```")) {
+      const idx = text.indexOf("```", 3);
+      return idx !== -1 ? { index: idx, length: 3 } : null;
+    }
+
     // Match the closing tag corresponding to the opening wrapper so inner tags
     // (e.g. </parameter> or </invoke> inside <function_calls>/<tool_call>) never
     // prematurely exit the outer tool-call block.
@@ -119,10 +172,18 @@ export class StreamingToolCallFilter {
 
     const pairedChecks: Array<[string, string]> = [
       ["<|im_start|>function_calls>", "</function_calls>"],
+      ["<|im_start|>tool_call", "</tool_call>"],
       ["<|tool_call|>", "<|/tool_call|>"],
       ["<|tool_calls_section_begin|>", "<|tool_calls_section_end|>"],
+      ["<|call|>", "<|/call|>"],
+      ["<|plugin|>", "<|/plugin|>"],
       ["<tool_call", "</tool_call>"],
+      ["<tool_use", "</tool_use>"],
+      ["<tool_code", "</tool_code>"],
+      ["<tool_result", "</tool_result>"],
+      ["<tool_response", "</tool_response>"],
       ["<function_calls", "</function_calls>"],
+      ["<function_call", "</function_call>"],
       ["<antml:function_calls", "</antml:function_calls>"],
       ["<invoke", "</invoke>"],
       ["<antml:invoke", "</antml:invoke>"],
@@ -147,15 +208,19 @@ export class StreamingToolCallFilter {
   }
 
   private findSafePrefixLength(text: string): number {
-    const lastLt = text.lastIndexOf("<");
-    if (lastLt === -1) return text.length;
-    const tail = text.slice(lastLt).toLowerCase();
-    for (const marker of TOOL_TAG_OPEN_MARKERS) {
-      if (marker.startsWith(tail)) {
-        return lastLt;
+    let safeLen = text.length;
+    for (const startChar of ["<", "[", "`"]) {
+      const lastIdx = text.lastIndexOf(startChar);
+      if (lastIdx === -1 || lastIdx >= safeLen) continue;
+      const tail = text.slice(lastIdx).toLowerCase();
+      for (const marker of TOOL_TAG_OPEN_MARKERS) {
+        if (marker.startsWith(tail)) {
+          safeLen = lastIdx;
+          break;
+        }
       }
     }
-    return text.length;
+    return safeLen;
   }
 }
 

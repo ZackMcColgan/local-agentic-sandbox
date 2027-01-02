@@ -204,21 +204,88 @@ export function parseToolCallsFromText(
     } catch {}
   }
 
+  // 5. Bracketed tool syntax: [Tool: search_web(query="...")], [Tool: search_web {"query": "..."}],
+  //    [Tool: search_web: query], [Tool Call: fetch_webpage_markdown("https://...")]
+  const bracketCallRegex =
+    /\[(?:Tool(?:\s+(?:Call|Use|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:\s*([a-zA-Z0-9_.-]+)(?:\s*(?:\(([^)]*)\)|(\{[\s\S]*?\})|:\s*([^\]]+)))?\s*\]/gi;
+  let bMatch;
+  while ((bMatch = bracketCallRegex.exec(cleanContent)) !== null) {
+    const name = bMatch[1].trim();
+    if (!name || !isToolAllowed(name)) continue;
+    const parenRaw = bMatch[2]?.trim();
+    const jsonRaw = bMatch[3]?.trim();
+    const colonRaw = bMatch[4]?.trim();
+    const args: Record<string, unknown> = {};
+
+    if (jsonRaw) {
+      try {
+        const parsed = JSON.parse(jsonRaw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          Object.assign(args, parsed as Record<string, unknown>);
+        }
+      } catch {}
+    } else if (parenRaw) {
+      try {
+        const parsed = JSON.parse(parenRaw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          Object.assign(args, parsed as Record<string, unknown>);
+        } else if (typeof parsed === "string" && PRIMARY_TOOL_PARAM[name]) {
+          args[PRIMARY_TOOL_PARAM[name]] = parsed;
+        }
+      } catch {
+        const kvRegex = /([a-zA-Z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\s]+))/g;
+        let kv;
+        let foundKv = false;
+        while ((kv = kvRegex.exec(parenRaw)) !== null) {
+          foundKv = true;
+          args[kv[1]] = kv[2] ?? kv[3] ?? kv[4] ?? "";
+        }
+        if (!foundKv && PRIMARY_TOOL_PARAM[name]) {
+          args[PRIMARY_TOOL_PARAM[name]] = parenRaw.replace(/^["']|["']$/g, "");
+        }
+      }
+    } else if (colonRaw && PRIMARY_TOOL_PARAM[name]) {
+      args[PRIMARY_TOOL_PARAM[name]] = colonRaw.replace(/^["']|["']$/g, "");
+    }
+
+    // Only emit an executable bracketed call when it carries arguments;
+    // bare `[Tool: search_web]` status echoes are stripped by cleanResidualToolTags.
+    if (Object.keys(args).length > 0) {
+      extractedCalls.push({
+        id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: "function",
+        function: { name, arguments: args },
+      });
+    }
+  }
+  if (extractedCalls.length > 0) {
+    return extractedCalls;
+  }
+
   return [];
 }
 
 /**
- * Strips tool execution XML/JSON tags and returns clean conversational text.
+ * Strips tool execution XML, special-token, fenced, and bracketed tags
+ * (`<tool_call>`, `<invoke>`, `<function>`, `<tool_use>`, `<tool_code>`,
+ * `<|tool_call|>`, `[Tool: search_web]`, `[Tool Call: ...]`, `[Tool Result: ...]`, etc.)
+ * and returns clean conversational text.
  */
 export function cleanResidualToolTags(content: string): string {
   if (!content) return "";
   return content
     .replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, "")
     .replace(/<tool_call\b[^>]*>[\s\S]*$/gi, "")
-    .replace(/<(antml:)?function_calls\b[^>]*>[\s\S]*?<\/\1function_calls>/gi, "")
-    .replace(/<(?:antml:)?function_calls\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<(antml:)?function_calls?\b[^>]*>[\s\S]*?<\/\1function_calls?>/gi, "")
+    .replace(/<(?:antml:)?function_calls?\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<(tool_use|tool_code|tool_result|tool_response)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(?:tool_use|tool_code|tool_result|tool_response)\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<\|tool_calls_section_begin\|>[\s\S]*?(?:<\|tool_calls_section_end\|>|$)/gi, "")
+    .replace(/<\|tool_call\|>[\s\S]*?(?:<\|\/tool_call\|>|$)/gi, "")
+    .replace(/<\|call\|>[\s\S]*?(?:<\|\/call\|>|$)/gi, "")
+    .replace(/<\|plugin\|>[\s\S]*?(?:<\|\/plugin\|>|$)/gi, "")
     .replace(
-      /<\|im_start\|>function_calls>[\s\S]*?(?:<\/(?:antml:)?(?:function_calls|invoke)>|$)/gi,
+      /<\|im_start\|>(?:function_calls>|tool_call\b)[\s\S]*?(?:<\/(?:antml:)?(?:function_calls|invoke|tool_call)>|<\|im_end\|>|$)/gi,
       ""
     )
     .replace(/<((?:antml:)?(?:invoke|function))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
@@ -226,8 +293,18 @@ export function cleanResidualToolTags(content: string): string {
     .replace(/<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<(?:antml:)?(?:parameter|param|arg)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
     .replace(
-      /<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi,
+      /<\/?(?:antml:)?(?:tool_call|tool_use|tool_code|tool_result|tool_response|function_calls?|invoke|function|parameter|param|arg)[^>]*>/gi,
       ""
     )
+    .replace(/```(?:tool_call|function_call|tool_code|tool_use)\b[\s\S]*?(?:```|$)/gi, "")
+    .replace(
+      /\[(?:Tool(?:\s+(?:Call|Use|Result|Output|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:(?:[^\[\]]|\[[^\[\]]*\])*\]/gi,
+      ""
+    )
+    .replace(
+      /\[(?:Tool(?:\s+(?:Call|Use|Result|Output|Execution))?|Calling\s+tool|Using\s+tool|Function(?:\s+Call)?|tool_call)\s*:[^\]]*$/gi,
+      ""
+    )
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

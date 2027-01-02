@@ -62,8 +62,11 @@ class OperatorScreensTest {
         )
       }
     }
-    composeRule.onNodeWithText("Total: 12").assertIsDisplayed()
-    composeRule.onNodeWithText("Done: 9").assertIsDisplayed()
+    composeRule.onNodeWithText("SUMMARY").assertIsDisplayed()
+    composeRule.onNodeWithText("TOTAL").assertIsDisplayed()
+    composeRule.onNodeWithText("12").assertIsDisplayed()
+    composeRule.onNodeWithText("DONE").assertIsDisplayed()
+    composeRule.onNodeWithText("9").assertIsDisplayed()
     composeRule.onRoot().captureRoboImage("src/test/snapshots/screenMorning.png")
   }
 

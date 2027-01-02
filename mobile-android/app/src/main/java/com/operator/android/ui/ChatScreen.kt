@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
@@ -227,7 +228,9 @@ private fun AssistantMessageBody(
 ) {
   val sanitized = remember(content) { parseAndStripToolCallXml(content, markDone = true).cleanText }
   if (sanitized.isEmpty()) return
-  MarkdownMessage(content = sanitized, modifier = modifier, onOpenFullscreen = onOpenFullscreen)
+  SelectionContainer(modifier = modifier) {
+    MarkdownMessage(content = sanitized, onOpenFullscreen = onOpenFullscreen)
+  }
 }
 
 /**
@@ -275,7 +278,9 @@ fun PhasedChatContent(
   onToggleTempChat: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
-  toastMessage: String? = null
+  toastMessage: String? = null,
+  ttsController: MessageTtsController = rememberMessageTtsController(),
+  onShareMessage: ((String) -> Unit)? = null
 ) {
   val listState = rememberLazyListState()
   val bottomTolerancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
@@ -635,6 +640,14 @@ fun PhasedChatContent(
                 content = parsedInline.cleanText,
                 onOpenFullscreen = { fullscreenMedia = it }
               )
+              if (!message.pending) {
+                AssistantActionRow(
+                  text = parsedInline.cleanText,
+                  isSpeaking = ttsController.isSpeaking(message.id),
+                  onToggleTts = { ttsController.toggle(message.id, parsedInline.cleanText) },
+                  onShare = onShareMessage
+                )
+              }
             }
           }
         } else {
@@ -644,7 +657,11 @@ fun PhasedChatContent(
             else parseAttachedFileRefs(message.content)
           }
           val truncated = displayBody.length > USER_BRIEF_MAX_CHARS || displayBody.contains('\n')
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+          ) {
             Surface(
               shape = RoundedCornerShape(
                 topStart = 18.dp,
@@ -667,11 +684,13 @@ fun PhasedChatContent(
                   }
                 }
                 if (displayBody.isNotBlank()) {
-                  Text(
-                    if (expanded) displayBody else briefPreview(displayBody),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = OperatorPalette.TextPrimary
-                  )
+                  SelectionContainer {
+                    Text(
+                      if (expanded) displayBody else briefPreview(displayBody),
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = OperatorPalette.TextPrimary
+                    )
+                  }
                   if (truncated) {
                     Box(
                       contentAlignment = Alignment.CenterStart,
@@ -688,6 +707,12 @@ fun PhasedChatContent(
                   }
                 }
               }
+            }
+            if (displayBody.isNotBlank()) {
+              UserMessageActionRow(
+                text = displayBody,
+                onShare = onShareMessage
+              )
             }
           }
         }
@@ -848,6 +873,12 @@ fun PhasedChatContent(
           maxLines = 5,
           modifier = Modifier.weight(1f)
         )
+        if (draft.isNotBlank()) {
+          ComposerCopyDraftButton(
+            text = draft,
+            modifier = Modifier.padding(bottom = 6.dp)
+          )
+        }
         ComposerVectorIconButton(
           icon = OperatorIcons.Mic,
           contentDescription = if (state.listening) "Stop dictation" else "Voice input",
