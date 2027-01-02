@@ -51,7 +51,7 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putBoolean(KEY_VOICE_DRAFT_ENABLED, value).apply()
     }
 
-  /** When true, Sandy registers with an installed UnifiedPush distributor (e.g. ntfy). */
+  /** When true, the app registers with an installed UnifiedPush distributor (e.g. ntfy). */
   var pushEnabled: Boolean
     get() = prefs.getBoolean(KEY_PUSH_ENABLED, true)
     set(value) {

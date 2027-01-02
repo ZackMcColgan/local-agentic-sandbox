@@ -10,7 +10,7 @@ export async function POST(req: Request) {
 
   const result = await publishPushEvent({
     type: "test",
-    title: "Sandy Push Test",
+    title: "Push Test",
     body: "Local-first UnifiedPush is connected!",
   });
 

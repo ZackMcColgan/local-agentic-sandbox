@@ -25,7 +25,7 @@ describe("Local-First Push Notifications (UnifiedPush / ntfy)", () => {
 
   beforeEach(() => {
     process.env = { ...originalEnv };
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sandy-push-test-"));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "push-test-"));
     storePath = path.join(tmpDir, "push-subscriptions.json");
     process.env.PUSH_SUBSCRIPTIONS_PATH = storePath;
     delete process.env.NTFY_BASE_URL;
@@ -101,7 +101,7 @@ describe("Local-First Push Notifications (UnifiedPush / ntfy)", () => {
       token: "tok-fail",
     });
     process.env.NTFY_BASE_URL = "http://ntfy:80";
-    process.env.NTFY_TOPIC = "sandy-broadcast";
+    process.env.NTFY_TOPIC = "push-broadcast";
 
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {

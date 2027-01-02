@@ -2,17 +2,17 @@
 
 - **Status**: Accepted
 - **Date**: 2027-01-02
-- **Scope**: `web-ui` orchestrator, `docker-compose.yml`, `deploy/k8s/`, `mobile-android` (Sandy)
+- **Scope**: `web-ui` orchestrator, `docker-compose.yml`, `deploy/k8s/`, `mobile-android`
 
 ## Context
 
-Previously, the Sandy Android client (`mobile-android`) maintained an active `BackgroundSyncService` (`foregroundServiceType="dataSync"`) to poll `/api/threads` and `/api/host/approvals` every 15 seconds while the app was off-screen. That approach:
+Previously, the Android client (`mobile-android`) maintained an active `BackgroundSyncService` (`foregroundServiceType="dataSync"`) to poll `/api/threads` and `/api/host/approvals` every 15 seconds while the app was off-screen. That approach:
 
 1. Required `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC` permissions plus a persistent silent notification in the shade.
 2. Kept the radio and CPU waking up periodically even when no runs were active, hurting battery life.
 3. Coupled background wake-ups to app-owned polling rather than event-driven delivery from the orchestrator.
 
-We need an event-driven push architecture that delivers approval prompts, blocked/needs-attention alerts, and run completion notices to Android **without** a foreground service in Sandy, while preserving `local-agentic-sandbox`'s local-first, privacy-preserving, air-gapped-capable design.
+We need an event-driven push architecture that delivers approval prompts, blocked/needs-attention alerts, and run completion notices to Android **without** a foreground service in the Android app, while preserving `local-agentic-sandbox`'s local-first, privacy-preserving, air-gapped-capable design.
 
 ## Options Evaluated
 
@@ -20,7 +20,7 @@ We need an event-driven push architecture that delivers approval prompts, blocke
 | --- | --- | --- |
 | **Cloud / Vendor Dependency** | Requires Firebase project, Google Cloud credentials (`google-services.json`), and Google Play Services on device. | Zero Google Play Services or third-party cloud dependency. Fully self-hostable via `binwiederhier/ntfy`. |
 | **LAN / Tailscale / Air-Gapped K8s** | Fails without outbound internet access to `fcm.googleapis.com` and Google's push infrastructure. | Works natively on LAN, Tailscale, WireGuard, and air-gapped Kubernetes clusters (`http://ntfy:80`). |
-| **Android Battery & Foreground Service** | No foreground service in Sandy (relies on GMS). | No foreground service in Sandy. UnifiedPush distributor (e.g. `ntfy` Android app) manages a single shared push connection (or WebSocket/SSE) for all UnifiedPush apps. |
+| **Android Battery & Foreground Service** | No foreground service in the Android app (relies on GMS). | No foreground service in the Android app. UnifiedPush distributor (e.g. `ntfy` Android app) manages a single shared push connection (or WebSocket/SSE) for all UnifiedPush apps. |
 | **Open Standard & Portability** | Proprietary Google SDK + Play Services lock-in (breaks on de-Googled / GrapheneOS / F-Droid builds). | Open Android standard (`org.unifiedpush.android.*` intents). Works with `io.heckel.ntfy`, NextPush, Sunup, or any UnifiedPush distributor. |
 | **Data Privacy** | Notification payloads traverse Google servers unless end-to-end encrypted with custom key management. | Payloads stay inside the user's own network and self-hosted `ntfy` container. |
 | **Operational Overhead** | Manage Firebase service account keys, OAuth2 token refresh, and Play Console / GMS SDK updates. | Single lightweight stateless container (`binwiederhier/ntfy:latest`, ~30 MB RAM), simple HTTP POST delivery. |
@@ -35,9 +35,9 @@ Adopt **UnifiedPush + self-hosted `ntfy`** and remove `BackgroundSyncService` fr
 flowchart LR
   Orchestrator["web-ui Orchestrator\n(hostMode / threads API)"] -->|HTTP POST JSON| Ntfy["Self-Hosted ntfy\n(http://ntfy:80)"]
   Ntfy -->|Push Stream / WebSocket| Dist["Android UnifiedPush Distributor\n(io.heckel.ntfy)"]
-  Dist -->|org.unifiedpush.android.connector.MESSAGE| Sandy["Sandy Android App\n(UnifiedPushReceiver)"]
-  Sandy -->|NotificationCompat| Shade["Android System Notification"]
-  Sandy -->|POST /api/push/register| Orchestrator
+  Dist -->|org.unifiedpush.android.connector.MESSAGE| App["Android App\n(UnifiedPushReceiver)"]
+  App -->|NotificationCompat| Shade["Android System Notification"]
+  App -->|POST /api/push/register| Orchestrator
 ```
 
 ### Key Design Details
@@ -59,5 +59,5 @@ flowchart LR
 
 ## Consequences
 
-- **Positive**: Zero foreground service in Sandy, lower battery drain, zero cloud/Firebase lock-in, works offline/LAN/Tailscale/air-gapped k8s, clean open-standard integration.
-- **Trade-off**: Users who want off-screen push notifications install a UnifiedPush distributor (such as the open-source `ntfy` app) pointed at their self-hosted `ntfy` instance. When no distributor is installed, Sandy degrades gracefully to foreground-only live sync and clearly displays distributor status in Settings.
+- **Positive**: Zero foreground service in the Android app, lower battery drain, zero cloud/Firebase lock-in, works offline/LAN/Tailscale/air-gapped k8s, clean open-standard integration.
+- **Trade-off**: Users who want off-screen push notifications install a UnifiedPush distributor (such as the open-source `ntfy` app) pointed at their self-hosted `ntfy` instance. When no distributor is installed, the app degrades gracefully to foreground-only live sync and clearly displays distributor status in Settings.

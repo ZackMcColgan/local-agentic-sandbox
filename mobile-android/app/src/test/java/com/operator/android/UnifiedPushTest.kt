@@ -106,7 +106,7 @@ class UnifiedPushTest {
       PushMessagePayload(
         type = "test",
         threadId = "",
-        title = "Sandy Push Test",
+        title = "Push Test",
         body = "Local-first UnifiedPush is connected!",
         approvalId = null,
         status = null,

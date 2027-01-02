@@ -356,7 +356,7 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Compact single-row header: 48dp drawer button + Sandy + compact "Swift · xhigh" picker pill + trailing badges.
+    // Compact single-row header: 48dp drawer button + app title + compact "Swift · xhigh" picker pill + trailing badges.
     Row(
       Modifier
         .fillMaxWidth()

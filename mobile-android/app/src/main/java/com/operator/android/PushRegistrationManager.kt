@@ -23,7 +23,7 @@ data class PushRegistrationState(
  * Local-first UnifiedPush connector manager.
  * Discovers installed UnifiedPush distributors (preferring `io.heckel.ntfy`),
  * sends registration broadcasts, and syncs the resulting endpoint to the
- * Sandy orchestrator (`POST /api/push/register`).
+ * the orchestrator (`POST /api/push/register`).
  */
 class PushRegistrationManager(
   private val context: Context,
