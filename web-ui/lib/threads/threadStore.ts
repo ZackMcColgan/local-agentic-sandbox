@@ -1110,13 +1110,20 @@ export class ThreadStore {
 
     // CHAT-10 & Deliverable 4: Reconcile any orphaned 'streaming' assistant message when turn is no longer live
     // On thread read, a message in "streaming" status with no live execution registered is finalized as "incomplete", content preserved.
+    // Exception: if the thread was already finalized as "completed" with a delivered answer,
+    // promote the stale "streaming" status to "completed" instead of falsely stamping Turn incomplete.
     if (!isLive && thread.messages && thread.messages.length > 0) {
       for (const msg of thread.messages) {
         if (msg.role === "assistant" && msg.status === "streaming") {
+          const trimmed = (msg.content || "").trim();
+          if (thread.status === "completed" && trimmed.length > 0) {
+            msg.status = "completed";
+            changed = true;
+            continue;
+          }
           msg.status = "incomplete";
           msg.isStopped = true;
           if (!msg.content || !msg.content.includes("⚠️ [Turn incomplete:")) {
-            const trimmed = (msg.content || "").trim();
             msg.content = trimmed
               ? `${trimmed}\n\n⚠️ [Turn incomplete: Server restarted or turn interrupted.]`
               : `⚠️ [Turn incomplete: Server restarted or turn interrupted.]`;
@@ -2092,10 +2099,21 @@ export class ThreadStore {
       const cleanMessage = Object.fromEntries(
         Object.entries(message).filter(([_, v]) => v !== undefined)
       ) as Partial<ThreadMessage>;
-      thread.messages[existingIdx] = {
-        ...thread.messages[existingIdx],
+      const existing = thread.messages[existingIdx];
+      const merged: ThreadMessage = {
+        ...existing,
         ...cleanMessage,
       };
+      // If a finalized assistant message omits `status`, never inherit a stale "streaming"
+      // status from an earlier streamSnapshot write.
+      if (
+        message.role === "assistant" &&
+        message.status === undefined &&
+        existing.status === "streaming"
+      ) {
+        merged.status = "completed";
+      }
+      thread.messages[existingIdx] = merged;
     } else if (
       message.role === "assistant" &&
       thread.messages.length > 0 &&

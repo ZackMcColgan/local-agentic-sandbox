@@ -158,6 +158,35 @@ class PhasedUiStateMappingTest {
   }
 
   @Test
+  fun stripsBracketedToolLeaksAndSpecialTokensWhilePreservingMarkdownLinks() {
+    val leaked = """
+      [Tool: search_web]
+      Here is the forecast.
+      [Tool Call: search_web("spanish fort weather")]
+      [Tool Result: search_web (ok)]
+      <tool_use>internal</tool_use>
+      <|tool_call|>{"name":"search_web"}<|/tool_call|>
+      ```tool_call
+      {"name":"search_web"}
+      ```
+      See [Tools](https://example.com) for more.
+    """.trimIndent()
+    val parsed = parseAndStripToolCallXml(leaked, markDone = true)
+    assertFalse(parsed.cleanText.contains("[Tool:"))
+    assertFalse(parsed.cleanText.contains("[Tool Call:"))
+    assertFalse(parsed.cleanText.contains("[Tool Result:"))
+    assertFalse(parsed.cleanText.contains("<tool_use>"))
+    assertFalse(parsed.cleanText.contains("<|tool_call|>"))
+    assertFalse(parsed.cleanText.contains("```tool_call"))
+    assertTrue(parsed.cleanText.contains("Here is the forecast."))
+    assertTrue(parsed.cleanText.contains("See [Tools](https://example.com) for more."))
+    assertTrue(parsed.toolPhases.any { it.tool == "search_web" })
+
+    val partialBracket = "Checking now [Tool: search_web"
+    assertEquals("Checking now", parseAndStripToolCallXml(partialBracket, markDone = false).cleanText)
+  }
+
+  @Test
   fun thoughtsAreScopedPerTurnWithoutDuplication() {
     var state = ChatUiState(
       busy = true,

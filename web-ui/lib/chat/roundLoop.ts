@@ -3733,7 +3733,11 @@ export async function runChatTurn(
         roundThinking: synthResult.thinking,
       });
 
-      if (finalMarkupEval.action === "end_turn" || finalMarkupEval.action === "reprompt") {
+      const cleanedSynthContent = cleanResidualToolTags(synthResult.content || "").trim();
+      if (
+        (finalMarkupEval.action === "end_turn" || finalMarkupEval.action === "reprompt") &&
+        !cleanedSynthContent
+      ) {
         const marker =
           finalMarkupEval.marker || "⚠️ [Turn incomplete: Tool-call formatting failed.]";
         honestEndMarker = marker;
@@ -3742,8 +3746,8 @@ export async function runChatTurn(
         await sendEvent({ type: "token", content: marker });
         currentAssistantMessage = { role: "assistant", content: marker };
         synthSpan.end("error", { synthesisPasses, markupFailure: true });
-      } else if (synthResult.content.trim()) {
-        currentAssistantMessage = { role: "assistant", content: synthResult.content };
+      } else if (cleanedSynthContent) {
+        currentAssistantMessage = { role: "assistant", content: cleanedSynthContent };
         synthSpan.end("ok", { synthesisPasses });
       } else {
         synthesisReturnedEmpty = true;

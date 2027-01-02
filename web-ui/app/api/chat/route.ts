@@ -827,16 +827,14 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
             const finalContent = cleanResidualToolTags(accumulatedText).trim();
             const thinkingDurationMs =
               thinkingStartMs !== null ? Math.max(0, Date.now() - thinkingStartMs) : undefined;
-            const finalStatus =
-              finalResultStatus === "finished" && !turnAbortController.signal.aborted
-                ? undefined
-                : ("incomplete" as const);
-            if (accumulatedText || accumulatedThinking) {
-              streamSnapshot.maybeWrite(finalContent, accumulatedThinking || undefined, undefined, {
-                force: true,
-                ...(thinkingSegments.length > 0 ? { thinkingSegments } : {}),
-              });
-            }
+            // Never mark a turn incomplete when a complete answer was delivered without abort.
+            // Always stamp explicit "completed" so addMessage overwrites any prior "streaming"
+            // snapshot status (otherwise threadStore.getThread would reconcile it as incomplete).
+            const finalStatus: "completed" | "incomplete" =
+              !turnAbortController.signal.aborted &&
+              (finalResultStatus === "finished" || finalContent.length > 0)
+                ? "completed"
+                : "incomplete";
             const assistantMsg = {
               id: assistantMessageId,
               role: "assistant" as const,
@@ -844,7 +842,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
               ...(accumulatedThinking ? { thought: accumulatedThinking } : {}),
               ...(thinkingSegments.length > 0 ? { thinkingSegments } : {}),
               ...(thinkingDurationMs !== undefined ? { thinkingDurationMs } : {}),
-              ...(finalStatus ? { status: finalStatus } : {}),
+              status: finalStatus,
               timestamp: new Date().toISOString(),
               modelUsed: activeModel,
               selectedModel: requestedModel || activeModel,
