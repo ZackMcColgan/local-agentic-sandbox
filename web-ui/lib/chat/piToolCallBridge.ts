@@ -172,6 +172,7 @@ export async function executeParsedBrowserToolCall(
       id: call.id,
       name: mappedName,
       arguments: args,
+      rawArguments: JSON.stringify(args),
     },
     options
   );
