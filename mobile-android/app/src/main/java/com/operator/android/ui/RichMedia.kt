@@ -463,7 +463,7 @@ internal fun parseAttachedFileRefs(content: String): Pair<List<ChatAttachment>, 
 
 private val remoteImageCache = object : LruCache<String, ImageBitmap>(24) {}
 
-private suspend fun fetchRemoteImageBitmap(
+internal suspend fun fetchRemoteImageBitmap(
   url: String,
   resolver: RichMediaResolver
 ): ImageBitmap? = withContext(Dispatchers.IO) {
@@ -1359,7 +1359,7 @@ internal fun FullscreenMediaViewerBody(
             .padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-          DiagramFallbackCard(
+          MermaidOrDiagramCard(
             language = media.language,
             code = media.code,
             diagramType = media.diagramType

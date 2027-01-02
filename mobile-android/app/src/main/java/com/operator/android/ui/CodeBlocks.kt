@@ -86,8 +86,9 @@ fun CodeBlockCard(language: String?, code: String, modifier: Modifier = Modifier
         }
       }
       HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+      val highlighted = remember(body, language) { highlightCode(body, language) }
       Text(
-        body,
+        text = highlighted,
         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         color = OperatorPalette.TextPrimary,
         modifier = Modifier
