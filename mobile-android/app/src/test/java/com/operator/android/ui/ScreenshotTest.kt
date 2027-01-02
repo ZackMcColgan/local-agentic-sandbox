@@ -191,6 +191,65 @@ class ScreenshotTest {
     composeRule.onRoot().captureRoboImage("src/test/snapshots/operatorShellS24.png")
   }
 
+  /**
+   * Full OperatorShell with simulated status bar + open IME keyboard insets:
+   * verifies header stays pinned below status bar, thoughts/tools are scoped per turn,
+   * raw tool XML is rendered as ToolPhaseRow, Latest pill is hidden at bottom,
+   * and composer uses compact icon buttons.
+   */
+  @Test fun operatorShellKeyboardInsets() {
+    val multiTurnState = PhasedUiState(
+      messages = listOf(
+        ChatBubble(id = "u1", role = "user", content = "hi"),
+        ChatBubble(
+          id = "a1",
+          role = "assistant",
+          content = "Hi! I'm ready to help. What are you working on?",
+          thought = "The user greeted me. Reply concisely."
+        ),
+        ChatBubble(id = "u2", role = "user", content = "browse to Amazon.com"),
+        ChatBubble(
+          id = "a2",
+          role = "assistant",
+          content = "Loaded Amazon.com homepage. What would you like to search for?",
+          thought = "The user wants to browse Amazon.com; fetch via browser lane.",
+          toolPhases = listOf(
+            ToolPhase("fetch_webpage_markdown", "https://www.amazon.com", done = true)
+          )
+        )
+      ),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = null,
+      tokenParts = emptyList()
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        OperatorShellContent(
+          chatState = multiTurnState,
+          sessions = listOf(
+            session(id = "t1", title = "Browse Amazon", status = "idle", updatedAt = "2026-01-01T00:00:00Z")
+          ),
+          sessionsLoading = false,
+          error = null,
+          onRefreshSessions = {},
+          onOpenSession = {},
+          onNewChat = {},
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          contentWindowInsets = WindowInsets(top = 38.dp, bottom = 24.dp),
+          imeBottomInset = 310.dp
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/operatorShellKeyboardInsets.png")
+  }
+
   /** Banner state: published version newer than the installed build. */
   @Test fun updateBannerAvailable() {
     composeRule.setContent {
@@ -219,5 +278,80 @@ class ScreenshotTest {
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/updateBannerFailed.png")
+  }
+
+  /**
+   * Rich markdown assistant reply + redesigned composer: headings, bold, inline code,
+   * bullet list, table, clickable link, fenced code card with syntax header + Copy,
+   * and multiline composer draft with + attach left, mic icon, and emerald send arrow.
+   */
+  @Test fun chatRichMarkdown() {
+    val richMarkdown = """
+      ## ROCm Bandwidth Comparison
+      Here is a quick summary with **bold**, `inline_code`, and [ROCm docs](https://rocm.docs.amd.com):
+
+      - **RX 9070 XT**: ~896 GB/s (PCIe 5.0 x16)
+      - **RX 7900 XTX**: 960 GB/s (384-bit GDDR6)
+
+      | GPU | Bandwidth | Bus |
+      | --- | --- | --- |
+      | 7900 XTX | 960 GB/s | 384-bit |
+      | 9070 XT | 896 GB/s | 256-bit |
+
+      ```kotlin
+      fun throughput(gbps: Int): String = "${'$'}gbps GB/s"
+      ```
+    """.trimIndent()
+
+    val richState = PhasedUiState(
+      messages = listOf(
+        ChatBubble(id = "u1", role = "user", content = "Compare RX 9070 XT vs 7900 XTX bandwidth"),
+        ChatBubble(
+          id = "a1",
+          role = "assistant",
+          content = richMarkdown,
+          thought = "Compare memory bus widths and bandwidth specs cleanly."
+        )
+      ),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = 18_400L,
+      tokenParts = listOf("207 tok/s", "ctx 18k", "cache 99%"),
+      draft = "Also check FP8 throughput\nand power draw under load"
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = richState,
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/chatRichMarkdown.png")
+  }
+
+  /** Model & Thinking picker sheet with reasoning effort pills + model list. */
+  @Test fun modelThinkingPicker() {
+    composeRule.setContent {
+      OperatorTheme {
+        androidx.compose.material3.Surface(color = OperatorPalette.Surface) {
+          ModelThinkingPickerContent(
+            selectedModel = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+            selectedEffort = "xhigh",
+            availableModels = DEFAULT_MODEL_OPTIONS,
+            onSelectModel = {},
+            onSelectEffort = {},
+            onDone = {}
+          )
+        }
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/modelThinkingPicker.png")
   }
 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,21 +29,28 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.operator.android.data.ModelOption
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +80,54 @@ fun briefPreview(content: String): String {
 /** One tool phase row in the phased transcript: tool, detail, completion state. */
 data class ToolPhase(val tool: String, val detail: String, val done: Boolean)
 
+/** Formats a raw model id into a concise header label (e.g. "swift-qwen4-35b-a3b-gsq-iq3_xxs" -> "Swift"). */
+fun compactModelLabel(modelId: String): String {
+  val trimmed = modelId.trim()
+  if (trimmed.isEmpty()) return "Auto"
+  val lower = trimmed.lowercase()
+  return when {
+    lower.startsWith("swift-1.5") || lower.startsWith("swift 1.5") -> "Swift 1.5"
+    lower.startsWith("swift") -> "Swift"
+    lower.startsWith("qwen4") -> "Qwen4 35B"
+    lower.startsWith("qwen3.8-flash") || lower.contains("flash-next") -> "Flash-Next"
+    lower.startsWith("qwen3.8") -> "Qwen 3.8"
+    lower.startsWith("gemma4") -> "Gemma 4"
+    lower.startsWith("hermes3:70b") -> "Hermes 3 70B"
+    lower.startsWith("hermes3") -> "Hermes 3"
+    trimmed.length <= 14 -> trimmed
+    else -> trimmed.substringBefore("-").substringBefore(":").take(14)
+  }
+}
+
+/** Compact pill label combining model and thinking effort (e.g. "Swift · xhigh"). */
+fun formatModelThinkingPill(modelId: String, reasoningEffort: String): String {
+  val label = compactModelLabel(modelId)
+  val effort = reasoningEffort.trim().lowercase().takeIf { it in REASONING_EFFORTS }
+  return if (effort != null) "$label · $effort" else label
+}
+
+/**
+ * True only when the transcript is genuinely scrolled up away from the bottom.
+ * Returns false when the list is empty, [canScrollForward] is false, or the last
+ * item is already within [bottomTolerancePx] of the viewport bottom.
+ */
+internal fun shouldShowLatestPill(
+  canScrollForward: Boolean,
+  totalItemsCount: Int,
+  lastVisibleIndex: Int?,
+  lastVisibleItemBottomPx: Int?,
+  viewportEndPx: Int,
+  bottomTolerancePx: Int = 24
+): Boolean {
+  if (totalItemsCount <= 0 || !canScrollForward) return false
+  if (lastVisibleIndex == null || lastVisibleItemBottomPx == null) return canScrollForward
+  if (lastVisibleIndex >= totalItemsCount - 1) {
+    val remainingPx = lastVisibleItemBottomPx - viewportEndPx
+    if (remainingPx <= bottomTolerancePx) return false
+  }
+  return true
+}
+
 /**
  * Live phased conversation state rendered by [PhasedChatContent]. Every field is
  * derived from [ChatUiState] and the streamed chat events - the screen itself
@@ -86,19 +143,24 @@ data class PhasedUiState(
   val running: Boolean = false,
   val busy: Boolean = false,
   val model: String = "",
+  val reasoningEffort: String = DEFAULT_REASONING_EFFORT,
+  val availableModels: List<ModelOption> = DEFAULT_MODEL_OPTIONS,
   val tokenParts: List<String> = emptyList(),
   val error: String? = null,
   val browserActive: Boolean = false,
   val browserMessage: String? = null,
   val isTemporary: Boolean = false,
   val attachedFiles: List<String> = emptyList(),
+  val draft: String = "",
+  val listening: Boolean = false,
+  val voiceError: String? = null,
   val update: UpdateState? = null
 )
 
 /**
  * Derives the live phased state from the view-model state: user messages keep
  * the emerald bubble, streaming [ChatEvent.Thinking] payloads become the thought
- * chip, every assistant message renders prose + fenced code cards, and
+ * chip, every assistant message renders rich markdown + fenced code cards, and
  * [ChatUiState.busy] alone decides Steer/Stop vs Send. Pure so the mapping is
  * unit-testable.
  */
@@ -113,39 +175,27 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     running = state.busy,
     busy = state.busy,
     model = state.model,
+    reasoningEffort = state.reasoningEffort,
+    availableModels = state.availableModels,
     tokenParts = state.tokenParts,
     error = state.error,
     browserActive = state.browserActive,
     browserMessage = state.browserMessage,
     isTemporary = state.isTemporary,
     attachedFiles = state.attachedFiles,
+    draft = state.draft,
+    listening = state.listening,
+    voiceError = state.voiceError,
     update = if (state.updateDownloading) UpdateState.Downloading else state.update
   )
 }
 
-/** Renders assistant content split into prose and copyable fenced [CodeBlockCard]s. */
+/** Renders assistant content with full rich markdown + copyable fenced [CodeBlockCard]s. */
 @Composable
 private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier) {
-  val segments = remember(content) { parseBubbleSegments(content) }
-  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    segments.forEach { segment ->
-      when (segment) {
-        is BubbleSegment.TextSegment -> {
-          if (segment.text.isNotEmpty()) {
-            Text(
-              segment.text,
-              style = MaterialTheme.typography.bodyMedium,
-              color = OperatorPalette.TextPrimary,
-              modifier = Modifier.fillMaxWidth()
-            )
-          }
-        }
-        is BubbleSegment.CodeSegment -> {
-          CodeBlockCard(language = segment.language, code = segment.code)
-        }
-      }
-    }
-  }
+  val sanitized = remember(content) { parseAndStripToolCallXml(content, markDone = true).cleanText }
+  if (sanitized.isEmpty()) return
+  MarkdownMessage(content = sanitized, modifier = modifier)
 }
 
 /**
@@ -155,6 +205,7 @@ private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier)
  * code cards, collapsible Thought chip per turn, live tool phase rows, approval
  * cards, live token footer, and a compact rounded composer.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhasedChatContent(
   state: PhasedUiState,
@@ -171,14 +222,57 @@ fun PhasedChatContent(
   onBrowserTakeover: () -> Unit = {},
   onBrowserResume: () -> Unit = {},
   onInstallUpdate: () -> Unit = {},
+  onDraftChange: ((String) -> Unit)? = null,
+  onDismissError: () -> Unit = {},
+  onDismissVoiceError: () -> Unit = {},
+  onSelectModel: (String) -> Unit = {},
+  onSelectReasoningEffort: (String) -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
 ) {
   val listState = rememberLazyListState()
+  val isScrolledUp by remember(listState) {
+    derivedStateOf {
+      val layout = listState.layoutInfo
+      val lastVisible = layout.visibleItemsInfo.lastOrNull()
+      shouldShowLatestPill(
+        canScrollForward = listState.canScrollForward,
+        totalItemsCount = layout.totalItemsCount,
+        lastVisibleIndex = lastVisible?.index,
+        lastVisibleItemBottomPx = lastVisible?.let { it.offset + it.size },
+        viewportEndPx = layout.viewportEndOffset
+      )
+    }
+  }
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
-  var draft by remember { mutableStateOf("") }
+  var showModelPicker by remember { mutableStateOf(false) }
+  var localDraft by remember { mutableStateOf(state.draft) }
+  val draft = if (onDraftChange != null) state.draft else localDraft
+  val updateDraft: (String) -> Unit = { next ->
+    if (onDraftChange != null) onDraftChange(next) else localDraft = next
+  }
+
+  val firstMessageId = state.messages.firstOrNull()?.id
+  val messageCount = state.messages.size
+  val lastMessageLen = state.messages.lastOrNull()?.content?.length ?: 0
+
+  // Land at the bottom whenever a thread loads, switches, or gains a new message so canScrollForward is false at rest.
+  LaunchedEffect(firstMessageId, messageCount) {
+    val target = maxOf(listState.layoutInfo.totalItemsCount - 1, messageCount - 1)
+    if (target >= 0) {
+      listState.scrollToItem(target)
+    }
+  }
+
+  // Keep pinned to the bottom while streaming tokens if the user hasn't scrolled up.
+  LaunchedEffect(lastMessageLen) {
+    val total = listState.layoutInfo.totalItemsCount
+    if (total > 0 && state.running && !isScrolledUp) {
+      listState.scrollToItem(total - 1)
+    }
+  }
 
   LaunchedEffect(latestSignal) {
     if (latestSignal > 0 && listState.layoutInfo.totalItemsCount > 0) {
@@ -191,11 +285,11 @@ fun PhasedChatContent(
       .fillMaxSize()
       .background(MaterialTheme.colorScheme.background)
   ) {
-    // Header: 48dp drawer hamburger + stacked Sandy wordmark & model pill + trailing context pill.
+    // Compact single-row header: 48dp drawer button + Sandy + compact "Swift · xhigh" picker pill + trailing badges.
     Row(
       Modifier
         .fillMaxWidth()
-        .padding(start = 4.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
+        .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
       IconButton(
@@ -208,37 +302,42 @@ fun PhasedChatContent(
           tint = OperatorPalette.TextPrimary
         )
       }
-      Column(Modifier.weight(1f)) {
-        Text(
-          "Sandy",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.SemiBold,
-          color = OperatorPalette.TextPrimary
-        )
-        if (state.model.isNotBlank()) {
-          Spacer(Modifier.height(2.dp))
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = OperatorPalette.AccentSoft,
-            border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
-          ) {
-            Text(
-              state.model,
-              style = MaterialTheme.typography.labelSmall,
-              color = OperatorPalette.Accent,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-          }
+      Text(
+        "Sandy",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary
+      )
+      Spacer(Modifier.width(10.dp))
+      Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+          .weight(1f)
+          .defaultMinSize(minHeight = 48.dp)
+          .clickable { showModelPicker = true }
+      ) {
+        Surface(
+          shape = RoundedCornerShape(percent = 50),
+          color = OperatorPalette.AccentSoft,
+          border = BorderStroke(1.dp, OperatorPalette.AccentBorder)
+        ) {
+          Text(
+            formatModelThinkingPill(state.model, state.reasoningEffort) + " ▾",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = OperatorPalette.Accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+          )
         }
       }
-      state.contextTokens?.let { tokens ->
-        Spacer(Modifier.width(8.dp))
+      state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
+        Spacer(Modifier.width(6.dp))
         ContextTokensPill(tokens)
       }
       if (state.isTemporary) {
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.SurfaceHigh) {
           Text(
             "Temp",
@@ -247,6 +346,29 @@ fun PhasedChatContent(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
           )
         }
+      }
+    }
+
+    if (showModelPicker) {
+      val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      ModalBottomSheet(
+        onDismissRequest = { showModelPicker = false },
+        sheetState = sheetState,
+        containerColor = OperatorPalette.Surface,
+        contentColor = OperatorPalette.TextPrimary
+      ) {
+        ModelThinkingPickerContent(
+          selectedModel = state.model,
+          selectedEffort = state.reasoningEffort,
+          availableModels = state.availableModels,
+          onSelectModel = { modelId ->
+            onSelectModel(modelId)
+          },
+          onSelectEffort = { effort ->
+            onSelectReasoningEffort(effort)
+          },
+          onDone = { showModelPicker = false }
+        )
       }
     }
 
@@ -293,7 +415,7 @@ fun PhasedChatContent(
       )
     }
 
-    // Error banner bound directly to state.error.
+    // Dismissible error banner bound directly to state.error.
     state.error?.takeIf { it.isNotBlank() }?.let { err ->
       Surface(
         shape = RoundedCornerShape(12.dp),
@@ -302,12 +424,29 @@ fun PhasedChatContent(
           .fillMaxWidth()
           .padding(horizontal = 16.dp, vertical = 4.dp)
       ) {
-        Text(
-          err,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            err,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(48.dp)
+              .clickable(onClick = onDismissError)
+          ) {
+            Text(
+              "×",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onErrorContainer
+            )
+          }
+        }
       }
     }
 
@@ -328,7 +467,34 @@ fun PhasedChatContent(
     ) {
       items(state.messages, key = { it.id }) { message ->
         if (message.role == "assistant") {
-          AssistantMessageBody(content = message.content)
+          val parsedInline = remember(message.content, message.toolPhases) {
+            if (message.toolPhases.isNotEmpty()) {
+              ParsedToolXml(message.content, message.toolPhases)
+            } else {
+              parseAndStripToolCallXml(message.content, markDone = !message.pending)
+            }
+          }
+          Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            message.thought?.trim()?.takeIf { it.isNotEmpty() }?.let { thoughtText ->
+              val expanded = thoughtExpandedIds.contains(message.id)
+              ThoughtChip(
+                summary = thoughtText.lineSequence().firstOrNull().orEmpty().trim(),
+                detail = thoughtText,
+                expanded = expanded,
+                onToggle = { thoughtExpandedIds = thoughtExpandedIds.toggleId(message.id) }
+              )
+            }
+            if (parsedInline.toolPhases.isNotEmpty()) {
+              Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                parsedInline.toolPhases.forEach { phase ->
+                  ToolPhaseRow(phase.tool, phase.detail, phase.done)
+                }
+              }
+            }
+            if (parsedInline.cleanText.isNotBlank()) {
+              AssistantMessageBody(content = parsedInline.cleanText)
+            }
+          }
         } else {
           val expanded = briefExpandedIds.contains(message.id)
           val truncated = message.content.length > USER_BRIEF_MAX_CHARS || message.content.contains('\n')
@@ -404,7 +570,7 @@ fun PhasedChatContent(
       }
     }
 
-    if (showLatest) {
+    if (showLatest || isScrolledUp) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         LatestPill(onClick = onLatest)
       }
@@ -412,46 +578,110 @@ fun PhasedChatContent(
 
     TokenFooter(state.tokenParts)
 
-    // Compact bordered composer pill: weighted SearchField + 48dp action buttons.
+    // Transient voice status or dismissible hint above the composer (never stuck in top banner).
+    if (state.listening) {
+      Text(
+        "Listening… speak to draft, tap mic to stop",
+        style = MaterialTheme.typography.labelSmall,
+        color = OperatorPalette.Accent,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+      )
+    } else if (!state.voiceError.isNullOrBlank()) {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = OperatorPalette.SurfaceHigh,
+        border = BorderStroke(1.dp, OperatorPalette.Hairline),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 4.dp)
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            state.voiceError,
+            style = MaterialTheme.typography.labelSmall,
+            color = OperatorPalette.TextSecondary,
+            modifier = Modifier.weight(1f).padding(vertical = 8.dp)
+          )
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+              .size(48.dp)
+              .clickable(onClick = onDismissVoiceError)
+          ) {
+            Text(
+              "×",
+              style = MaterialTheme.typography.titleSmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+        }
+      }
+    }
+
+    // Composer bottom bar per mocks: + attach left, growing multiline draft, mic icon, emerald send arrow right.
     Surface(
       shape = RoundedCornerShape(26.dp),
       color = OperatorPalette.Surface,
-      border = BorderStroke(1.dp, OperatorPalette.Hairline),
+      border = BorderStroke(
+        1.dp,
+        if (state.listening) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+      ),
       modifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
       Row(
-        Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.Bottom
       ) {
+        if (!state.running) {
+          ComposerVectorIconButton(
+            icon = OperatorIcons.Add,
+            contentDescription = "Attach",
+            onClick = onAttach
+          )
+        }
         SearchField(
           value = draft,
-          onValueChange = { draft = it },
-          placeholder = if (state.running) "Steer mid-run…" else "Message Sandy…",
+          onValueChange = updateDraft,
+          placeholder = when {
+            state.listening -> "Listening…"
+            state.running -> "Steer mid-run…"
+            state.isTemporary -> "Temporary message…"
+            else -> "Message Sandy…"
+          },
+          maxLines = 5,
           modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Attach", style = ComposerButtonStyle.Neutral, onClick = onAttach)
-        Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Mic", style = ComposerButtonStyle.Neutral, onClick = onMic)
-        Spacer(Modifier.width(4.dp))
+        ComposerVectorIconButton(
+          icon = OperatorIcons.Mic,
+          contentDescription = if (state.listening) "Stop dictation" else "Voice input",
+          highlighted = state.listening,
+          onClick = onMic
+        )
         if (state.running) {
-          ComposerIconButton(
+          Spacer(Modifier.width(2.dp))
+          ComposerPillButton(
             label = "Steer",
             style = ComposerButtonStyle.SoftAccent,
-            onClick = { onSteer(draft); draft = "" }
+            onClick = {
+              onSteer(draft)
+              if (onDraftChange == null) localDraft = ""
+            }
           )
           Spacer(Modifier.width(4.dp))
-          ComposerIconButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
+          ComposerPillButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
         } else {
-          ComposerIconButton(
-            label = "Send",
-            style = if (draft.isNotBlank()) ComposerButtonStyle.SolidAccent else ComposerButtonStyle.SoftAccent
-          ) {
-            onSend(draft)
-            draft = ""
-          }
+          ComposerSendIconButton(
+            active = draft.isNotBlank() || state.attachedFiles.isNotEmpty(),
+            onClick = {
+              onSend(draft)
+              if (onDraftChange == null) localDraft = ""
+            }
+          )
         }
       }
     }
@@ -496,9 +726,9 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
   val recordAudioPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
-        viewModel.listenAndSteer()
+        viewModel.toggleVoiceDraft()
       } else {
-        attachToast = "Microphone permission required for voice steering"
+        viewModel.reportVoiceError("Microphone permission is required for voice input")
       }
     }
 
@@ -516,7 +746,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
       ) {
-        viewModel.listenAndSteer()
+        viewModel.toggleVoiceDraft()
       } else {
         recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
       }
@@ -529,20 +759,87 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onBrowserTakeover = viewModel::takeOverBrowser,
     onBrowserResume = viewModel::resumeBrowser,
     onInstallUpdate = viewModel::installUpdate,
-    showLatest = state.messages.size > 1,
+    onDraftChange = viewModel::updateDraft,
+    onDismissError = viewModel::dismissError,
+    onDismissVoiceError = viewModel::dismissVoiceError,
+    onSelectModel = viewModel::selectModel,
+    onSelectReasoningEffort = viewModel::selectReasoningEffort,
+    showLatest = false,
     latestSignal = latestSignal,
     toastMessage = attachToast,
     modifier = Modifier
+      .fillMaxSize()
       .padding(contentPadding)
+      .consumeWindowInsets(contentPadding)
       .imePadding()
   )
 }
 
 private enum class ComposerButtonStyle { Neutral, SoftAccent, SolidAccent, Danger }
 
-/** Composer action pill with 48dp minimum touch target and semantic mock styling. */
+/** 48dp touch-target icon button for + Attach / Mic inside the composer pill. */
 @Composable
-private fun ComposerIconButton(
+private fun ComposerVectorIconButton(
+  icon: ImageVector,
+  contentDescription: String,
+  highlighted: Boolean = false,
+  onClick: () -> Unit
+) {
+  IconButton(
+    onClick = onClick,
+    modifier = Modifier.size(48.dp)
+  ) {
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier
+        .size(34.dp)
+        .background(
+          color = if (highlighted) OperatorPalette.AccentSoft else OperatorPalette.Surface,
+          shape = CircleShape
+        )
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = if (highlighted) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+        modifier = Modifier.size(20.dp)
+      )
+    }
+  }
+}
+
+/** Circular emerald Send icon button matching the conversational chat mock. */
+@Composable
+private fun ComposerSendIconButton(
+  active: Boolean,
+  onClick: () -> Unit
+) {
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = Modifier
+      .size(48.dp)
+      .clickable(onClick = onClick)
+  ) {
+    Surface(
+      shape = CircleShape,
+      color = if (active) OperatorPalette.Accent else OperatorPalette.Accent,
+      modifier = Modifier.size(34.dp)
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = OperatorIcons.Send,
+          contentDescription = "Send",
+          tint = OperatorPalette.OnAccent,
+          modifier = Modifier.size(18.dp)
+        )
+      }
+    }
+  }
+}
+
+/** Composer action pill (Steer / Stop) with 48dp minimum touch target and semantic mock styling. */
+@Composable
+private fun ComposerPillButton(
   label: String,
   style: ComposerButtonStyle = ComposerButtonStyle.Neutral,
   onClick: () -> Unit
@@ -585,6 +882,159 @@ private fun ComposerIconButton(
         color = fg,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
       )
+    }
+  }
+}
+
+/**
+ * Bottom sheet content for choosing the active model and reasoning effort
+ * (low / medium / high / xhigh). Selections persist per thread and are sent to the server.
+ */
+@Composable
+internal fun ModelThinkingPickerContent(
+  selectedModel: String,
+  selectedEffort: String,
+  availableModels: List<ModelOption>,
+  onSelectModel: (String) -> Unit,
+  onSelectEffort: (String) -> Unit,
+  onDone: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val models = remember(selectedModel, availableModels) {
+    val base = availableModels.ifEmpty { DEFAULT_MODEL_OPTIONS }
+    val trimmed = selectedModel.trim()
+    if (trimmed.isNotEmpty() && base.none { it.id.equals(trimmed, ignoreCase = true) }) {
+      listOf(ModelOption(id = trimmed, name = trimmed, subtitle = "Active on engine", installed = true)) + base
+    } else {
+      base
+    }
+  }
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp)
+      .padding(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        "Model & Thinking",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.TextPrimary,
+        modifier = Modifier.weight(1f)
+      )
+      TextButton(onClick = onDone) {
+        Text("Done", color = OperatorPalette.Accent, fontWeight = FontWeight.SemiBold)
+      }
+    }
+
+    Text(
+      "Reasoning effort",
+      style = MaterialTheme.typography.labelMedium,
+      color = OperatorPalette.TextSecondary
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      REASONING_EFFORTS.forEach { effort ->
+        val selected = selectedEffort.equals(effort, ignoreCase = true)
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable { onSelectEffort(effort) }
+        ) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+            border = BorderStroke(
+              1.dp,
+              if (selected) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+            ),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(vertical = 10.dp)
+            ) {
+              Text(
+                effort,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary
+              )
+            }
+          }
+        }
+      }
+    }
+
+    HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+
+    Text(
+      "Model",
+      style = MaterialTheme.typography.labelMedium,
+      color = OperatorPalette.TextSecondary
+    )
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      models.take(6).forEach { option ->
+        val selected = selectedModel.equals(option.id, ignoreCase = true)
+        Surface(
+          onClick = { onSelectModel(option.id) },
+          shape = RoundedCornerShape(12.dp),
+          color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+          border = BorderStroke(
+            1.dp,
+            if (selected) OperatorPalette.AccentBorder else OperatorPalette.Hairline
+          ),
+          modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(Modifier.weight(1f)) {
+              Text(
+                option.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = OperatorPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
+              if (option.subtitle.isNotBlank()) {
+                Text(
+                  option.subtitle,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (option.installed) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+            }
+            if (selected) {
+              Spacer(Modifier.width(8.dp))
+              Text(
+                "✓",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = OperatorPalette.Accent
+              )
+            }
+          }
+        }
+      }
     }
   }
 }

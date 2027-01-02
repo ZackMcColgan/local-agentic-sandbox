@@ -1,0 +1,89 @@
+package com.operator.android.ui
+
+import org.json.JSONObject
+import java.util.Locale
+
+/** Result of parsing and stripping raw `<tool_call>` / `<function=...>` XML from assistant text. */
+data class ParsedToolXml(
+  val cleanText: String,
+  val toolPhases: List<ToolPhase>
+)
+
+private val FUNC_XML_REGEX =
+  Regex("""<function(?:=|\s+name=)["']?([A-Za-z0-9_.-]+)["']?\s*>([\s\S]*?)</function>""", RegexOption.IGNORE_CASE)
+private val PARAM_XML_REGEX =
+  Regex("""<parameter(?:=|\s+name=)["']?([A-Za-z0-9_.-]+)["']?\s*>([\s\S]*?)</parameter>""", RegexOption.IGNORE_CASE)
+private val TOOL_CALL_BLOCK_REGEX =
+  Regex("""<tool_call\b[^>]*>([\s\S]*?)</tool_call>""", RegexOption.IGNORE_CASE)
+private val UNCLOSED_TOOL_TAG_REGEX =
+  Regex("""<(?:tool_call|function=|parameter=)[\s\S]*$""", RegexOption.IGNORE_CASE)
+private val RESIDUAL_TAG_REGEX =
+  Regex("""</?(?:tool_call|function|parameter)[^>]*>""", RegexOption.IGNORE_CASE)
+
+/**
+ * Extracts structured [ToolPhase] entries from raw Qwen XML (`<tool_call><function=...>`)
+ * or JSON `<tool_call>{...}</tool_call>` blocks and strips all tool-call markup (including
+ * incomplete trailing tags while streaming) so raw XML never leaks into assistant prose.
+ */
+fun parseAndStripToolCallXml(raw: String, markDone: Boolean = true): ParsedToolXml {
+  if (raw.isEmpty()) return ParsedToolXml("", emptyList())
+
+  val phases = mutableListOf<ToolPhase>()
+
+  // 1. Qwen XML: <function=NAME><parameter=KEY>VALUE</parameter></function>
+  for (match in FUNC_XML_REGEX.findAll(raw)) {
+    val toolName = match.groupValues[1].trim()
+    val body = match.groupValues[2]
+    val params = linkedMapOf<String, String>()
+    for (pMatch in PARAM_XML_REGEX.findAll(body)) {
+      val key = pMatch.groupValues[1].trim()
+      val value = pMatch.groupValues[2].trim()
+      if (key.isNotEmpty() && value.isNotEmpty()) {
+        params[key] = value
+      }
+    }
+    val detail = params["url"]
+      ?: params["query"]
+      ?: params["path"]
+      ?: params["command"]
+      ?: params.values.firstOrNull()
+      ?: body.trim().take(120)
+    if (toolName.isNotEmpty()) {
+      phases.add(ToolPhase(tool = toolName, detail = detail.take(120), done = markDone))
+    }
+  }
+
+  // 2. JSON inside <tool_call>{ "name": ..., "arguments": ... }</tool_call>
+  if (phases.isEmpty()) {
+    for (match in TOOL_CALL_BLOCK_REGEX.findAll(raw)) {
+      val inner = match.groupValues[1].trim()
+      if (!inner.startsWith("{")) continue
+      val json = runCatching { JSONObject(inner) }.getOrNull() ?: continue
+      val name = json.optString("name").trim()
+      if (name.isEmpty()) continue
+      val argsObj = json.optJSONObject("arguments")
+      val detail = argsObj?.let { args ->
+        listOf("url", "query", "path", "command")
+          .firstNotNullOfOrNull { key -> args.optString(key).trim().ifEmpty { null } }
+      } ?: json.optString("arguments").trim().take(120)
+      phases.add(ToolPhase(tool = name, detail = detail.take(120), done = markDone))
+    }
+  }
+
+  val stripped = raw
+    .replace(TOOL_CALL_BLOCK_REGEX, "")
+    .replace(FUNC_XML_REGEX, "")
+    .replace(UNCLOSED_TOOL_TAG_REGEX, "")
+    .replace(RESIDUAL_TAG_REGEX, "")
+    .replace(Regex("""\n{3,}"""), "\n\n")
+    .trim()
+
+  return ParsedToolXml(cleanText = stripped, toolPhases = phases)
+}
+
+/** Formats a positive token count cleanly (e.g. 850 -> "850", 1450 -> "1.5k", 48000 -> "48k"). */
+fun formatTokenCount(tokens: Long): String {
+  if (tokens < 1_000L) return tokens.toString()
+  if (tokens >= 10_000L || tokens % 1_000L == 0L) return "${tokens / 1_000L}k"
+  return String.format(Locale.US, "%.1fk", tokens / 1_000.0)
+}

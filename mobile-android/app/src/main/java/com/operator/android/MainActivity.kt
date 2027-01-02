@@ -13,9 +13,13 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
@@ -69,7 +73,7 @@ class MainActivity : ComponentActivity() {
     val app = application as OperatorApplication
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
-    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings)
   }
 
   private fun handleDeepLink(targetIntent: Intent) {
@@ -130,7 +134,8 @@ private class ChatViewModelFactory(
   private val repository: OperatorRepository,
   private val voiceSteer: VoiceSteer,
   private val updateController: AppUpdateController,
-  private val notifications: Notifications
+  private val notifications: Notifications,
+  private val settings: OperatorSettings
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -140,7 +145,8 @@ private class ChatViewModelFactory(
       approvalNotifier = { approval -> notifications.approval(approval) },
       updateController = updateController,
       installedVersionCode = BuildConfig.VERSION_CODE,
-      notifiers = notifications
+      notifiers = notifications,
+      threadPrefs = settings
     ) as T
 }
 
@@ -248,6 +254,7 @@ internal fun OperatorShellContent(
   onStop: () -> Unit,
   onLatest: () -> Unit,
   contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+  imeBottomInset: Dp = 0.dp,
   initialDrawerValue: DrawerValue = DrawerValue.Closed
 ) {
   OperatorShellFrame(
@@ -260,7 +267,14 @@ internal fun OperatorShellContent(
     contentWindowInsets = contentWindowInsets,
     initialDrawerValue = initialDrawerValue
   ) { contentPadding, onOpenDrawer ->
-    androidx.compose.foundation.layout.Box(Modifier.padding(contentPadding)) {
+    androidx.compose.foundation.layout.Box(
+      Modifier
+        .fillMaxSize()
+        .padding(contentPadding)
+        .consumeWindowInsets(contentPadding)
+        .imePadding()
+        .padding(bottom = imeBottomInset)
+    ) {
       PhasedChatContent(
         state = chatState,
         onApprove = onApprove,
@@ -291,6 +305,7 @@ private fun OperatorShell(
   LaunchedEffect(Unit) {
     chatViewModel.loadSessions(autoOpenLatest = true)
     chatViewModel.loadActiveModel()
+    chatViewModel.loadAvailableModels()
     chatViewModel.refreshUpdate()
   }
 

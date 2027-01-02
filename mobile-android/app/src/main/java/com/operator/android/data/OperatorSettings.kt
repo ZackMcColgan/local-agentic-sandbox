@@ -4,8 +4,31 @@ import android.content.Context
 import java.net.InetSocketAddress
 import java.net.Socket
 
+/** Per-thread persisted model & reasoning effort store. */
+interface ThreadModelPreferences {
+  fun getThreadModel(threadId: String): String?
+  fun setThreadModel(threadId: String, model: String)
+  fun getThreadReasoningEffort(threadId: String): String?
+  fun setThreadReasoningEffort(threadId: String, effort: String)
+}
+
+/** In-memory implementation used by unit tests when Android SharedPreferences are absent. */
+class InMemoryThreadModelPreferences : ThreadModelPreferences {
+  private val models = mutableMapOf<String, String>()
+  private val efforts = mutableMapOf<String, String>()
+
+  override fun getThreadModel(threadId: String): String? = models[threadId]
+  override fun setThreadModel(threadId: String, model: String) {
+    models[threadId] = model
+  }
+  override fun getThreadReasoningEffort(threadId: String): String? = efforts[threadId]
+  override fun setThreadReasoningEffort(threadId: String, effort: String) {
+    efforts[threadId] = effort
+  }
+}
+
 /** Persisted operator endpoint settings. Debug builds default to the LAN sandbox host. */
-class OperatorSettings(context: Context) {
+class OperatorSettings(context: Context) : ThreadModelPreferences {
   private val prefs = context.getSharedPreferences("operator-settings", Context.MODE_PRIVATE)
 
   var baseUrl: String
@@ -21,10 +44,30 @@ class OperatorSettings(context: Context) {
       prefs.edit().putString(KEY_API_TOKEN, value.trim()).apply()
     }
 
+  override fun getThreadModel(threadId: String): String? =
+    prefs.getString("$KEY_THREAD_MODEL_PREFIX$threadId", null)?.trim()?.ifBlank { null }
+
+  override fun setThreadModel(threadId: String, model: String) {
+    val trimmed = model.trim()
+    if (trimmed.isEmpty()) return
+    prefs.edit().putString("$KEY_THREAD_MODEL_PREFIX$threadId", trimmed).apply()
+  }
+
+  override fun getThreadReasoningEffort(threadId: String): String? =
+    prefs.getString("$KEY_THREAD_EFFORT_PREFIX$threadId", null)?.trim()?.ifBlank { null }
+
+  override fun setThreadReasoningEffort(threadId: String, effort: String) {
+    val trimmed = effort.trim().lowercase()
+    if (trimmed.isEmpty()) return
+    prefs.edit().putString("$KEY_THREAD_EFFORT_PREFIX$threadId", trimmed).apply()
+  }
+
   companion object {
     const val DEFAULT_BASE_URL = "http://192.168.50.254:3000"
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_API_TOKEN = "api_token"
+    private const val KEY_THREAD_MODEL_PREFIX = "thread_model_"
+    private const val KEY_THREAD_EFFORT_PREFIX = "thread_effort_"
   }
 }
 

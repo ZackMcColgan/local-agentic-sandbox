@@ -108,7 +108,7 @@ private fun parseUsageObject(json: JSONObject): ChatEvent.Usage? {
     for (key in keys) {
       if (json.has(key) && !json.isNull(key)) {
         val value = json.optLong(key, -1L)
-        if (value >= 0L) return value
+        if (value > 0L) return value
       }
     }
     return null
@@ -128,16 +128,20 @@ private fun parseUsageObject(json: JSONObject): ChatEvent.Usage? {
   val outputTokens = optPositiveLong("outputTokens", "completionTokens", "completion_tokens", "output_tokens")
   val totalTokens = optPositiveLong("totalTokens", "total_tokens")
   val contextTokens = optPositiveLong("contextTokens", "context_tokens")
-    ?: totalTokens
     ?: inputTokens
+    ?: totalTokens
   val tokensPerSec = optPositiveDouble("tokensPerSec", "tokPerSec", "tokens_per_sec", "tps")
   val explicitCachePct = optPositiveDouble("cacheHitPercent", "cache_hit_percent", "cacheHitRate", "cache_hit_rate")
   val cacheRead = optPositiveLong("cacheReadTokens", "cache_read_tokens", "cachedTokens", "cached_tokens")
   val cacheHitPercent = when {
-    explicitCachePct != null ->
-      if (explicitCachePct <= 1.0) (explicitCachePct * 100.0).roundToInt() else explicitCachePct.roundToInt()
-    cacheRead != null && inputTokens != null && inputTokens > 0L ->
-      ((cacheRead.toDouble() / inputTokens.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    explicitCachePct != null -> {
+      val pct = if (explicitCachePct <= 1.0) (explicitCachePct * 100.0).roundToInt() else explicitCachePct.roundToInt()
+      pct.takeIf { it > 0 }?.coerceIn(1, 100)
+    }
+    cacheRead != null && inputTokens != null && inputTokens > 0L -> {
+      val pct = ((cacheRead.toDouble() / inputTokens.toDouble()) * 100.0).roundToInt()
+      pct.takeIf { it > 0 }?.coerceIn(1, 100)
+    }
     else -> null
   }
 
@@ -207,8 +211,47 @@ sealed class BrowserActionResult {
 data class StoredMessage(
   val id: String,
   val role: String,
-  val content: String
+  val content: String,
+  val thought: String? = null
 )
+
+/** Full thread detail returned by GET /api/threads/{id}, including per-thread model & thinking effort. */
+data class ThreadDetail(
+  val messages: List<StoredMessage>,
+  val model: String? = null,
+  val reasoningEffort: String? = null
+)
+
+/** Model entry surfaced in the Model & Thinking picker sheet. */
+data class ModelOption(
+  val id: String,
+  val name: String,
+  val subtitle: String = "",
+  val installed: Boolean = false,
+  val supportsReasoningEffort: Boolean = true,
+  val defaultReasoningEffort: String = "xhigh"
+)
+
+/** Builds the JSON request body for POST /api/chat, including optional model and reasoning_effort. */
+internal fun buildChatRequestPayload(
+  threadId: String,
+  userMessage: String,
+  model: String? = null,
+  reasoningEffort: String? = null
+): JSONObject {
+  val payload = JSONObject()
+    .put("threadId", threadId)
+    .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
+  val cleanModel = model?.trim().orEmpty()
+  if (cleanModel.isNotEmpty()) {
+    payload.put("model", cleanModel)
+  }
+  val cleanEffort = reasoningEffort?.trim()?.lowercase().orEmpty()
+  if (cleanEffort in setOf("low", "medium", "high", "xhigh")) {
+    payload.put("reasoning_effort", cleanEffort)
+  }
+  return payload
+}
 
 /** Board item from GET /api/board. */
 data class BoardItem(
@@ -275,20 +318,124 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }
 
-  /** Loads prior messages for a thread from GET /api/threads/{id}; unknown threads yield an empty list. */
-  suspend fun fetchThreadMessages(threadId: String): Result<List<StoredMessage>> = withContext(Dispatchers.IO) {
+  /** Queries GET /api/sandbox-status (+ /api/engine fallback) for selectable models. */
+  suspend fun fetchAvailableModels(): Result<List<ModelOption>> = withContext(Dispatchers.IO) {
+    runCatching {
+      val statusJson = openJson("GET", "/api/sandbox-status", null)
+      val llm = statusJson.optJSONObject("services")?.optJSONObject("llm")
+      val installed = mutableSetOf<String>()
+      val installedArr = llm?.optJSONArray("installed_models")
+      if (installedArr != null) {
+        for (i in 0 until installedArr.length()) {
+          val id = installedArr.optString(i).trim()
+          if (id.isNotEmpty()) installed.add(id)
+        }
+      }
+      val targetModel = llm?.optString("target_model")?.trim().orEmpty()
+      val seen = LinkedHashSet<String>()
+      val options = mutableListOf<ModelOption>()
+
+      val profilesArr = llm?.optJSONArray("profiles")
+      if (profilesArr != null) {
+        for (i in 0 until profilesArr.length()) {
+          val obj = profilesArr.optJSONObject(i) ?: continue
+          val id = obj.optString("id").trim()
+          if (id.isEmpty() || !seen.add(id)) continue
+          val isInstalled = installed.any { it.equals(id, ignoreCase = true) } ||
+            id.equals(targetModel, ignoreCase = true)
+          options.add(
+            ModelOption(
+              id = id,
+              name = obj.optString("name").trim().ifEmpty { id },
+              subtitle = obj.optString("subtitle").trim().ifEmpty {
+                if (isInstalled) "Installed on local engine" else obj.optString("recommendedVRAM").trim()
+              },
+              installed = isInstalled,
+              supportsReasoningEffort = obj.optBoolean("supportsReasoningEffort", true),
+              defaultReasoningEffort = obj.optString("defaultReasoningEffort", "xhigh").ifBlank { "xhigh" }
+            )
+          )
+        }
+      }
+
+      for (id in installed) {
+        if (seen.add(id)) {
+          options.add(
+            ModelOption(
+              id = id,
+              name = id,
+              subtitle = "Installed on local engine",
+              installed = true
+            )
+          )
+        }
+      }
+      if (targetModel.isNotEmpty() && seen.add(targetModel)) {
+        options.add(
+          ModelOption(
+            id = targetModel,
+            name = targetModel,
+            subtitle = "Active default model",
+            installed = true
+          )
+        )
+      }
+      options.sortedByDescending { it.installed }
+    }
+  }
+
+  /** Persists per-thread model and reasoning effort via POST /api/threads/{id} {action:"setModel"}. */
+  suspend fun updateThreadModel(
+    threadId: String,
+    model: String?,
+    reasoningEffort: String?
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      if (threadId.isBlank() || threadId.startsWith("temp-")) return@runCatching
+      val body = JSONObject().put("action", "setModel")
+      val cleanModel = model?.trim().orEmpty()
+      if (cleanModel.isNotEmpty()) body.put("model", cleanModel)
+      val cleanEffort = reasoningEffort?.trim()?.lowercase().orEmpty()
+      if (cleanEffort in setOf("low", "medium", "high", "xhigh")) {
+        body.put("reasoningEffort", cleanEffort)
+      }
+      val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+      openJson("POST", path, body.toString())
+      Unit
+    }
+  }
+
+  /** Loads prior messages + per-thread model/effort from GET /api/threads/{id}. */
+  suspend fun fetchThreadDetail(threadId: String): Result<ThreadDetail> = withContext(Dispatchers.IO) {
     runCatching {
       val json = openJson("GET", "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}", null)
       val thread = json.optJSONObject("thread") ?: org.json.JSONObject()
       val messages = thread.optJSONArray("messages") ?: org.json.JSONArray()
-      (0 until messages.length()).mapNotNull { index ->
+      val parsedMessages = (0 until messages.length()).mapNotNull { index ->
         val message = messages.getJSONObject(index)
         val id = message.optString("id")
         if (id.isBlank()) null
-        else StoredMessage(id = id, role = message.optString("role"), content = message.optString("content"))
+        else StoredMessage(
+          id = id,
+          role = message.optString("role"),
+          content = message.optString("content"),
+          thought = message.optString("thought").ifBlank { null }
+        )
       }
+      val model = thread.optString("model").trim().ifBlank { null }
+      val reasoningEffort = thread.optString("reasoningEffort").trim().lowercase()
+        .takeIf { it in setOf("low", "medium", "high", "xhigh") }
+      ThreadDetail(
+        messages = parsedMessages,
+        model = model,
+        reasoningEffort = reasoningEffort
+      )
     }
   }
+
+  /** Loads prior messages for a thread from GET /api/threads/{id}; unknown threads yield an empty list. */
+  suspend fun fetchThreadMessages(threadId: String): Result<List<StoredMessage>> =
+    fetchThreadDetail(threadId).map { it.messages }
 
   suspend fun fetchSessions(limit: Int = 50): Result<List<Session>> = withContext(Dispatchers.IO) {
     runCatching {
@@ -574,11 +721,19 @@ class OperatorRepository(private val settings: OperatorSettings) {
   }
 
   /** Streams chat completion events over SSE. Never throws; failures arrive as [ChatEvent.Failure]. */
-  fun streamChat(threadId: String, userMessage: String): Flow<ChatEvent> = flow {
+  fun streamChat(
+    threadId: String,
+    userMessage: String,
+    model: String? = null,
+    reasoningEffort: String? = null
+  ): Flow<ChatEvent> = flow {
     val connection = connect("POST", "/api/chat")
-    val payload = JSONObject()
-      .put("threadId", threadId)
-      .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
+    val payload = buildChatRequestPayload(
+      threadId = threadId,
+      userMessage = userMessage,
+      model = model,
+      reasoningEffort = reasoningEffort
+    )
     try {
       connection.doOutput = true
       connection.getOutputStream().bufferedWriter().use { it.write(payload.toString()) }

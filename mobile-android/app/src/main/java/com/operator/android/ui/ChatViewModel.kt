@@ -7,10 +7,15 @@ import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.ChatEvent
+import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.ModelOption
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
+import com.operator.android.data.ThreadModelPreferences
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +28,10 @@ data class ChatBubble(
   val id: String,
   val role: String,
   val content: String,
-  val pending: Boolean = false
+  val pending: Boolean = false,
+  val thought: String? = null,
+  val toolPhases: List<ToolPhase> = emptyList(),
+  val rawContent: String = content
 )
 
 data class ApprovalUi(
@@ -31,6 +39,47 @@ data class ApprovalUi(
   val tool: String,
   val riskReason: String,
   val targetDomain: String?
+)
+
+/** Supported reasoning effort levels sent to POST /api/chat and POST /api/threads/{id}. */
+val REASONING_EFFORTS: List<String> = listOf("low", "medium", "high", "xhigh")
+
+const val DEFAULT_REASONING_EFFORT: String = "xhigh"
+
+/** Fallback model catalog shown in the picker sheet before /api/sandbox-status responds. */
+val DEFAULT_MODEL_OPTIONS: List<ModelOption> = listOf(
+  ModelOption(
+    id = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+    name = "Swift Qwen4 35B-A3B",
+    subtitle = "Installed on local engine",
+    installed = true,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "qwen4-35b-a3b-ud-iq3_xxs",
+    name = "Qwen4 35B-A3B (IQ3_XXS)",
+    subtitle = "Local engine profile",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "qwen4-35b-a3b-q4_k_m",
+    name = "Qwen4 35B-A3B (Q4_K_M)",
+    subtitle = "Local engine profile",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "xhigh"
+  ),
+  ModelOption(
+    id = "gemma4:e4b",
+    name = "Gemma 4 E4B",
+    subtitle = "Fast multimodal",
+    installed = false,
+    supportsReasoningEffort = true,
+    defaultReasoningEffort = "low"
+  )
 )
 
 data class ChatUiState(
@@ -50,10 +99,18 @@ data class ChatUiState(
   val isTemporary: Boolean = false,
   /** Uploaded attachment paths queued for the next message. */
   val attachedFiles: List<String> = emptyList(),
-  /** Slice 3: true while the voice-steer mic is transcribing. */
+  /** Composer draft text (edited manually or populated by voice dictation). */
+  val draft: String = "",
+  /** True while the voice mic is actively transcribing into [draft]. */
   val listening: Boolean = false,
-  /** Server-reported active model shown in the header pill; blank hides the pill. */
+  /** Transient, non-sticky voice error/hint message; auto-clears and dismissible. */
+  val voiceError: String? = null,
+  /** Server-reported or user-selected active model for this thread; blank hides raw id. */
   val model: String = "",
+  /** Active reasoning effort ("low" | "medium" | "high" | "xhigh"), persisted per thread. */
+  val reasoningEffort: String = DEFAULT_REASONING_EFFORT,
+  /** Selectable models fetched from GET /api/sandbox-status (with offline fallback). */
+  val availableModels: List<ModelOption> = DEFAULT_MODEL_OPTIONS,
   /** Live context token count reported by SSE usage events. */
   val contextTokens: Long? = null,
   /** Live token throughput/context/cache footer stats from SSE usage events. */
@@ -67,68 +124,146 @@ data class ChatUiState(
   val updateDownloading: Boolean = false
 )
 
+/** Combines an existing composer draft prefix with a newly dictated transcript. */
+internal fun combineDraftWithTranscript(prefix: String, transcript: String): String {
+  val cleanTranscript = transcript.trim()
+  if (cleanTranscript.isEmpty()) return prefix
+  val cleanPrefix = prefix.trimEnd()
+  return if (cleanPrefix.isEmpty()) cleanTranscript else "$cleanPrefix $cleanTranscript"
+}
+
 /** Formats a [ChatEvent.Usage] payload into human-readable token footer parts. */
 internal fun formatUsageTokenParts(usage: ChatEvent.Usage): List<String> {
   val parts = mutableListOf<String>()
-  usage.tokensPerSec?.let { tps -> parts.add("${tps.roundToInt()} tok/s") }
-  usage.contextTokens?.let { ctx ->
-    val label = if (ctx >= 1_000L) "ctx ${ctx / 1_000L}k" else "ctx $ctx"
-    parts.add(label)
+  usage.tokensPerSec?.takeIf { it > 0.0 }?.let { tps -> parts.add("${tps.roundToInt()} tok/s") }
+  usage.contextTokens?.takeIf { it > 0L }?.let { ctx ->
+    parts.add("ctx ${formatTokenCount(ctx)}")
   }
-  usage.cacheHitPercent?.let { pct -> parts.add("cache $pct%") }
+  usage.cacheHitPercent?.takeIf { it > 0 }?.let { pct -> parts.add("cache $pct%") }
   if (parts.isEmpty()) {
-    usage.inputTokens?.let { parts.add("$it in") }
-    usage.outputTokens?.let { parts.add("$it out") }
+    usage.inputTokens?.takeIf { it > 0L }?.let { parts.add("$it in") }
+    usage.outputTokens?.takeIf { it > 0L }?.let { parts.add("$it out") }
   }
   return parts
+}
+
+private fun mergeToolPhases(existing: List<ToolPhase>, incoming: List<ToolPhase>): List<ToolPhase> {
+  if (incoming.isEmpty()) return existing
+  val merged = existing.toMutableList()
+  for (phase in incoming) {
+    val idx = merged.indexOfFirst { it.tool == phase.tool && it.detail == phase.detail }
+    if (idx >= 0) {
+      merged[idx] = merged[idx].copy(done = merged[idx].done || phase.done)
+    } else {
+      merged.add(phase)
+    }
+  }
+  return merged
+}
+
+private fun upsertToolPhase(
+  existing: List<ToolPhase>,
+  tool: String,
+  detail: String,
+  done: Boolean
+): List<ToolPhase> {
+  val phases = existing.toMutableList()
+  val runningIdx = phases.indexOfLast { it.tool == tool && !it.done }
+  if (runningIdx >= 0) {
+    phases[runningIdx] = phases[runningIdx].copy(detail = detail, done = done)
+  } else {
+    phases.add(ToolPhase(tool = tool, detail = detail, done = done))
+  }
+  return phases
+}
+
+internal fun storedMessageToBubble(message: com.operator.android.data.StoredMessage): ChatBubble {
+  if (message.role != "assistant") {
+    return ChatBubble(id = message.id, role = message.role, content = message.content)
+  }
+  val parsed = parseAndStripToolCallXml(message.content, markDone = true)
+  return ChatBubble(
+    id = message.id,
+    role = message.role,
+    content = parsed.cleanText,
+    thought = message.thought?.trim()?.ifEmpty { null },
+    toolPhases = parsed.toolPhases,
+    rawContent = message.content
+  )
 }
 
 /** Applies one streamed [ChatEvent] to [ChatUiState] (pure, unit-testable reducer). */
 internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiState = when (event) {
   is ChatEvent.Token -> {
     val messages = current.messages.toMutableList()
-    val lastIndex = messages.lastIndex
-    if (lastIndex >= 0 && messages[lastIndex].pending) {
-      messages[lastIndex] = messages[lastIndex].copy(content = messages[lastIndex].content + event.text)
+    val lastIndex = messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (lastIndex >= 0) {
+      val prev = messages[lastIndex]
+      val nextRaw = prev.rawContent + event.text
+      val parsed = parseAndStripToolCallXml(nextRaw, markDone = false)
+      messages[lastIndex] = prev.copy(
+        content = parsed.cleanText,
+        rawContent = nextRaw,
+        toolPhases = mergeToolPhases(prev.toolPhases, parsed.toolPhases)
+      )
     }
     current.copy(messages = messages)
   }
   is ChatEvent.Thinking -> {
     if (event.text.isEmpty()) current
     else {
-      val updated = if (current.thoughts.isEmpty()) {
-        listOf(ChatBubble(id = "thought-${current.messages.size}", role = "thinking", content = event.text))
+      val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+      if (pendingIdx >= 0) {
+        val messages = current.messages.toMutableList()
+        val prev = messages[pendingIdx]
+        messages[pendingIdx] = prev.copy(thought = (prev.thought ?: "") + event.text)
+        current.copy(messages = messages)
       } else {
-        val last = current.thoughts.last()
-        current.thoughts.dropLast(1) + last.copy(content = last.content + event.text)
+        val updated = if (current.thoughts.isEmpty()) {
+          listOf(ChatBubble(id = "thought-${current.messages.size}", role = "thinking", content = event.text))
+        } else {
+          val last = current.thoughts.last()
+          current.thoughts.dropLast(1) + last.copy(content = last.content + event.text)
+        }
+        current.copy(thoughts = updated)
       }
-      current.copy(thoughts = updated)
     }
   }
   is ChatEvent.ToolStart -> {
-    val phases = current.toolPhases.toMutableList()
-    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
-    if (runningIdx >= 0) {
-      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail)
+    val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (pendingIdx >= 0) {
+      val messages = current.messages.toMutableList()
+      val prev = messages[pendingIdx]
+      messages[pendingIdx] = prev.copy(
+        toolPhases = upsertToolPhase(prev.toolPhases, event.tool, event.detail, done = false)
+      )
+      current.copy(messages = messages)
     } else {
-      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = false))
+      current.copy(
+        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = false)
+      )
     }
-    current.copy(toolPhases = phases)
   }
   is ChatEvent.ToolEnd -> {
-    val phases = current.toolPhases.toMutableList()
-    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
-    if (runningIdx >= 0) {
-      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail, done = true)
+    val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (pendingIdx >= 0) {
+      val messages = current.messages.toMutableList()
+      val prev = messages[pendingIdx]
+      messages[pendingIdx] = prev.copy(
+        toolPhases = upsertToolPhase(prev.toolPhases, event.tool, event.detail, done = true)
+      )
+      current.copy(messages = messages)
     } else {
-      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = true))
+      current.copy(
+        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = true)
+      )
     }
-    current.copy(toolPhases = phases)
   }
   is ChatEvent.Usage -> {
     val parts = formatUsageTokenParts(event)
+    val nextCtx = event.contextTokens?.takeIf { it > 0L } ?: current.contextTokens
     current.copy(
-      contextTokens = event.contextTokens ?: current.contextTokens,
+      contextTokens = nextCtx,
       tokenParts = if (parts.isNotEmpty()) parts else current.tokenParts
     )
   }
@@ -150,18 +285,30 @@ internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiStat
   }
   is ChatEvent.Done -> {
     val messages = current.messages.toMutableList()
-    val lastIndex = messages.lastIndex
-    if (lastIndex >= 0 && messages[lastIndex].pending) {
-      val resolved = event.content.ifBlank { messages[lastIndex].content }
-      messages[lastIndex] = messages[lastIndex].copy(content = resolved, pending = false)
+    val lastIndex = messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (lastIndex >= 0) {
+      val prev = messages[lastIndex]
+      val resolvedRaw = event.content.ifBlank { prev.rawContent }
+      val parsed = parseAndStripToolCallXml(resolvedRaw, markDone = true)
+      val settledPhases = mergeToolPhases(
+        prev.toolPhases.map { it.copy(done = true) },
+        parsed.toolPhases
+      )
+      messages[lastIndex] = prev.copy(
+        content = parsed.cleanText,
+        rawContent = resolvedRaw,
+        toolPhases = settledPhases,
+        pending = false
+      )
     }
     val nextModel = event.model?.trim()?.takeIf { it.isNotEmpty() } ?: current.model
     val usageParts = event.usage?.let { formatUsageTokenParts(it) }.orEmpty()
+    val nextCtx = event.usage?.contextTokens?.takeIf { it > 0L } ?: current.contextTokens
     current.copy(
       messages = messages,
       busy = false,
       model = nextModel,
-      contextTokens = event.usage?.contextTokens ?: current.contextTokens,
+      contextTokens = nextCtx,
       tokenParts = if (usageParts.isNotEmpty()) usageParts else current.tokenParts
     )
   }
@@ -177,7 +324,8 @@ class ChatViewModel(
   private val approvalNotifier: ((Approval) -> Unit)? = null,
   private val updateController: AppUpdateController? = null,
   private val installedVersionCode: Int = 0,
-  private val notifiers: Notifications? = null
+  private val notifiers: Notifications? = null,
+  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences()
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -186,6 +334,36 @@ class ChatViewModel(
     private set
 
   private var hasOpenedThread: Boolean = false
+  private var voiceErrorClearJob: Job? = null
+
+  /** Updates the composer draft text and clears any transient voice hint. */
+  fun updateDraft(text: String) {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(draft = text, voiceError = null) }
+  }
+
+  /** Dismisses the chat error banner. */
+  fun dismissError() {
+    _state.update { it.copy(error = null) }
+  }
+
+  /** Dismisses the transient voice error notice. */
+  fun dismissVoiceError() {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(voiceError = null) }
+  }
+
+  /** Surfaces a transient, auto-clearing voice notice (never stuck in the main error banner). */
+  fun reportVoiceError(message: String) {
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(listening = false, voiceError = message) }
+    voiceErrorClearJob = viewModelScope.launch {
+      delay(VOICE_ERROR_AUTO_DISMISS_MS)
+      _state.update { current ->
+        if (current.voiceError == message) current.copy(voiceError = null) else current
+      }
+    }
+  }
 
   /**
    * Opens an existing session: swaps the active thread and loads its stored
@@ -195,6 +373,9 @@ class ChatViewModel(
     if (id.isBlank() || (id == threadId && hasOpenedThread)) return
     hasOpenedThread = true
     threadId = id
+    val savedModel = threadPrefs.getThreadModel(id)
+    val savedEffort = threadPrefs.getThreadReasoningEffort(id)
+      ?.takeIf { it in REASONING_EFFORTS }
     _state.update {
       it.copy(
         messages = emptyList(),
@@ -203,16 +384,26 @@ class ChatViewModel(
         tokenParts = emptyList(),
         contextTokens = null,
         error = null,
-        busy = false
+        busy = false,
+        isTemporary = id.startsWith("temp-"),
+        model = savedModel ?: it.model,
+        reasoningEffort = savedEffort ?: DEFAULT_REASONING_EFFORT
       )
     }
     refreshApprovals()
     viewModelScope.launch {
-      repository.fetchThreadMessages(id)
-        .onSuccess { messages ->
+      repository.fetchThreadDetail(id)
+        .onSuccess { detail ->
+          val resolvedModel = detail.model?.takeIf { it.isNotBlank() }
+          val resolvedEffort = detail.reasoningEffort?.takeIf { it in REASONING_EFFORTS }
+          if (resolvedModel != null) threadPrefs.setThreadModel(id, resolvedModel)
+          if (resolvedEffort != null) threadPrefs.setThreadReasoningEffort(id, resolvedEffort)
           _state.update { current ->
-            current.copy(
-              messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) }
+            if (threadId != id) current
+            else current.copy(
+              messages = detail.messages.map { storedMessageToBubble(it) },
+              model = resolvedModel ?: current.model,
+              reasoningEffort = resolvedEffort ?: current.reasoningEffort
             )
           }
         }
@@ -232,7 +423,7 @@ class ChatViewModel(
         .onSuccess { messages ->
           if (messages.isEmpty() || _state.value.messages.isNotEmpty()) return@onSuccess
           _state.update {
-            it.copy(messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) })
+            it.copy(messages = messages.map { storedMessageToBubble(it) })
           }
         }
     }
@@ -322,6 +513,22 @@ class ChatViewModel(
     }
   }
 
+  /** Fetches selectable models from GET /api/sandbox-status for the model picker sheet. */
+  fun loadAvailableModels() {
+    viewModelScope.launch {
+      repository.fetchAvailableModels()
+        .onSuccess { models ->
+          if (models.isEmpty()) return@onSuccess
+          _state.update { current ->
+            val nextModel = current.model.ifBlank {
+              models.firstOrNull { it.installed }?.id ?: models.first().id
+            }
+            current.copy(availableModels = models, model = nextModel)
+          }
+        }
+    }
+  }
+
   /** Fetches the active model name from the server so the header pill never uses a hardcoded fallback. */
   fun loadActiveModel() {
     viewModelScope.launch {
@@ -332,11 +539,45 @@ class ChatViewModel(
     }
   }
 
-  /** Updates the model pill label shown in the chat header. */
+  /** Updates the model pill label shown in the chat header (without overriding per-thread choice). */
   fun setModel(model: String) {
     val trimmed = model.trim()
     if (trimmed.isEmpty()) return
-    _state.update { it.copy(model = trimmed) }
+    _state.update { current ->
+      val models = if (current.availableModels.any { it.id.equals(trimmed, ignoreCase = true) }) {
+        current.availableModels
+      } else {
+        listOf(ModelOption(id = trimmed, name = trimmed, subtitle = "Active on engine", installed = true)) +
+          current.availableModels
+      }
+      current.copy(model = trimmed, availableModels = models)
+    }
+  }
+
+  /** Selects a model for the active thread, persists locally + server-side. */
+  fun selectModel(modelId: String) {
+    val trimmed = modelId.trim()
+    if (trimmed.isEmpty()) return
+    val activeThread = threadId
+    val effort = _state.value.reasoningEffort
+    threadPrefs.setThreadModel(activeThread, trimmed)
+    _state.update { current -> current.copy(model = trimmed) }
+    viewModelScope.launch {
+      repository.updateThreadModel(activeThread, model = trimmed, reasoningEffort = effort)
+    }
+  }
+
+  /** Selects a reasoning effort ("low" | "medium" | "high" | "xhigh") for the active thread. */
+  fun selectReasoningEffort(effort: String) {
+    val normalized = effort.trim().lowercase()
+    if (normalized !in REASONING_EFFORTS) return
+    val activeThread = threadId
+    val activeModel = _state.value.model.ifBlank { null }
+    threadPrefs.setThreadReasoningEffort(activeThread, normalized)
+    _state.update { current -> current.copy(reasoningEffort = normalized) }
+    viewModelScope.launch {
+      repository.updateThreadModel(activeThread, model = activeModel, reasoningEffort = normalized)
+    }
   }
 
   /**
@@ -398,11 +639,16 @@ class ChatViewModel(
       if (trimmed.isEmpty()) refs else "$refs\n\n$trimmed"
     }
     if (outbound.isEmpty() || _state.value.busy) return
+    if (_state.value.listening) voiceSteer.stop()
+    voiceErrorClearJob?.cancel()
     hasOpenedThread = true
     _state.update { current ->
       current.copy(
         busy = true,
         error = null,
+        draft = "",
+        listening = false,
+        voiceError = null,
         attachedFiles = emptyList(),
         thoughts = emptyList(),
         toolPhases = emptyList(),
@@ -413,9 +659,18 @@ class ChatViewModel(
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
       )
     }
+    val selectedModel = _state.value.model.ifBlank { null }
+    val selectedEffort = _state.value.reasoningEffort
+    if (selectedModel != null) threadPrefs.setThreadModel(threadId, selectedModel)
+    threadPrefs.setThreadReasoningEffort(threadId, selectedEffort)
     notifiers?.progressStarted(threadId)
     viewModelScope.launch {
-      repository.streamChat(threadId, outbound).collect { event ->
+      repository.streamChat(
+        threadId = threadId,
+        userMessage = outbound,
+        model = selectedModel,
+        reasoningEffort = selectedEffort
+      ).collect { event ->
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
           is ChatEvent.Token -> notifiers?.progressUpdated(threadId, event.text)
@@ -447,10 +702,13 @@ class ChatViewModel(
     }
   }
 
-  /** Mid-turn steer of raw draft text (distinct from the mic transcript path). */
+  /** Mid-turn steer of explicit composer draft text (only triggered by the Steer button while running). */
   fun steerDraft(text: String) {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
+    if (_state.value.listening) voiceSteer.stop()
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(draft = "", listening = false, voiceError = null) }
     viewModelScope.launch { repository.steer(threadId, trimmed) }
   }
 
@@ -508,40 +766,47 @@ class ChatViewModel(
   }
 
   /**
-   * Slice 3: start dictation; the transcript is queued as a mid-turn steer via
-   * POST /api/threads/{id}/steer so it reaches the agent without waiting for a turn end.
+   * Starts or stops voice dictation into the composer draft.
+   * Dictated text is ALWAYS drafted into [ChatUiState.draft] for user review/editing
+   * and NEVER auto-sent or auto-steered.
    */
-  fun listenAndSteer() {
-    _state.update { it.copy(listening = true, error = null) }
+  fun toggleVoiceDraft() {
+    if (_state.value.listening) {
+      voiceSteer.stop()
+      _state.update { it.copy(listening = false) }
+      return
+    }
+    val baseDraft = _state.value.draft
+    voiceErrorClearJob?.cancel()
+    _state.update { it.copy(listening = true, voiceError = null) }
     voiceSteer.start(
+      onPartial = { partial ->
+        _state.update { current ->
+          current.copy(draft = combineDraftWithTranscript(baseDraft, partial))
+        }
+      },
       onResult = { transcript ->
-        _state.update { it.copy(listening = false) }
-        viewModelScope.launch {
-          repository.steer(threadId, transcript)
-            .onSuccess {
-              _state.update {
-                it.copy(
-                  messages = it.messages + ChatBubble(
-                    id = "v-${it.messages.size}",
-                    role = "user",
-                    content = "Steer: $transcript"
-                  )
-                )
-              }
-            }
-            .onFailure { failure ->
-              _state.update { it.copy(error = "Steer failed: ${failure.message}") }
-            }
+        _state.update { current ->
+          current.copy(
+            listening = false,
+            voiceError = null,
+            draft = combineDraftWithTranscript(baseDraft, transcript)
+          )
         }
       },
       onFailure = { message ->
-        _state.update { it.copy(listening = false, error = message) }
+        reportVoiceError(message)
       }
     )
   }
 
   override fun onCleared() {
     super.onCleared()
+    voiceErrorClearJob?.cancel()
     voiceSteer.stop()
+  }
+
+  companion object {
+    private const val VOICE_ERROR_AUTO_DISMISS_MS = 4_500L
   }
 }

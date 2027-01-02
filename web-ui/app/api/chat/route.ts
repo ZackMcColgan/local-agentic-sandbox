@@ -46,6 +46,14 @@ import {
   type RunChatTurnDeps,
 } from "@/lib/chat/turnEngine";
 import { runPiChatTurn } from "@/lib/chat/piChatBridge";
+import {
+  StreamingToolCallFilter,
+  executeParsedBrowserToolCall,
+  extractBrowserLaneToolCalls,
+  formatToolPhaseDetail,
+  normalizeUsageForClient,
+} from "@/lib/chat/piToolCallBridge";
+import { cleanResidualToolTags } from "@/lib/toolParser";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
 
 const getLlmBaseUrl = () =>
@@ -627,8 +635,10 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
               turnAbortController.signal.addEventListener("abort", onTurnAbort, { once: true });
 
               let roundText = "";
+              let rawRoundText = "";
               let roundThinking = "";
               let steeredTexts: string[] = [];
+              const toolTagFilter = new StreamingToolCallFilter();
 
               // Poll for mid-turn steers (UI-A2 / CHAT-13) while the Pi round streams.
               const steerPoll =
@@ -673,17 +683,21 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                       });
                       void sendEvent({ type: "thinking", content: event.payload.text });
                     } else if (event.type === "token" && typeof event.payload.text === "string") {
-                      roundText += event.payload.text;
-                      accumulatedText += event.payload.text;
-                      streamSnapshot.maybeWrite(
-                        accumulatedText,
-                        accumulatedThinking || undefined,
-                        undefined,
-                        {
-                          thinkingSegments: buildSnapshotSegments(currentRound, roundThinking),
-                        }
-                      );
-                      void sendEvent({ type: "token", content: event.payload.text });
+                      rawRoundText += event.payload.text;
+                      const safeChunk = toolTagFilter.push(event.payload.text);
+                      if (safeChunk) {
+                        roundText += safeChunk;
+                        accumulatedText += safeChunk;
+                        streamSnapshot.maybeWrite(
+                          accumulatedText,
+                          accumulatedThinking || undefined,
+                          undefined,
+                          {
+                            thinkingSegments: buildSnapshotSegments(currentRound, roundThinking),
+                          }
+                        );
+                        void sendEvent({ type: "token", content: safeChunk });
+                      }
                     } else if (event.type === "error" && !roundAbortController.signal.aborted) {
                       const errText =
                         typeof event.payload.error === "string"
@@ -697,16 +711,30 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                       event.type === "approval" ||
                       event.type === "tool_start" ||
                       event.type === "tool_end" ||
-                      event.type === "tool_error" ||
-                      event.type === "usage"
+                      event.type === "tool_error"
                     ) {
                       void sendEvent(event as unknown as Record<string, unknown>);
+                    } else if (event.type === "usage") {
+                      const normalized = normalizeUsageForClient(
+                        event.payload as Record<string, unknown>
+                      );
+                      if (normalized) {
+                        void sendEvent({ type: "usage", payload: normalized });
+                      }
                     }
                   },
                 });
+                const flushedTail = toolTagFilter.flush();
+                if (flushedTail) {
+                  roundText += flushedTail;
+                  accumulatedText += flushedTail;
+                  void sendEvent({ type: "token", content: flushedTail });
+                }
                 finalRunId = result.runId;
                 finalResultStatus = result.status;
-                latestUsage = result.usage as unknown as Record<string, unknown>;
+                latestUsage = normalizeUsageForClient(
+                  result.usage as unknown as Record<string, unknown>
+                );
               } finally {
                 if (steerPoll) clearInterval(steerPoll);
                 turnAbortController.signal.removeEventListener("abort", onTurnAbort);
@@ -714,6 +742,59 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
 
               if (roundThinking.trim()) {
                 thinkingSegments.push({ round: currentRound, text: roundThinking });
+              }
+
+              // Execute any parsed browser-lane XML tool calls (e.g. fetch_webpage_markdown, search_web)
+              // instead of leaking raw <tool_call> markup as assistant text.
+              const extractedBrowserCalls = extractBrowserLaneToolCalls(rawRoundText);
+              if (
+                extractedBrowserCalls.calls.length > 0 &&
+                !turnAbortController.signal.aborted &&
+                currentRound < 5
+              ) {
+                const toolResultSummaries: string[] = [];
+                for (const call of extractedBrowserCalls.calls) {
+                  const detail = formatToolPhaseDetail(call.function.name, call.function.arguments);
+                  await sendEvent({
+                    type: "tool_start",
+                    payload: {
+                      tool: call.function.name,
+                      toolName: call.function.name,
+                      detail,
+                      args: call.function.arguments,
+                    },
+                  });
+                  const execResult = await executeParsedBrowserToolCall(call);
+                  await sendEvent({
+                    type: "tool_end",
+                    payload: {
+                      tool: execResult.toolName,
+                      toolName: execResult.toolName,
+                      detail: execResult.detail,
+                      ok: execResult.ok,
+                    },
+                  });
+                  toolResultSummaries.push(
+                    `[Tool Result: ${execResult.toolName} (${execResult.detail})]\n${execResult.output}`
+                  );
+                }
+                piMessages.push({
+                  role: "assistant",
+                  content:
+                    extractedBrowserCalls.cleanText ||
+                    `Executed ${extractedBrowserCalls.calls.map((c) => c.function.name).join(", ")}.`,
+                });
+                piMessages.push({
+                  role: "user",
+                  content: `${toolResultSummaries.join("\n\n")}\n\nRespond to the user concisely using the tool result above. Do not emit raw <tool_call> XML.`,
+                });
+                if (accumulatedText && !accumulatedText.endsWith("\n")) {
+                  accumulatedText += "\n\n";
+                  void sendEvent({ type: "token", content: "\n\n" });
+                }
+                currentRound += 1;
+                keepRunning = true;
+                continue;
               }
 
               // Also catch any steer that arrived right as the round completed.
@@ -746,7 +827,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
               }
             }
 
-            const finalContent = accumulatedText.trim();
+            const finalContent = cleanResidualToolTags(accumulatedText).trim();
             const thinkingDurationMs =
               thinkingStartMs !== null ? Math.max(0, Date.now() - thinkingStartMs) : undefined;
             const finalStatus =
