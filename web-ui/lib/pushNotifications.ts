@@ -3,11 +3,7 @@ import path from "node:path";
 import { atomicWriteFileSync } from "./fsAtomic";
 
 export type PushEventType =
-  | "approval"
-  | "needs_attention"
-  | "run_finished"
-  | "build_complete"
-  | "test";
+  "approval" | "needs_attention" | "run_finished" | "build_complete" | "test";
 
 export interface PushEventPayload {
   type: PushEventType;
@@ -127,8 +123,7 @@ export function redactPushEndpoint(endpoint: string): string {
       return `${parsed.origin}/`;
     }
     const last = segments[segments.length - 1];
-    const maskedLast =
-      last.length <= 4 ? "****" : `${last.slice(0, 4)}…${last.slice(-2)}`;
+    const maskedLast = last.length <= 4 ? "****" : `${last.slice(0, 4)}…${last.slice(-2)}`;
     const prefix = segments.slice(0, -1).join("/");
     return `${parsed.origin}/${prefix ? `${prefix}/` : ""}${maskedLast}`;
   } catch {
@@ -163,14 +158,13 @@ function readSubscriptionsFile(): PushSubscription[] {
       : Array.isArray(parsed?.subscriptions)
         ? parsed.subscriptions
         : [];
-    return list.filter(
-      (item: unknown): item is PushSubscription =>
-        Boolean(
-          item &&
-            typeof item === "object" &&
-            typeof (item as PushSubscription).endpoint === "string" &&
-            typeof (item as PushSubscription).token === "string"
-        )
+    return list.filter((item: unknown): item is PushSubscription =>
+      Boolean(
+        item &&
+        typeof item === "object" &&
+        typeof (item as PushSubscription).endpoint === "string" &&
+        typeof (item as PushSubscription).token === "string"
+      )
     );
   } catch {
     return [];
@@ -207,9 +201,7 @@ export function registerPushEndpoint(input: {
 
   const now = new Date().toISOString();
   const existing = readSubscriptionsFile();
-  const idx = existing.findIndex(
-    (item) => item.token === token || item.endpoint === validated.url
-  );
+  const idx = existing.findIndex((item) => item.token === token || item.endpoint === validated.url);
 
   const next: PushSubscription = {
     endpoint: validated.url,

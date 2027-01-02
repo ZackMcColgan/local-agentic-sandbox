@@ -47,7 +47,10 @@ describe("Local-First Push Notifications (UnifiedPush / ntfy)", () => {
     assert.equal(validatePushEndpointUrl("javascript:alert(1)").ok, false);
     assert.equal(validatePushEndpointUrl("http://169.254.169.254/latest/meta-data/").ok, false);
     assert.equal(validatePushEndpointUrl("http://169.254.170.2/v2/credentials").ok, false);
-    assert.equal(validatePushEndpointUrl("http://metadata.google.internal/computeMetadata/v1/").ok, false);
+    assert.equal(
+      validatePushEndpointUrl("http://metadata.google.internal/computeMetadata/v1/").ok,
+      false
+    );
     assert.equal(validatePushEndpointUrl("http://[fd00:ec2::254]/latest/").ok, false);
     assert.equal(validatePushEndpointUrl("not-a-url").ok, false);
   });

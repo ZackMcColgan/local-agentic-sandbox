@@ -124,9 +124,7 @@ function launchTaskExecution(activeThreadId: string, manifest: TaskManifest, thr
             type: "run_finished",
             threadId: activeThreadId,
             title: currentThread.title || "Task completed",
-            body: targetFile
-              ? `Task completed: ${targetFile}`
-              : "Task completed successfully!",
+            body: targetFile ? `Task completed: ${targetFile}` : "Task completed successfully!",
             status: "completed",
           }).catch(() => {});
         }
