@@ -247,6 +247,9 @@ private fun drawerNavIcon(label: String): ImageVector = when (label.lowercase())
   "morning" -> OperatorIcons.NavMorning
   "projects" -> OperatorIcons.NavProjects
   "workspace" -> OperatorIcons.NavWorkspace
+  "schedules" -> OperatorIcons.NavSchedules
+  "skills" -> OperatorIcons.NavSkills
+  "memory" -> OperatorIcons.NavMemory
   else -> OperatorIcons.NavSettings
 }
 

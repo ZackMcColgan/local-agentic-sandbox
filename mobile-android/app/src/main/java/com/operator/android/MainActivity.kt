@@ -55,6 +55,7 @@ import com.operator.android.ui.ApprovalUi
 import com.operator.android.ui.BoardScreen
 import com.operator.android.ui.ChatScreen
 import com.operator.android.ui.ChatViewModel
+import com.operator.android.ui.MemoryScreen
 import com.operator.android.ui.MorningScreen
 import com.operator.android.ui.OperatorDestination
 import com.operator.android.ui.OperatorDrawer
@@ -63,7 +64,9 @@ import com.operator.android.ui.OperatorTheme
 import com.operator.android.ui.PhasedChatContent
 import com.operator.android.ui.PhasedUiState
 import com.operator.android.ui.ProjectsScreen
+import com.operator.android.ui.SchedulesScreen
 import com.operator.android.ui.SettingsScreen
+import com.operator.android.ui.SkillsScreen
 import com.operator.android.ui.WorkspaceScreen
 import kotlinx.coroutines.launch
 
@@ -364,6 +367,9 @@ private fun OperatorShell(
       OperatorDestination.Morning -> MorningScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Projects -> ProjectsScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Workspace -> WorkspaceScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Schedules -> SchedulesScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Skills -> SkillsScreen(repository, openDrawer, contentPadding)
+      OperatorDestination.Memory -> MemoryScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Settings -> SettingsScreen(
         settings = settings,
         repository = repository,
