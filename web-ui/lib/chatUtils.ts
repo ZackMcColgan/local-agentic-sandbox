@@ -131,7 +131,10 @@ export function parseThinkingAndContent(raw: string): { thought?: string; conten
     .replace(/<((?:antml:)?(?:invoke|function))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<(?:antml:)?(?:invoke|function)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
     .replace(/<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi, "")
+    .replace(
+      /<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi,
+      ""
+    )
     .trim();
 
   const combinedThought = thoughts.join("\n\n").trim();

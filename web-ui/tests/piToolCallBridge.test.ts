@@ -63,7 +63,7 @@ test("StreamingToolCallFilter strips <invoke name=...> and <function_calls> acro
   const chunks = [
     "Let me look that up.\n<inv",
     'oke name="search_web">\n<parameter name="query">local weather</parameter>\n</in',
-    "voke>\n<function_calls><invoke name=\"fetch_webpage_markdown\"><parameter name=\"url\">example.com</parameter></invoke></function_calls>\nHere you go.",
+    'voke>\n<function_calls><invoke name="fetch_webpage_markdown"><parameter name="url">example.com</parameter></invoke></function_calls>\nHere you go.',
   ];
   let emitted = "";
   for (const chunk of chunks) {

@@ -71,9 +71,7 @@ describe("POST/GET /api/files 50 MB upload limit and image MIME support", () => 
       }
 
       // Security confinement remains enforced for image extensions
-      const traversalReq = new NextRequest(
-        "http://localhost:3000/api/files?path=../../secret.png"
-      );
+      const traversalReq = new NextRequest("http://localhost:3000/api/files?path=../../secret.png");
       const traversalRes = await GET(traversalReq);
       assert.equal(traversalRes.status, 403);
     } finally {

@@ -61,7 +61,11 @@ export function fileToBase64(file: File): Promise<string> {
               ctx.drawImage(img, 0, 0, width, height);
               const qualities = [0.85, 0.75, 0.65, 0.5];
               let compressed = canvas.toDataURL("image/jpeg", qualities[0]);
-              for (let i = 1; i < qualities.length && compressed.length > TARGET_MAX_DATA_URL_CHARS; i++) {
+              for (
+                let i = 1;
+                i < qualities.length && compressed.length > TARGET_MAX_DATA_URL_CHARS;
+                i++
+              ) {
                 compressed = canvas.toDataURL("image/jpeg", qualities[i]);
               }
               resolve(compressed);

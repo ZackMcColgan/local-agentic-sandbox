@@ -217,11 +217,17 @@ export function cleanResidualToolTags(content: string): string {
     .replace(/<tool_call\b[^>]*>[\s\S]*$/gi, "")
     .replace(/<(antml:)?function_calls\b[^>]*>[\s\S]*?<\/\1function_calls>/gi, "")
     .replace(/<(?:antml:)?function_calls\b[^>]*>[\s\S]*$/gi, "")
-    .replace(/<\|im_start\|>function_calls>[\s\S]*?(?:<\/(?:antml:)?(?:function_calls|invoke)>|$)/gi, "")
+    .replace(
+      /<\|im_start\|>function_calls>[\s\S]*?(?:<\/(?:antml:)?(?:function_calls|invoke)>|$)/gi,
+      ""
+    )
     .replace(/<((?:antml:)?(?:invoke|function))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<(?:antml:)?(?:invoke|function)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
     .replace(/<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<(?:antml:)?(?:parameter|param|arg)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
-    .replace(/<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi, "")
+    .replace(
+      /<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi,
+      ""
+    )
     .trim();
 }
