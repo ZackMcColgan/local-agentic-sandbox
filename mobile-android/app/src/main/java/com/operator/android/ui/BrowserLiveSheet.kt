@@ -1,0 +1,618 @@
+package com.operator.android.ui
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.operator.android.data.BrowserLiveAction
+import com.operator.android.data.BrowserLiveUiState
+import com.operator.android.data.BrowserSessionState
+import com.operator.android.data.formatBrowserActionSummary
+import com.operator.android.data.formatCompactUrl
+
+/**
+ * Compact dock pill mounted above the composer whenever the thread's browser session
+ * is acting, in owner takeover, paused for handoff, or has pending browser_* approvals.
+ */
+@Composable
+internal fun BrowserDockPill(
+  liveState: BrowserLiveUiState,
+  pendingBrowserApprovals: Int,
+  onOpen: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val hasPending = pendingBrowserApprovals > 0
+  val isTakeover = liveState.takeoverActive || liveState.sessionState == BrowserSessionState.OWNER_TAKEOVER
+  val isPausedHandoff = !isTakeover && (liveState.handoff != null || liveState.sessionState == BrowserSessionState.HANDOFF)
+  val host = remember(liveState.url, liveState.handoff?.url) {
+    formatCompactUrl(liveState.url.ifBlank { liveState.handoff?.url }).host
+  }
+
+  val statusText = when {
+    hasPending -> if (host.isNotEmpty()) "Needs your call · $host" else "Needs your call · paused"
+    isTakeover -> if (host.isNotEmpty()) "You're in control · $host" else "You're in control"
+    isPausedHandoff -> if (liveState.privacyBlurred) "Credential handoff · paused" else "Paused for you"
+    else -> if (host.isNotEmpty()) "Browsing · $host" else "Browsing…"
+  }
+  val isWarning = hasPending || isPausedHandoff
+  val dotColor = if (isWarning) OperatorPalette.Warn else OperatorPalette.Accent
+  val borderColor = if (isWarning) OperatorPalette.WarnBorder else OperatorPalette.AccentBorder
+
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = OperatorPalette.Surface,
+    border = BorderStroke(1.dp, borderColor),
+    modifier = modifier
+      .fillMaxWidth()
+      .defaultMinSize(minHeight = 48.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .clickable(onClick = onOpen)
+      .semantics { contentDescription = "Open browser live view: $statusText" }
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Box(
+        modifier = Modifier
+          .size(8.dp)
+          .clip(CircleShape)
+          .background(dotColor)
+      )
+      Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        color = OperatorPalette.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f)
+      )
+      if (hasPending) {
+        Surface(
+          shape = CircleShape,
+          color = OperatorPalette.Warn
+        ) {
+          Text(
+            text = pendingBrowserApprovals.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = OperatorPalette.Background,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+          )
+        }
+      }
+      Text(
+        text = "Open ›",
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = OperatorPalette.Accent
+      )
+    }
+  }
+}
+
+/**
+ * Full-height Material3 modal bottom sheet hosting [BrowserLiveSheetContent].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserLiveModalSheet(
+  liveState: BrowserLiveUiState,
+  browserApprovals: List<ApprovalUi>,
+  onDismiss: () -> Unit,
+  onReconnect: () -> Unit,
+  onStartTakeover: () -> Unit,
+  onEndTakeover: () -> Unit,
+  onTogglePrivacy: () -> Unit,
+  onApprove: (ApprovalUi) -> Unit,
+  onReject: (ApprovalUi) -> Unit
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(
+    onDismissRequest = onDismiss,
+    sheetState = sheetState,
+    containerColor = OperatorPalette.Surface,
+    contentColor = OperatorPalette.TextPrimary
+  ) {
+    BrowserLiveSheetContent(
+      liveState = liveState,
+      browserApprovals = browserApprovals,
+      onReconnect = onReconnect,
+      onStartTakeover = onStartTakeover,
+      onEndTakeover = onEndTakeover,
+      onTogglePrivacy = onTogglePrivacy,
+      onApprove = onApprove,
+      onReject = onReject,
+      onClose = onDismiss
+    )
+  }
+}
+
+/**
+ * Stateless OLED dark Browser Live View content (reused by both the live ModalBottomSheet
+ * and Roborazzi screenshot tests).
+ */
+@Composable
+internal fun BrowserLiveSheetContent(
+  liveState: BrowserLiveUiState,
+  browserApprovals: List<ApprovalUi>,
+  onReconnect: () -> Unit,
+  onStartTakeover: () -> Unit,
+  onEndTakeover: () -> Unit,
+  onTogglePrivacy: () -> Unit,
+  onApprove: (ApprovalUi) -> Unit,
+  onReject: (ApprovalUi) -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val hasPendingApproval = browserApprovals.isNotEmpty()
+  val isTakeover = liveState.takeoverActive || liveState.sessionState == BrowserSessionState.OWNER_TAKEOVER
+  val isHandoff = !isTakeover && (liveState.handoff != null || liveState.sessionState == BrowserSessionState.HANDOFF)
+
+  val (statusTitle, dotColor, badgeLabel) = when {
+    !liveState.error.isNullOrBlank() -> Triple("Connection interrupted", OperatorPalette.Danger, "ERROR")
+    isTakeover -> Triple("Owner takeover", OperatorPalette.Accent, "LIVE")
+    isHandoff -> Triple(
+      if (liveState.privacyBlurred) "Credential handoff" else "Handoff paused",
+      OperatorPalette.Warn,
+      "PAUSED"
+    )
+    hasPendingApproval || liveState.sessionState == BrowserSessionState.WAITING_APPROVAL ->
+      Triple("Waiting approval", OperatorPalette.Warn, "PAUSED")
+    liveState.sessionState == BrowserSessionState.AGENT_ACTING || liveState.sessionActive ->
+      Triple("Agent acting", OperatorPalette.Accent, "LIVE")
+    else -> Triple("Browser idle", OperatorPalette.TextSecondary, null)
+  }
+
+  val compactUrl = remember(liveState.url, liveState.handoff?.url) {
+    formatCompactUrl(liveState.url.ifBlank { liveState.handoff?.url })
+  }
+
+  val frameBitmap = remember(liveState.frameBytes, liveState.frameSeq) {
+    liveState.frameBytes
+      ?.takeIf { it.isNotEmpty() }
+      ?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+  }
+
+  val aspectRatio = remember(liveState.viewportWidth, liveState.viewportHeight) {
+    val w = liveState.viewportWidth.coerceAtLeast(1).toFloat()
+    val h = liveState.viewportHeight.coerceAtLeast(1).toFloat()
+    (w / h).coerceIn(0.6f, 2.2f)
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .background(OperatorPalette.Surface)
+      .verticalScroll(rememberScrollState())
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp)
+  ) {
+    // Header row: status dot + title + reconnect + close
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Box(
+        modifier = Modifier
+          .size(10.dp)
+          .clip(CircleShape)
+          .background(dotColor)
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = statusTitle,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = OperatorPalette.TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+        if (liveState.title.isNotBlank()) {
+          Text(
+            text = liveState.title,
+            style = MaterialTheme.typography.labelSmall,
+            color = OperatorPalette.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+        }
+      }
+      TextButton(onClick = onReconnect) {
+        Text("Retry", color = OperatorPalette.TextSecondary)
+      }
+      TextButton(onClick = onClose) {
+        Text("Done", color = OperatorPalette.Accent, fontWeight = FontWeight.SemiBold)
+      }
+    }
+
+    // Compact URL bar
+    if (compactUrl.display.isNotEmpty()) {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = OperatorPalette.Background,
+        border = BorderStroke(1.dp, OperatorPalette.Hairline),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Text(
+            text = if (compactUrl.isHttps) "HTTPS" else "HTTP",
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = if (compactUrl.isHttps) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+            fontSize = 10.sp
+          )
+          Text(
+            text = compactUrl.display,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            color = OperatorPalette.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
+          if (badgeLabel != null) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = dotColor.copy(alpha = 0.18f),
+              border = BorderStroke(1.dp, dotColor.copy(alpha = 0.5f))
+            ) {
+              Text(
+                text = badgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = dotColor,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Live JPEG Viewport Frame
+    Surface(
+      shape = RoundedCornerShape(14.dp),
+      color = OperatorPalette.Background,
+      border = BorderStroke(
+        width = 1.dp,
+        color = if (isTakeover) OperatorPalette.Accent else OperatorPalette.Hairline
+      ),
+      modifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(aspectRatio)
+    ) {
+      Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+      ) {
+        when {
+          liveState.privacyBlurred -> {
+            Column(
+              modifier = Modifier.padding(20.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Text(
+                text = "Privacy shield active",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = OperatorPalette.Warn
+              )
+              Text(
+                text = liveState.privacyReason
+                  ?: "Frame paused and blurred for credential entry.",
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextSecondary
+              )
+              OutlinedButton(
+                onClick = onTogglePrivacy,
+                enabled = !liveState.busyAction
+              ) {
+                Text("Resume frame preview")
+              }
+            }
+          }
+          frameBitmap != null -> {
+            Image(
+              bitmap = frameBitmap,
+              contentDescription = "Live Chromium browser viewport",
+              contentScale = ContentScale.Fit,
+              modifier = Modifier.fillMaxSize()
+            )
+          }
+          liveState.connecting -> {
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              CircularProgressIndicator(
+                color = OperatorPalette.Accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(24.dp)
+              )
+              Text(
+                text = "Connecting to live browser…",
+                style = MaterialTheme.typography.bodySmall,
+                color = OperatorPalette.TextSecondary
+              )
+            }
+          }
+          !liveState.error.isNullOrBlank() -> {
+            Column(
+              modifier = Modifier.padding(16.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Text(
+                text = liveState.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+              )
+              OutlinedButton(onClick = onReconnect) {
+                Text("Reconnect")
+              }
+            }
+          }
+          else -> {
+            Text(
+              text = if (liveState.sessionActive) "Waiting for next frame…" else "No active browser session for this thread.",
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary
+            )
+          }
+        }
+      }
+    }
+
+    // Primary Takeover & Privacy Controls
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      if (isTakeover || isHandoff) {
+        Button(
+          onClick = onEndTakeover,
+          enabled = !liveState.busyAction,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Accent,
+            contentColor = OperatorPalette.OnAccent
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 46.dp)
+        ) {
+          Text(
+            text = if (liveState.busyAction) "Resuming…" else "Resume agent",
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+      } else {
+        Button(
+          onClick = onStartTakeover,
+          enabled = !liveState.busyAction,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Accent,
+            contentColor = OperatorPalette.OnAccent
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .defaultMinSize(minHeight = 46.dp)
+        ) {
+          Text(
+            text = if (liveState.busyAction) "Starting…" else "Take over",
+            fontWeight = FontWeight.SemiBold
+          )
+        }
+      }
+      OutlinedButton(
+        onClick = onTogglePrivacy,
+        enabled = !liveState.busyAction,
+        border = BorderStroke(1.dp, OperatorPalette.Hairline),
+        modifier = Modifier.defaultMinSize(minHeight = 46.dp)
+      ) {
+        Text(
+          text = if (liveState.privacyBlurred) "Unblur" else "Blur",
+          color = OperatorPalette.TextPrimary
+        )
+      }
+    }
+
+    // Pending browser_* approvals inline
+    if (browserApprovals.isNotEmpty()) {
+      HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "PENDING BROWSER APPROVALS",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          color = OperatorPalette.Warn
+        )
+        browserApprovals.forEach { approval ->
+          BrowserInlineApprovalCard(
+            approval = approval,
+            onApprove = { onApprove(approval) },
+            onReject = { onReject(approval) }
+          )
+        }
+      }
+    }
+
+    // Quiet recent browser actions feed
+    val visibleActions = liveState.recentActions.takeLast(5).reversed()
+    if (visibleActions.isNotEmpty()) {
+      HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "RECENT ACTIONS",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Bold,
+          color = OperatorPalette.TextSecondary
+        )
+        visibleActions.forEach { action ->
+          BrowserActionRow(action = action)
+        }
+      }
+    }
+
+    Spacer(Modifier.height(8.dp))
+  }
+}
+
+@Composable
+private fun BrowserInlineApprovalCard(
+  approval: ApprovalUi,
+  onApprove: () -> Unit,
+  onReject: () -> Unit
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = OperatorPalette.WarnSurface,
+    border = BorderStroke(1.dp, OperatorPalette.WarnBorder),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(
+      modifier = Modifier.padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = approval.tool,
+          style = MaterialTheme.typography.labelMedium,
+          fontFamily = FontFamily.Monospace,
+          fontWeight = FontWeight.Bold,
+          color = OperatorPalette.Warn,
+          modifier = Modifier.weight(1f)
+        )
+        approval.targetDomain?.let { domain ->
+          Text(
+            text = domain,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = OperatorPalette.TextSecondary
+          )
+        }
+      }
+      if (approval.riskReason.isNotBlank()) {
+        Text(
+          text = approval.riskReason,
+          style = MaterialTheme.typography.bodySmall,
+          color = OperatorPalette.TextPrimary
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        Button(
+          onClick = onApprove,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Accent,
+            contentColor = OperatorPalette.OnAccent
+          ),
+          modifier = Modifier.weight(1f)
+        ) {
+          Text("Approve", fontWeight = FontWeight.SemiBold)
+        }
+        OutlinedButton(
+          onClick = onReject,
+          border = BorderStroke(1.dp, OperatorPalette.Danger),
+          modifier = Modifier.weight(1f)
+        ) {
+          Text("Deny", color = OperatorPalette.Danger)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun BrowserActionRow(action: BrowserLiveAction) {
+  val summary = remember(action) { formatBrowserActionSummary(action) }
+  val outcomeColor = when (action.outcome?.lowercase()) {
+    "error", "blocked" -> OperatorPalette.Danger
+    else -> OperatorPalette.TextSecondary
+  }
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(vertical = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    Box(
+      modifier = Modifier
+        .size(6.dp)
+        .clip(CircleShape)
+        .background(if (action.outcome == "error" || action.outcome == "blocked") OperatorPalette.Danger else OperatorPalette.Accent)
+    )
+    Text(
+      text = summary,
+      style = MaterialTheme.typography.bodySmall,
+      fontFamily = FontFamily.Monospace,
+      color = outcomeColor,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f)
+    )
+  }
+}

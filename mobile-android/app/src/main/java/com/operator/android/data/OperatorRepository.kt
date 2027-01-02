@@ -26,6 +26,7 @@ sealed class ChatEvent {
   ) : ChatEvent()
   data class ModelInfo(val model: String) : ChatEvent()
   data class ApprovalRequired(val approval: Approval) : ChatEvent()
+  data class BrowserHandoffEvent(val handoff: BrowserHandoff) : ChatEvent()
   /** [prUrl] is set when the server publishes a pull-request link with the done event. */
   data class Done(
     val content: String,
@@ -89,6 +90,21 @@ internal fun parseChatSseEvent(rawJson: String): ChatEvent? {
           )
         )
       } else null
+    }
+    "browser_handoff" -> {
+      val handoff = event.optJSONObject("handoff") ?: event.optJSONObject("payload") ?: event
+      val code = handoff.optString("code").ifBlank { "OWNER_TAKEOVER" }
+      val id = handoff.optString("id").ifBlank { "handoff-${System.currentTimeMillis()}" }
+      ChatEvent.BrowserHandoffEvent(
+        BrowserHandoff(
+          id = id,
+          code = code,
+          reason = handoff.optString("reason"),
+          url = handoff.optString("url").ifBlank { null },
+          title = handoff.optString("title").ifBlank { null },
+          headed = handoff.optBoolean("headed", true)
+        )
+      )
     }
     "done" -> {
       val prUrl = event.optString("prUrl").ifEmpty { null }
@@ -1070,6 +1086,9 @@ class OperatorRepository(private val settings: OperatorSettings) {
 
   /** Returns the configured server base URL. */
   fun baseUrl(): String = settings.baseUrl
+
+  /** Creates an authenticated [BrowserLiveClient] backed by the same [OperatorSettings]. */
+  fun browserLiveClient(): BrowserLiveClient = BrowserLiveClient(settings)
 
   private fun connect(method: String, path: String): HttpURLConnection {
     val url = URI(settings.baseUrl + path).toURL()

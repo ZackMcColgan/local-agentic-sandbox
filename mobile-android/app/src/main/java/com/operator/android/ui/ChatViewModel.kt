@@ -6,6 +6,11 @@ import com.operator.android.Notifications
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
+import com.operator.android.data.BrowserControlResult
+import com.operator.android.data.BrowserLiveClient
+import com.operator.android.data.BrowserLiveEvent
+import com.operator.android.data.BrowserLiveUiState
+import com.operator.android.data.BrowserSessionState
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
@@ -103,6 +108,8 @@ data class ChatUiState(
   val browserMessage: String? = null,
   val browserActive: Boolean = false,
   val browserHandoffId: String? = null,
+  /** Phase 2: live browser screencast & takeover modal state. */
+  val browserLive: BrowserLiveUiState = BrowserLiveUiState(),
   /** True when the active thread is an ephemeral temp-* session. */
   val isTemporary: Boolean = false,
   /** Uploaded attachment paths queued for the next message. */
@@ -262,6 +269,16 @@ internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiStat
     }
   }
   is ChatEvent.ToolStart -> {
+    val nextBrowserLive = if (event.tool.startsWith("browser_")) {
+      current.browserLive.copy(
+        sessionActive = true,
+        sessionState = if (current.browserLive.takeoverActive) {
+          BrowserSessionState.OWNER_TAKEOVER
+        } else {
+          BrowserSessionState.AGENT_ACTING
+        }
+      )
+    } else current.browserLive
     val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
     if (pendingIdx >= 0) {
       val messages = current.messages.toMutableList()
@@ -269,10 +286,11 @@ internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiStat
       messages[pendingIdx] = prev.copy(
         toolPhases = upsertToolPhase(prev.toolPhases, event.tool, event.detail, done = false)
       )
-      current.copy(messages = messages)
+      current.copy(messages = messages, browserLive = nextBrowserLive)
     } else {
       current.copy(
-        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = false)
+        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = false),
+        browserLive = nextBrowserLive
       )
     }
   }
@@ -312,6 +330,27 @@ internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiStat
         approval.tool,
         approval.riskReason,
         approval.targetDomain
+      )
+    )
+  }
+  is ChatEvent.BrowserHandoffEvent -> {
+    val handoff = event.handoff
+    val isCredBlur = handoff.code == "CREDENTIAL_FIELD_BLOCKED" || handoff.code == "LOGIN_REQUIRED"
+    val isTakeover = handoff.code == "OWNER_TAKEOVER"
+    current.copy(
+      browserActive = isTakeover || current.browserActive,
+      browserHandoffId = handoff.id.ifBlank { current.browserHandoffId },
+      browserMessage = handoff.reason.ifBlank { current.browserMessage },
+      browserLive = current.browserLive.copy(
+        sessionActive = true,
+        handoff = handoff,
+        takeoverActive = isTakeover || current.browserLive.takeoverActive,
+        sessionState = if (isTakeover) BrowserSessionState.OWNER_TAKEOVER else BrowserSessionState.HANDOFF,
+        privacyBlurred = if (isCredBlur) true else current.browserLive.privacyBlurred,
+        privacyReason = if (isCredBlur) handoff.reason.ifBlank { "Credential field focused — frame blurred." } else current.browserLive.privacyReason,
+        frameBytes = if (isCredBlur) null else current.browserLive.frameBytes,
+        url = handoff.url?.takeIf { it.isNotBlank() } ?: current.browserLive.url,
+        title = handoff.title?.takeIf { it.isNotBlank() } ?: current.browserLive.title
       )
     )
   }
@@ -367,6 +406,8 @@ class ChatViewModel(
 
   private var hasOpenedThread: Boolean = false
   private var voiceErrorClearJob: Job? = null
+  private var browserLiveStreamJob: Job? = null
+  private val browserLiveClient: BrowserLiveClient by lazy { repository.browserLiveClient() }
   private var liveThreadSyncJob: Job? = null
   private var lastThreadEtag: String? = null
 
@@ -413,6 +454,8 @@ class ChatViewModel(
     if (id.isBlank() || (id == threadId && hasOpenedThread)) return
     hasOpenedThread = true
     threadId = id
+    browserLiveStreamJob?.cancel()
+    browserLiveStreamJob = null
     lastThreadEtag = null
     val savedModel = threadPrefs.getThreadModel(id)
     val savedEffort = threadPrefs.getThreadReasoningEffort(id)
@@ -429,6 +472,10 @@ class ChatViewModel(
         compaction = null,
         compactResult = null,
         compacting = false,
+        browserActive = false,
+        browserMessage = null,
+        browserHandoffId = null,
+        browserLive = BrowserLiveUiState(),
         error = null,
         busy = false,
         isTemporary = id.startsWith("temp-"),
@@ -486,6 +533,8 @@ class ChatViewModel(
   fun startNewChat() {
     hasOpenedThread = true
     threadId = "thread-operator-android-${UUID.randomUUID()}"
+    browserLiveStreamJob?.cancel()
+    browserLiveStreamJob = null
     lastThreadEtag = null
     _state.update {
       it.copy(
@@ -499,6 +548,10 @@ class ChatViewModel(
         compaction = null,
         compactResult = null,
         compacting = false,
+        browserActive = false,
+        browserMessage = null,
+        browserHandoffId = null,
+        browserLive = BrowserLiveUiState(),
         approvals = emptyList(),
         attachedFiles = emptyList(),
         attachments = emptyList(),
@@ -513,6 +566,8 @@ class ChatViewModel(
   fun startTemporaryChat() {
     hasOpenedThread = true
     threadId = "temp-operator-android-${UUID.randomUUID()}"
+    browserLiveStreamJob?.cancel()
+    browserLiveStreamJob = null
     lastThreadEtag = null
     _state.update {
       it.copy(
@@ -526,6 +581,10 @@ class ChatViewModel(
         compaction = null,
         compactResult = null,
         compacting = false,
+        browserActive = false,
+        browserMessage = null,
+        browserHandoffId = null,
+        browserLive = BrowserLiveUiState(),
         approvals = emptyList(),
         attachedFiles = emptyList(),
         attachments = emptyList(),
@@ -980,6 +1039,224 @@ class ChatViewModel(
     )
   }
 
+  /** Opens the Browser Live View sheet and starts the SSE frame stream for the active thread. */
+  fun openBrowserLive() {
+    _state.update { current ->
+      current.copy(
+        browserLive = current.browserLive.copy(
+          sheetOpen = true,
+          connecting = true,
+          error = null
+        )
+      )
+    }
+    startBrowserLiveStream()
+  }
+
+  /** Closes the Browser Live View sheet and stops the SSE stream so no frames stream in background. */
+  fun closeBrowserLive() {
+    browserLiveStreamJob?.cancel()
+    browserLiveStreamJob = null
+    _state.update { current ->
+      current.copy(
+        browserLive = current.browserLive.copy(
+          sheetOpen = false,
+          connecting = false,
+          frameBytes = null
+        )
+      )
+    }
+  }
+
+  /** Reconnects the Browser Live View SSE stream. */
+  fun reconnectBrowserLive() {
+    _state.update { current ->
+      current.copy(
+        browserLive = current.browserLive.copy(
+          connecting = true,
+          error = null
+        )
+      )
+    }
+    startBrowserLiveStream()
+  }
+
+  private fun startBrowserLiveStream() {
+    browserLiveStreamJob?.cancel()
+    val activeThread = threadId
+    browserLiveStreamJob = viewModelScope.launch {
+      browserLiveClient.streamLive(activeThread).collect { event ->
+        if (threadId != activeThread) return@collect
+        _state.update { current ->
+          val live = current.browserLive
+          val nextLive = when (event) {
+            is BrowserLiveEvent.StateUpdate -> {
+              val blurred = event.privacyBlurred ?: live.privacyBlurred
+              val active = event.sessionActive ?: live.sessionActive
+              live.copy(
+                connecting = false,
+                sessionActive = active,
+                sessionState = event.sessionState ?: live.sessionState,
+                takeoverActive = event.takeoverActive ?: live.takeoverActive,
+                privacyBlurred = blurred,
+                privacyReason = when {
+                  event.privacyReason != null -> event.privacyReason
+                  event.privacyBlurred == false -> null
+                  else -> live.privacyReason
+                },
+                frameBytes = if (blurred || !active) null else live.frameBytes,
+                url = event.url ?: live.url,
+                title = event.title ?: live.title,
+                viewportWidth = event.viewportWidth ?: live.viewportWidth,
+                viewportHeight = event.viewportHeight ?: live.viewportHeight,
+                recentActions = event.recentActions?.takeLast(30) ?: live.recentActions,
+                error = event.error
+              )
+            }
+            is BrowserLiveEvent.Frame -> {
+              val frame = event.frame
+              live.copy(
+                connecting = false,
+                sessionActive = true,
+                sessionState = event.sessionState ?: live.sessionState,
+                privacyBlurred = frame.privacyBlurred,
+                frameBytes = if (frame.privacyBlurred || frame.jpegBytes.isEmpty()) null else frame.jpegBytes,
+                frameSeq = frame.seq,
+                url = frame.url.ifBlank { live.url },
+                title = frame.title.ifBlank { live.title },
+                viewportWidth = frame.viewportWidth,
+                viewportHeight = frame.viewportHeight,
+                error = null
+              )
+            }
+            is BrowserLiveEvent.Action -> {
+              live.copy(recentActions = (live.recentActions + event.item).takeLast(30))
+            }
+            is BrowserLiveEvent.Error -> {
+              live.copy(connecting = false, error = event.message)
+            }
+          }
+          current.copy(browserLive = nextLive)
+        }
+      }
+    }
+  }
+
+  /** Starts interactive Owner Takeover via POST /api/host/browser/live/control. */
+  fun startBrowserTakeover() {
+    if (_state.value.browserLive.busyAction) return
+    val activeThread = threadId
+    _state.update { it.copy(browserLive = it.browserLive.copy(busyAction = true, error = null)) }
+    viewModelScope.launch {
+      when (val result = browserLiveClient.control(activeThread, action = "start_takeover")) {
+        is BrowserControlResult.Success -> {
+          _state.update { current ->
+            if (threadId != activeThread) return@update current
+            current.copy(
+              browserActive = true,
+              browserHandoffId = result.handoff?.id ?: current.browserHandoffId,
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                sessionActive = true,
+                takeoverActive = true,
+                sessionState = BrowserSessionState.OWNER_TAKEOVER,
+                handoff = result.handoff ?: current.browserLive.handoff,
+                error = null
+              )
+            )
+          }
+        }
+        is BrowserControlResult.Failure -> {
+          _state.update { current ->
+            current.copy(
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                error = result.message
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  /** Ends Owner Takeover / Handoff and resumes the agent via POST /api/host/browser/live/control. */
+  fun endBrowserTakeover() {
+    if (_state.value.browserLive.busyAction) return
+    val activeThread = threadId
+    val handoffId = _state.value.browserLive.handoff?.id ?: _state.value.browserHandoffId
+    _state.update { it.copy(browserLive = it.browserLive.copy(busyAction = true, error = null)) }
+    viewModelScope.launch {
+      when (val result = browserLiveClient.control(activeThread, action = "end_takeover", handoffId = handoffId)) {
+        is BrowserControlResult.Success -> {
+          _state.update { current ->
+            if (threadId != activeThread) return@update current
+            current.copy(
+              browserActive = false,
+              browserHandoffId = null,
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                takeoverActive = false,
+                privacyBlurred = false,
+                privacyReason = null,
+                handoff = null,
+                sessionState = result.sessionState ?: BrowserSessionState.AGENT_ACTING,
+                error = null
+              )
+            )
+          }
+        }
+        is BrowserControlResult.Failure -> {
+          _state.update { current ->
+            current.copy(
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                error = result.message
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
+  /** Toggles server-side privacy blur on the live screencast via POST /api/host/browser/live/control. */
+  fun toggleBrowserPrivacy() {
+    if (_state.value.browserLive.busyAction) return
+    val activeThread = threadId
+    val nextPaused = !_state.value.browserLive.privacyBlurred
+    val reason = if (nextPaused) "Frame paused and blurred by owner for credential entry." else null
+    _state.update { it.copy(browserLive = it.browserLive.copy(busyAction = true, error = null)) }
+    viewModelScope.launch {
+      when (val result = browserLiveClient.control(activeThread, action = "privacy", paused = nextPaused, reason = reason)) {
+        is BrowserControlResult.Success -> {
+          _state.update { current ->
+            if (threadId != activeThread) return@update current
+            current.copy(
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                privacyBlurred = nextPaused,
+                privacyReason = reason,
+                frameBytes = if (nextPaused) null else current.browserLive.frameBytes,
+                error = null
+              )
+            )
+          }
+        }
+        is BrowserControlResult.Failure -> {
+          _state.update { current ->
+            current.copy(
+              browserLive = current.browserLive.copy(
+                busyAction = false,
+                error = result.message
+              )
+            )
+          }
+        }
+      }
+    }
+  }
+
   /**
    * Starts ETag-conditional live polling of the currently open thread so changes
    * made from desktop/web-ui or background builder tasks appear without flicker.
@@ -1036,6 +1313,7 @@ class ChatViewModel(
 
   override fun onCleared() {
     super.onCleared()
+    browserLiveStreamJob?.cancel()
     voiceErrorClearJob?.cancel()
     liveThreadSyncJob?.cancel()
     voiceSteer.stop()

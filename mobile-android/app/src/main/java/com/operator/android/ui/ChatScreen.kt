@@ -46,12 +46,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.operator.android.data.BrowserLiveUiState
 import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
 import com.operator.android.data.EngineStatus
 import com.operator.android.data.ModelOption
 import com.operator.android.data.TokenEconomics
+import com.operator.android.data.shouldShowBrowserDockPill
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -155,6 +157,7 @@ data class PhasedUiState(
   val error: String? = null,
   val browserActive: Boolean = false,
   val browserMessage: String? = null,
+  val browserLive: BrowserLiveUiState = BrowserLiveUiState(),
   val isTemporary: Boolean = false,
   val attachedFiles: List<String> = emptyList(),
   val attachments: List<ChatAttachment> = emptyList(),
@@ -195,6 +198,7 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     error = state.error,
     browserActive = state.browserActive,
     browserMessage = state.browserMessage,
+    browserLive = state.browserLive,
     isTemporary = state.isTemporary,
     attachedFiles = state.attachedFiles,
     attachments = state.attachments,
@@ -247,6 +251,12 @@ fun PhasedChatContent(
   onOpenDrawer: () -> Unit = {},
   onBrowserTakeover: () -> Unit = {},
   onBrowserResume: () -> Unit = {},
+  onOpenBrowserLive: () -> Unit = {},
+  onCloseBrowserLive: () -> Unit = {},
+  onReconnectBrowserLive: () -> Unit = {},
+  onStartBrowserLiveTakeover: () -> Unit = {},
+  onEndBrowserLiveTakeover: () -> Unit = {},
+  onToggleBrowserPrivacy: () -> Unit = {},
   onInstallUpdate: () -> Unit = {},
   onDraftChange: ((String) -> Unit)? = null,
   onDismissError: () -> Unit = {},
@@ -460,8 +470,26 @@ fun PhasedChatContent(
       }
     }
 
-    // Browser takeover live control bar.
-    if (state.browserActive || !state.browserMessage.isNullOrBlank()) {
+    if (state.browserLive.sheetOpen) {
+      val browserApprovals = state.approvals.filter { it.tool.startsWith("browser_") }
+      BrowserLiveModalSheet(
+        liveState = state.browserLive,
+        browserApprovals = browserApprovals,
+        onDismiss = onCloseBrowserLive,
+        onReconnect = onReconnectBrowserLive,
+        onStartTakeover = onStartBrowserLiveTakeover,
+        onEndTakeover = onEndBrowserLiveTakeover,
+        onTogglePrivacy = onToggleBrowserPrivacy,
+        onApprove = onApprove,
+        onReject = onDeny
+      )
+    }
+
+    // Browser takeover live control bar (legacy fallback when live sheet isn't active).
+    val pendingBrowserApprovalCount = state.approvals.count { it.tool.startsWith("browser_") }
+    if (!shouldShowBrowserDockPill(state.browserLive, pendingBrowserApprovalCount) &&
+      (state.browserActive || !state.browserMessage.isNullOrBlank())
+    ) {
       Surface(
         shape = RoundedCornerShape(12.dp),
         color = OperatorPalette.Surface,
@@ -746,6 +774,16 @@ fun PhasedChatContent(
       }
     }
 
+    // Phase 2: Browser Dock Pill mounted above the composer when browser is live/takeover/handoff/approval.
+    if (shouldShowBrowserDockPill(state.browserLive, pendingBrowserApprovalCount)) {
+      BrowserDockPill(
+        liveState = state.browserLive,
+        pendingBrowserApprovals = pendingBrowserApprovalCount,
+        onOpen = onOpenBrowserLive,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+      )
+    }
+
     // Composer bottom bar per mocks: + attach left, growing multiline draft, mic icon, emerald send arrow right.
     Surface(
       shape = RoundedCornerShape(26.dp),
@@ -885,6 +923,12 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       onOpenDrawer = onOpenDrawer,
       onBrowserTakeover = viewModel::takeOverBrowser,
       onBrowserResume = viewModel::resumeBrowser,
+      onOpenBrowserLive = viewModel::openBrowserLive,
+      onCloseBrowserLive = viewModel::closeBrowserLive,
+      onReconnectBrowserLive = viewModel::reconnectBrowserLive,
+      onStartBrowserLiveTakeover = viewModel::startBrowserTakeover,
+      onEndBrowserLiveTakeover = viewModel::endBrowserTakeover,
+      onToggleBrowserPrivacy = viewModel::toggleBrowserPrivacy,
       onInstallUpdate = viewModel::installUpdate,
       onDraftChange = viewModel::updateDraft,
       onDismissError = viewModel::dismissError,
