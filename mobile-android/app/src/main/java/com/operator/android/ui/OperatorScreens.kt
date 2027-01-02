@@ -50,7 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.operator.android.BuildConfig
-import com.operator.android.data.BoardItem
 import com.operator.android.data.HostSettingsSummary
 import com.operator.android.data.MorningSummary
 import com.operator.android.data.OperatorRepository
@@ -100,99 +99,6 @@ private fun ScreenHeader(
       }
     }
   }
-}
-
-/** Stateless Board UI used by [BoardScreen] and Roborazzi screenshot tests. */
-@Composable
-fun BoardScreenContent(
-  items: List<BoardItem>,
-  loading: Boolean,
-  error: String?,
-  onOpenDrawer: () -> Unit,
-  onRefresh: () -> Unit,
-  contentPadding: PaddingValues = PaddingValues(0.dp)
-) {
-  Column(
-    Modifier
-      .fillMaxSize()
-      .background(OperatorPalette.Background)
-      .padding(contentPadding)
-  ) {
-    ScreenHeader("Board", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-    if (loading && items.isEmpty()) {
-      Text("Loading board…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
-    }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-      items(items, key = { it.id }) { item ->
-        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusDot(item.status)
-            Spacer(Modifier.width(8.dp))
-            Text(
-              item.key.ifBlank { item.id },
-              style = MaterialTheme.typography.labelMedium,
-              color = OperatorPalette.Accent
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-              item.status,
-              style = MaterialTheme.typography.labelSmall,
-              color = OperatorPalette.TextSecondary
-            )
-          }
-          Spacer(Modifier.height(4.dp))
-          Text(item.title, style = MaterialTheme.typography.titleSmall, color = OperatorPalette.TextPrimary)
-          if (item.brief.isNotBlank()) {
-            Text(
-              item.brief,
-              style = MaterialTheme.typography.bodySmall,
-              color = OperatorPalette.TextSecondary,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis
-            )
-          }
-          Spacer(Modifier.height(8.dp))
-          HorizontalDivider(color = OperatorPalette.SurfaceHigh)
-        }
-      }
-    }
-  }
-}
-
-/** Board screen wired to GET /api/board. */
-@Composable
-fun BoardScreen(
-  repository: OperatorRepository,
-  onOpenDrawer: () -> Unit,
-  contentPadding: PaddingValues
-) {
-  var items by remember { mutableStateOf<List<BoardItem>>(emptyList()) }
-  var loading by remember { mutableStateOf(true) }
-  var error by remember { mutableStateOf<String?>(null) }
-  val scope = rememberCoroutineScope()
-
-  fun reload() {
-    loading = true
-    error = null
-    scope.launch {
-      repository.fetchBoard()
-        .onSuccess { items = it }
-        .onFailure { error = it.message ?: "Failed to load board" }
-      loading = false
-    }
-  }
-
-  LaunchedEffect(Unit) { reload() }
-
-  BoardScreenContent(
-    items = items,
-    loading = loading,
-    error = error,
-    onOpenDrawer = onOpenDrawer,
-    onRefresh = ::reload,
-    contentPadding = contentPadding
-  )
 }
 
 /** Stateless Morning Report UI used by [MorningScreen] and Roborazzi screenshot tests. */
