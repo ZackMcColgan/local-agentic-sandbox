@@ -191,6 +191,65 @@ class ScreenshotTest {
     composeRule.onRoot().captureRoboImage("src/test/snapshots/operatorShellS24.png")
   }
 
+  /**
+   * Full OperatorShell with simulated status bar + open IME keyboard insets:
+   * verifies header stays pinned below status bar, thoughts/tools are scoped per turn,
+   * raw tool XML is rendered as ToolPhaseRow, Latest pill is hidden at bottom,
+   * and composer uses compact icon buttons.
+   */
+  @Test fun operatorShellKeyboardInsets() {
+    val multiTurnState = PhasedUiState(
+      messages = listOf(
+        ChatBubble(id = "u1", role = "user", content = "hi"),
+        ChatBubble(
+          id = "a1",
+          role = "assistant",
+          content = "Hi! I'm ready to help. What are you working on?",
+          thought = "The user greeted me. Reply concisely."
+        ),
+        ChatBubble(id = "u2", role = "user", content = "browse to Amazon.com"),
+        ChatBubble(
+          id = "a2",
+          role = "assistant",
+          content = "Loaded Amazon.com homepage. What would you like to search for?",
+          thought = "The user wants to browse Amazon.com; fetch via browser lane.",
+          toolPhases = listOf(
+            ToolPhase("fetch_webpage_markdown", "https://www.amazon.com", done = true)
+          )
+        )
+      ),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = null,
+      tokenParts = emptyList()
+    )
+    composeRule.setContent {
+      OperatorTheme {
+        OperatorShellContent(
+          chatState = multiTurnState,
+          sessions = listOf(
+            session(id = "t1", title = "Browse Amazon", status = "idle", updatedAt = "2026-01-01T00:00:00Z")
+          ),
+          sessionsLoading = false,
+          error = null,
+          onRefreshSessions = {},
+          onOpenSession = {},
+          onNewChat = {},
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          contentWindowInsets = WindowInsets(top = 38.dp, bottom = 24.dp),
+          imeBottomInset = 310.dp
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/operatorShellKeyboardInsets.png")
+  }
+
   /** Banner state: published version newer than the installed build. */
   @Test fun updateBannerAvailable() {
     composeRule.setContent {

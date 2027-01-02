@@ -25,7 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,10 +88,11 @@ fun relativeTime(updatedAt: String?, nowMillis: Long): String {
 
 /**
  * Header pill showing the live context token count; rendered only when the backend
- * reports usage (null context tokens keeps the header clean).
+ * reports positive usage (null or non-positive context tokens keeps the header clean).
  */
 @Composable
 fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
+  if (tokens <= 0L) return
   Surface(
     shape = RoundedCornerShape(percent = 50),
     color = OperatorPalette.Surface,
@@ -94,11 +100,115 @@ fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
     modifier = modifier
   ) {
     Text(
-      "ctx ${tokens / 1000}k",
+      "ctx ${formatTokenCount(tokens)}",
       style = MaterialTheme.typography.labelSmall,
       color = OperatorPalette.TextSecondary,
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
     )
+  }
+}
+
+/** Lightweight Material-style vector icons for the compact composer bar. */
+object OperatorIcons {
+  val Attach: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "Attach",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(
+        fill = SolidColor(Color.Black),
+        pathFillType = PathFillType.NonZero
+      ) {
+        moveTo(16.5f, 6f)
+        verticalLineTo(17.5f)
+        curveTo(16.5f, 19.71f, 14.71f, 21.5f, 12.5f, 21.5f)
+        reflectiveCurveTo(8.5f, 19.71f, 8.5f, 17.5f)
+        verticalLineTo(5f)
+        curveTo(8.5f, 3.62f, 9.62f, 2.5f, 11f, 2.5f)
+        reflectiveCurveTo(13.5f, 3.62f, 13.5f, 5f)
+        verticalLineTo(15.5f)
+        curveTo(13.5f, 16.05f, 13.05f, 16.5f, 12.5f, 16.5f)
+        reflectiveCurveTo(11.5f, 16.05f, 11.5f, 15.5f)
+        verticalLineTo(6f)
+        horizontalLineTo(10f)
+        verticalLineTo(15.5f)
+        curveTo(10f, 16.88f, 11.12f, 18f, 12.5f, 18f)
+        reflectiveCurveTo(15f, 16.88f, 15f, 15.5f)
+        verticalLineTo(5f)
+        curveTo(15f, 2.79f, 13.21f, 1f, 11f, 1f)
+        reflectiveCurveTo(7f, 2.79f, 7f, 5f)
+        verticalLineTo(17.5f)
+        curveTo(7f, 20.54f, 9.46f, 23f, 12.5f, 23f)
+        reflectiveCurveTo(18f, 20.54f, 18f, 17.5f)
+        verticalLineTo(6f)
+        horizontalLineTo(16.5f)
+        close()
+      }
+    }.build()
+  }
+
+  val Mic: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "Mic",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(
+        fill = SolidColor(Color.Black),
+        pathFillType = PathFillType.NonZero
+      ) {
+        moveTo(12f, 14f)
+        curveTo(13.66f, 14f, 15f, 12.66f, 15f, 11f)
+        verticalLineTo(5f)
+        curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+        reflectiveCurveTo(9f, 3.34f, 9f, 5f)
+        verticalLineTo(11f)
+        curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f)
+        close()
+        moveTo(17.3f, 11f)
+        curveTo(17.3f, 14f, 14.76f, 16.1f, 12f, 16.1f)
+        reflectiveCurveTo(6.7f, 14f, 6.7f, 11f)
+        horizontalLineTo(5f)
+        curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f)
+        verticalLineTo(21f)
+        horizontalLineTo(13f)
+        verticalLineTo(17.72f)
+        curveTo(16.28f, 17.23f, 19f, 14.41f, 19f, 11f)
+        horizontalLineTo(17.3f)
+        close()
+      }
+    }.build()
+  }
+
+  val Send: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "Send",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(
+        fill = SolidColor(Color.Black),
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        pathFillType = PathFillType.NonZero
+      ) {
+        moveTo(2.01f, 21f)
+        lineTo(23f, 12f)
+        lineTo(2.01f, 3f)
+        lineTo(2f, 10f)
+        lineTo(17f, 12f)
+        lineTo(2f, 14f)
+        lineTo(2.01f, 21f)
+        close()
+      }
+    }.build()
   }
 }
 

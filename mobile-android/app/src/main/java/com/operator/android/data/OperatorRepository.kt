@@ -108,7 +108,7 @@ private fun parseUsageObject(json: JSONObject): ChatEvent.Usage? {
     for (key in keys) {
       if (json.has(key) && !json.isNull(key)) {
         val value = json.optLong(key, -1L)
-        if (value >= 0L) return value
+        if (value > 0L) return value
       }
     }
     return null
@@ -128,16 +128,20 @@ private fun parseUsageObject(json: JSONObject): ChatEvent.Usage? {
   val outputTokens = optPositiveLong("outputTokens", "completionTokens", "completion_tokens", "output_tokens")
   val totalTokens = optPositiveLong("totalTokens", "total_tokens")
   val contextTokens = optPositiveLong("contextTokens", "context_tokens")
-    ?: totalTokens
     ?: inputTokens
+    ?: totalTokens
   val tokensPerSec = optPositiveDouble("tokensPerSec", "tokPerSec", "tokens_per_sec", "tps")
   val explicitCachePct = optPositiveDouble("cacheHitPercent", "cache_hit_percent", "cacheHitRate", "cache_hit_rate")
   val cacheRead = optPositiveLong("cacheReadTokens", "cache_read_tokens", "cachedTokens", "cached_tokens")
   val cacheHitPercent = when {
-    explicitCachePct != null ->
-      if (explicitCachePct <= 1.0) (explicitCachePct * 100.0).roundToInt() else explicitCachePct.roundToInt()
-    cacheRead != null && inputTokens != null && inputTokens > 0L ->
-      ((cacheRead.toDouble() / inputTokens.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    explicitCachePct != null -> {
+      val pct = if (explicitCachePct <= 1.0) (explicitCachePct * 100.0).roundToInt() else explicitCachePct.roundToInt()
+      pct.takeIf { it > 0 }?.coerceIn(1, 100)
+    }
+    cacheRead != null && inputTokens != null && inputTokens > 0L -> {
+      val pct = ((cacheRead.toDouble() / inputTokens.toDouble()) * 100.0).roundToInt()
+      pct.takeIf { it > 0 }?.coerceIn(1, 100)
+    }
     else -> null
   }
 
@@ -207,7 +211,8 @@ sealed class BrowserActionResult {
 data class StoredMessage(
   val id: String,
   val role: String,
-  val content: String
+  val content: String,
+  val thought: String? = null
 )
 
 /** Board item from GET /api/board. */
@@ -285,7 +290,12 @@ class OperatorRepository(private val settings: OperatorSettings) {
         val message = messages.getJSONObject(index)
         val id = message.optString("id")
         if (id.isBlank()) null
-        else StoredMessage(id = id, role = message.optString("role"), content = message.optString("content"))
+        else StoredMessage(
+          id = id,
+          role = message.optString("role"),
+          content = message.optString("content"),
+          thought = message.optString("thought").ifBlank { null }
+        )
       }
     }
   }

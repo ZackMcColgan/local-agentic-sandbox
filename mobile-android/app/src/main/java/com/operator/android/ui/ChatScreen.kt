@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -43,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,7 +130,9 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
 /** Renders assistant content split into prose and copyable fenced [CodeBlockCard]s. */
 @Composable
 private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier) {
-  val segments = remember(content) { parseBubbleSegments(content) }
+  val sanitized = remember(content) { parseAndStripToolCallXml(content, markDone = true).cleanText }
+  val segments = remember(sanitized) { parseBubbleSegments(sanitized) }
+  if (segments.isEmpty()) return
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     segments.forEach { segment ->
       when (segment) {
@@ -176,6 +182,9 @@ fun PhasedChatContent(
   toastMessage: String? = null
 ) {
   val listState = rememberLazyListState()
+  val isScrolledUp by remember(listState) {
+    derivedStateOf { listState.canScrollForward }
+  }
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var draft by remember { mutableStateOf("") }
@@ -233,7 +242,7 @@ fun PhasedChatContent(
           }
         }
       }
-      state.contextTokens?.let { tokens ->
+      state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
         Spacer(Modifier.width(8.dp))
         ContextTokensPill(tokens)
       }
@@ -328,7 +337,34 @@ fun PhasedChatContent(
     ) {
       items(state.messages, key = { it.id }) { message ->
         if (message.role == "assistant") {
-          AssistantMessageBody(content = message.content)
+          val parsedInline = remember(message.content, message.toolPhases) {
+            if (message.toolPhases.isNotEmpty()) {
+              ParsedToolXml(message.content, message.toolPhases)
+            } else {
+              parseAndStripToolCallXml(message.content, markDone = !message.pending)
+            }
+          }
+          Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            message.thought?.trim()?.takeIf { it.isNotEmpty() }?.let { thoughtText ->
+              val expanded = thoughtExpandedIds.contains(message.id)
+              ThoughtChip(
+                summary = thoughtText.lineSequence().firstOrNull().orEmpty().trim(),
+                detail = thoughtText,
+                expanded = expanded,
+                onToggle = { thoughtExpandedIds = thoughtExpandedIds.toggleId(message.id) }
+              )
+            }
+            if (parsedInline.toolPhases.isNotEmpty()) {
+              Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                parsedInline.toolPhases.forEach { phase ->
+                  ToolPhaseRow(phase.tool, phase.detail, phase.done)
+                }
+              }
+            }
+            if (parsedInline.cleanText.isNotBlank()) {
+              AssistantMessageBody(content = parsedInline.cleanText)
+            }
+          }
         } else {
           val expanded = briefExpandedIds.contains(message.id)
           val truncated = message.content.length > USER_BRIEF_MAX_CHARS || message.content.contains('\n')
@@ -404,7 +440,7 @@ fun PhasedChatContent(
       }
     }
 
-    if (showLatest) {
+    if (showLatest || isScrolledUp) {
       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         LatestPill(onClick = onLatest)
       }
@@ -412,7 +448,7 @@ fun PhasedChatContent(
 
     TokenFooter(state.tokenParts)
 
-    // Compact bordered composer pill: weighted SearchField + 48dp action buttons.
+    // Compact bordered composer pill: weighted SearchField + icon actions per mocks.
     Surface(
       shape = RoundedCornerShape(26.dp),
       color = OperatorPalette.Surface,
@@ -422,7 +458,7 @@ fun PhasedChatContent(
         .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
       Row(
-        Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        Modifier.padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
       ) {
         SearchField(
@@ -431,27 +467,35 @@ fun PhasedChatContent(
           placeholder = if (state.running) "Steer mid-run…" else "Message Sandy…",
           modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Attach", style = ComposerButtonStyle.Neutral, onClick = onAttach)
-        Spacer(Modifier.width(4.dp))
-        ComposerIconButton(label = "Mic", style = ComposerButtonStyle.Neutral, onClick = onMic)
-        Spacer(Modifier.width(4.dp))
+        if (!state.running) {
+          ComposerVectorIconButton(
+            icon = OperatorIcons.Attach,
+            contentDescription = "Attach",
+            onClick = onAttach
+          )
+        }
+        ComposerVectorIconButton(
+          icon = OperatorIcons.Mic,
+          contentDescription = "Mic",
+          onClick = onMic
+        )
         if (state.running) {
-          ComposerIconButton(
+          Spacer(Modifier.width(2.dp))
+          ComposerPillButton(
             label = "Steer",
             style = ComposerButtonStyle.SoftAccent,
             onClick = { onSteer(draft); draft = "" }
           )
           Spacer(Modifier.width(4.dp))
-          ComposerIconButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
+          ComposerPillButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
         } else {
-          ComposerIconButton(
-            label = "Send",
-            style = if (draft.isNotBlank()) ComposerButtonStyle.SolidAccent else ComposerButtonStyle.SoftAccent
-          ) {
-            onSend(draft)
-            draft = ""
-          }
+          ComposerSendIconButton(
+            active = draft.isNotBlank(),
+            onClick = {
+              onSend(draft)
+              draft = ""
+            }
+          )
         }
       }
     }
@@ -529,20 +573,71 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     onBrowserTakeover = viewModel::takeOverBrowser,
     onBrowserResume = viewModel::resumeBrowser,
     onInstallUpdate = viewModel::installUpdate,
-    showLatest = state.messages.size > 1,
+    showLatest = false,
     latestSignal = latestSignal,
     toastMessage = attachToast,
     modifier = Modifier
+      .fillMaxSize()
       .padding(contentPadding)
+      .consumeWindowInsets(contentPadding)
       .imePadding()
   )
 }
 
 private enum class ComposerButtonStyle { Neutral, SoftAccent, SolidAccent, Danger }
 
-/** Composer action pill with 48dp minimum touch target and semantic mock styling. */
+/** Compact 48dp touch-target icon button for Attach / Mic inside the composer pill. */
 @Composable
-private fun ComposerIconButton(
+private fun ComposerVectorIconButton(
+  icon: ImageVector,
+  contentDescription: String,
+  onClick: () -> Unit
+) {
+  IconButton(
+    onClick = onClick,
+    modifier = Modifier.size(44.dp)
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = contentDescription,
+      tint = OperatorPalette.TextSecondary,
+      modifier = Modifier.size(20.dp)
+    )
+  }
+}
+
+/** Circular emerald Send icon button matching the conversational chat mock. */
+@Composable
+private fun ComposerSendIconButton(
+  active: Boolean,
+  onClick: () -> Unit
+) {
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = Modifier
+      .size(48.dp)
+      .clickable(onClick = onClick)
+  ) {
+    Surface(
+      shape = CircleShape,
+      color = if (active) OperatorPalette.Accent else OperatorPalette.Accent,
+      modifier = Modifier.size(34.dp)
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(
+          imageVector = OperatorIcons.Send,
+          contentDescription = "Send",
+          tint = OperatorPalette.OnAccent,
+          modifier = Modifier.size(18.dp)
+        )
+      }
+    }
+  }
+}
+
+/** Composer action pill (Steer / Stop) with 48dp minimum touch target and semantic mock styling. */
+@Composable
+private fun ComposerPillButton(
   label: String,
   style: ComposerButtonStyle = ComposerButtonStyle.Neutral,
   onClick: () -> Unit

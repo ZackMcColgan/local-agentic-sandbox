@@ -13,9 +13,13 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
@@ -248,6 +252,7 @@ internal fun OperatorShellContent(
   onStop: () -> Unit,
   onLatest: () -> Unit,
   contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+  imeBottomInset: Dp = 0.dp,
   initialDrawerValue: DrawerValue = DrawerValue.Closed
 ) {
   OperatorShellFrame(
@@ -260,7 +265,14 @@ internal fun OperatorShellContent(
     contentWindowInsets = contentWindowInsets,
     initialDrawerValue = initialDrawerValue
   ) { contentPadding, onOpenDrawer ->
-    androidx.compose.foundation.layout.Box(Modifier.padding(contentPadding)) {
+    androidx.compose.foundation.layout.Box(
+      Modifier
+        .fillMaxSize()
+        .padding(contentPadding)
+        .consumeWindowInsets(contentPadding)
+        .imePadding()
+        .padding(bottom = imeBottomInset)
+    ) {
       PhasedChatContent(
         state = chatState,
         onApprove = onApprove,

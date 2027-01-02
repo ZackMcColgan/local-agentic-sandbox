@@ -2,10 +2,12 @@ package com.operator.android.ui
 
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.Session
+import com.operator.android.data.StoredMessage
 import com.operator.android.data.parseChatSseEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,10 +92,10 @@ class PhasedUiStateMappingTest {
       )
     )
     state = reduceChatEvent(state, startEvent!!)
-    assertEquals(listOf(ToolPhase("read_file", "ChatScreen.kt", done = false)), state.toolPhases)
+    assertEquals(listOf(ToolPhase("read_file", "ChatScreen.kt", done = false)), state.messages.last().toolPhases)
 
     state = reduceChatEvent(state, endEvent!!)
-    assertEquals(listOf(ToolPhase("read_file", "380 lines", done = true)), state.toolPhases)
+    assertEquals(listOf(ToolPhase("read_file", "380 lines", done = true)), state.messages.last().toolPhases)
 
     state = reduceChatEvent(state, usageEvent!!)
     assertEquals(48_000L, state.contextTokens)
@@ -103,6 +105,68 @@ class PhasedUiStateMappingTest {
     assertFalse(state.busy)
     assertEquals("Qwen3-35B", state.model)
     assertEquals("All set", state.messages.last().content)
+  }
+
+  @Test
+  fun stripsRawToolCallXmlAndExtractsToolPhaseRow() {
+    val xml = """
+      <tool_call>
+      <function=fetch_webpage_markdown>
+      <parameter=url>
+      https://www.amazon.com
+      </parameter>
+      </function>
+      </tool_call>
+    """.trimIndent()
+    val parsed = parseAndStripToolCallXml(xml, markDone = true)
+    assertEquals("", parsed.cleanText)
+    assertEquals(listOf(ToolPhase("fetch_webpage_markdown", "https://www.amazon.com", done = true)), parsed.toolPhases)
+
+    val stored = storedMessageToBubble(StoredMessage("m1", "assistant", xml, thought = "Need to browse Amazon"))
+    assertEquals("", stored.content)
+    assertEquals("Need to browse Amazon", stored.thought)
+    assertEquals(1, stored.toolPhases.size)
+    assertEquals("fetch_webpage_markdown", stored.toolPhases.first().tool)
+  }
+
+  @Test
+  fun thoughtsAreScopedPerTurnWithoutDuplication() {
+    var state = ChatUiState(
+      busy = true,
+      messages = listOf(
+        ChatBubble(id = "u0", role = "user", content = "hi"),
+        ChatBubble(id = "a0", role = "assistant", content = "", pending = true)
+      )
+    )
+    state = reduceChatEvent(state, ChatEvent.Thinking("Turn 1 reasoning"))
+    state = reduceChatEvent(state, ChatEvent.Done("Hello!"))
+    assertEquals("Turn 1 reasoning", state.messages[1].thought)
+    assertTrue(state.thoughts.isEmpty())
+
+    // Start turn 2
+    state = state.copy(
+      busy = true,
+      messages = state.messages +
+        ChatBubble(id = "u2", role = "user", content = "browse to Amazon.com") +
+        ChatBubble(id = "a2", role = "assistant", content = "", pending = true)
+    )
+    state = reduceChatEvent(state, ChatEvent.Thinking("Turn 2 reasoning"))
+    state = reduceChatEvent(state, ChatEvent.Done("Opened Amazon."))
+    assertEquals("Turn 1 reasoning", state.messages[1].thought)
+    assertEquals("Turn 2 reasoning", state.messages[3].thought)
+    assertTrue(state.thoughts.isEmpty())
+  }
+
+  @Test
+  fun zeroUsageAndZeroCacheAreHidden() {
+    val zeroEvent = parseChatSseEvent("""{"type":"usage","payload":{"promptTokens":0,"completionTokens":0,"cachedTokens":0}}""")
+    assertNull(zeroEvent)
+
+    val noCacheEvent = parseChatSseEvent("""{"type":"usage","payload":{"promptTokens":1450,"completionTokens":120,"cachedTokens":0}}""")
+    val usage = noCacheEvent as ChatEvent.Usage
+    assertEquals(1450L, usage.contextTokens)
+    assertNull(usage.cacheHitPercent)
+    assertEquals(listOf("ctx 1.5k"), formatUsageTokenParts(usage))
   }
 
   @Test

@@ -23,7 +23,10 @@ data class ChatBubble(
   val id: String,
   val role: String,
   val content: String,
-  val pending: Boolean = false
+  val pending: Boolean = false,
+  val thought: String? = null,
+  val toolPhases: List<ToolPhase> = emptyList(),
+  val rawContent: String = content
 )
 
 data class ApprovalUi(
@@ -70,65 +73,135 @@ data class ChatUiState(
 /** Formats a [ChatEvent.Usage] payload into human-readable token footer parts. */
 internal fun formatUsageTokenParts(usage: ChatEvent.Usage): List<String> {
   val parts = mutableListOf<String>()
-  usage.tokensPerSec?.let { tps -> parts.add("${tps.roundToInt()} tok/s") }
-  usage.contextTokens?.let { ctx ->
-    val label = if (ctx >= 1_000L) "ctx ${ctx / 1_000L}k" else "ctx $ctx"
-    parts.add(label)
+  usage.tokensPerSec?.takeIf { it > 0.0 }?.let { tps -> parts.add("${tps.roundToInt()} tok/s") }
+  usage.contextTokens?.takeIf { it > 0L }?.let { ctx ->
+    parts.add("ctx ${formatTokenCount(ctx)}")
   }
-  usage.cacheHitPercent?.let { pct -> parts.add("cache $pct%") }
+  usage.cacheHitPercent?.takeIf { it > 0 }?.let { pct -> parts.add("cache $pct%") }
   if (parts.isEmpty()) {
-    usage.inputTokens?.let { parts.add("$it in") }
-    usage.outputTokens?.let { parts.add("$it out") }
+    usage.inputTokens?.takeIf { it > 0L }?.let { parts.add("$it in") }
+    usage.outputTokens?.takeIf { it > 0L }?.let { parts.add("$it out") }
   }
   return parts
+}
+
+private fun mergeToolPhases(existing: List<ToolPhase>, incoming: List<ToolPhase>): List<ToolPhase> {
+  if (incoming.isEmpty()) return existing
+  val merged = existing.toMutableList()
+  for (phase in incoming) {
+    val idx = merged.indexOfFirst { it.tool == phase.tool && it.detail == phase.detail }
+    if (idx >= 0) {
+      merged[idx] = merged[idx].copy(done = merged[idx].done || phase.done)
+    } else {
+      merged.add(phase)
+    }
+  }
+  return merged
+}
+
+private fun upsertToolPhase(
+  existing: List<ToolPhase>,
+  tool: String,
+  detail: String,
+  done: Boolean
+): List<ToolPhase> {
+  val phases = existing.toMutableList()
+  val runningIdx = phases.indexOfLast { it.tool == tool && !it.done }
+  if (runningIdx >= 0) {
+    phases[runningIdx] = phases[runningIdx].copy(detail = detail, done = done)
+  } else {
+    phases.add(ToolPhase(tool = tool, detail = detail, done = done))
+  }
+  return phases
+}
+
+internal fun storedMessageToBubble(message: com.operator.android.data.StoredMessage): ChatBubble {
+  if (message.role != "assistant") {
+    return ChatBubble(id = message.id, role = message.role, content = message.content)
+  }
+  val parsed = parseAndStripToolCallXml(message.content, markDone = true)
+  return ChatBubble(
+    id = message.id,
+    role = message.role,
+    content = parsed.cleanText,
+    thought = message.thought?.trim()?.ifEmpty { null },
+    toolPhases = parsed.toolPhases,
+    rawContent = message.content
+  )
 }
 
 /** Applies one streamed [ChatEvent] to [ChatUiState] (pure, unit-testable reducer). */
 internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiState = when (event) {
   is ChatEvent.Token -> {
     val messages = current.messages.toMutableList()
-    val lastIndex = messages.lastIndex
-    if (lastIndex >= 0 && messages[lastIndex].pending) {
-      messages[lastIndex] = messages[lastIndex].copy(content = messages[lastIndex].content + event.text)
+    val lastIndex = messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (lastIndex >= 0) {
+      val prev = messages[lastIndex]
+      val nextRaw = prev.rawContent + event.text
+      val parsed = parseAndStripToolCallXml(nextRaw, markDone = false)
+      messages[lastIndex] = prev.copy(
+        content = parsed.cleanText,
+        rawContent = nextRaw,
+        toolPhases = mergeToolPhases(prev.toolPhases, parsed.toolPhases)
+      )
     }
     current.copy(messages = messages)
   }
   is ChatEvent.Thinking -> {
     if (event.text.isEmpty()) current
     else {
-      val updated = if (current.thoughts.isEmpty()) {
-        listOf(ChatBubble(id = "thought-${current.messages.size}", role = "thinking", content = event.text))
+      val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+      if (pendingIdx >= 0) {
+        val messages = current.messages.toMutableList()
+        val prev = messages[pendingIdx]
+        messages[pendingIdx] = prev.copy(thought = (prev.thought ?: "") + event.text)
+        current.copy(messages = messages)
       } else {
-        val last = current.thoughts.last()
-        current.thoughts.dropLast(1) + last.copy(content = last.content + event.text)
+        val updated = if (current.thoughts.isEmpty()) {
+          listOf(ChatBubble(id = "thought-${current.messages.size}", role = "thinking", content = event.text))
+        } else {
+          val last = current.thoughts.last()
+          current.thoughts.dropLast(1) + last.copy(content = last.content + event.text)
+        }
+        current.copy(thoughts = updated)
       }
-      current.copy(thoughts = updated)
     }
   }
   is ChatEvent.ToolStart -> {
-    val phases = current.toolPhases.toMutableList()
-    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
-    if (runningIdx >= 0) {
-      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail)
+    val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (pendingIdx >= 0) {
+      val messages = current.messages.toMutableList()
+      val prev = messages[pendingIdx]
+      messages[pendingIdx] = prev.copy(
+        toolPhases = upsertToolPhase(prev.toolPhases, event.tool, event.detail, done = false)
+      )
+      current.copy(messages = messages)
     } else {
-      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = false))
+      current.copy(
+        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = false)
+      )
     }
-    current.copy(toolPhases = phases)
   }
   is ChatEvent.ToolEnd -> {
-    val phases = current.toolPhases.toMutableList()
-    val runningIdx = phases.indexOfLast { it.tool == event.tool && !it.done }
-    if (runningIdx >= 0) {
-      phases[runningIdx] = phases[runningIdx].copy(detail = event.detail, done = true)
+    val pendingIdx = current.messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (pendingIdx >= 0) {
+      val messages = current.messages.toMutableList()
+      val prev = messages[pendingIdx]
+      messages[pendingIdx] = prev.copy(
+        toolPhases = upsertToolPhase(prev.toolPhases, event.tool, event.detail, done = true)
+      )
+      current.copy(messages = messages)
     } else {
-      phases.add(ToolPhase(tool = event.tool, detail = event.detail, done = true))
+      current.copy(
+        toolPhases = upsertToolPhase(current.toolPhases, event.tool, event.detail, done = true)
+      )
     }
-    current.copy(toolPhases = phases)
   }
   is ChatEvent.Usage -> {
     val parts = formatUsageTokenParts(event)
+    val nextCtx = event.contextTokens?.takeIf { it > 0L } ?: current.contextTokens
     current.copy(
-      contextTokens = event.contextTokens ?: current.contextTokens,
+      contextTokens = nextCtx,
       tokenParts = if (parts.isNotEmpty()) parts else current.tokenParts
     )
   }
@@ -150,18 +223,30 @@ internal fun reduceChatEvent(current: ChatUiState, event: ChatEvent): ChatUiStat
   }
   is ChatEvent.Done -> {
     val messages = current.messages.toMutableList()
-    val lastIndex = messages.lastIndex
-    if (lastIndex >= 0 && messages[lastIndex].pending) {
-      val resolved = event.content.ifBlank { messages[lastIndex].content }
-      messages[lastIndex] = messages[lastIndex].copy(content = resolved, pending = false)
+    val lastIndex = messages.indexOfLast { it.role == "assistant" && it.pending }
+    if (lastIndex >= 0) {
+      val prev = messages[lastIndex]
+      val resolvedRaw = event.content.ifBlank { prev.rawContent }
+      val parsed = parseAndStripToolCallXml(resolvedRaw, markDone = true)
+      val settledPhases = mergeToolPhases(
+        prev.toolPhases.map { it.copy(done = true) },
+        parsed.toolPhases
+      )
+      messages[lastIndex] = prev.copy(
+        content = parsed.cleanText,
+        rawContent = resolvedRaw,
+        toolPhases = settledPhases,
+        pending = false
+      )
     }
     val nextModel = event.model?.trim()?.takeIf { it.isNotEmpty() } ?: current.model
     val usageParts = event.usage?.let { formatUsageTokenParts(it) }.orEmpty()
+    val nextCtx = event.usage?.contextTokens?.takeIf { it > 0L } ?: current.contextTokens
     current.copy(
       messages = messages,
       busy = false,
       model = nextModel,
-      contextTokens = event.usage?.contextTokens ?: current.contextTokens,
+      contextTokens = nextCtx,
       tokenParts = if (usageParts.isNotEmpty()) usageParts else current.tokenParts
     )
   }
@@ -212,7 +297,7 @@ class ChatViewModel(
         .onSuccess { messages ->
           _state.update { current ->
             current.copy(
-              messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) }
+              messages = messages.map { storedMessageToBubble(it) }
             )
           }
         }
@@ -232,7 +317,7 @@ class ChatViewModel(
         .onSuccess { messages ->
           if (messages.isEmpty() || _state.value.messages.isNotEmpty()) return@onSuccess
           _state.update {
-            it.copy(messages = messages.map { ChatBubble(id = it.id, role = it.role, content = it.content) })
+            it.copy(messages = messages.map { storedMessageToBubble(it) })
           }
         }
     }
