@@ -24,7 +24,12 @@ export function normalizeMcpUrl(url: string): string {
 
 export const PRIMARY_TOOL_PARAM: Record<string, string> = {
   search_web: "query",
+  web_search: "query",
   fetch_webpage_markdown: "url",
+  browser_navigate: "url",
+  fetch_webpage: "url",
+  fetch_url: "url",
+  open_url: "url",
   workspace_read_file: "path",
   workspace_write_file: "path",
   workspace_run_command: "command",
@@ -66,25 +71,38 @@ export function parseToolCallsFromText(
 
   const extractedCalls: ParsedToolCall[] = [];
 
-  // 1. Qwen XML syntax: <function=NAME>...</function>
-  const funcRegex = /<function(?:=|\s+name=)[\"']?([a-zA-Z0-9_\-]+)[\"']?>([\s\S]*?)<\/function>/gi;
+  // 1. XML invocation syntax: <invoke name="NAME">...</invoke>, <invoke=NAME>...</invoke>,
+  //    <function=NAME>...</function>, <function name="NAME">...</function> (with optional antml: prefix).
+  const xmlCallRegex =
+    /<((?:antml:)?(?:invoke|function))(?:\s+name=|=)["']?([a-zA-Z0-9_.-]+)["']?[^>]*>([\s\S]*?)<\/\1>/gi;
   let match;
-  while ((match = funcRegex.exec(cleanContent)) !== null) {
-    const name = match[1].trim();
-    const paramsBlock = match[2];
+  while ((match = xmlCallRegex.exec(cleanContent)) !== null) {
+    const name = match[2].trim();
+    const paramsBlock = match[3];
     const args: Record<string, unknown> = {};
     const paramRegex =
-      /<parameter(?:=|\s+name=)[\"']?([a-zA-Z0-9_\-]+)[\"']?>([\s\S]*?)<\/parameter>/gi;
+      /<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)["']?([a-zA-Z0-9_.-]+)["']?[^>]*>([\s\S]*?)<\/\1>/gi;
     let pMatch;
     let foundParam = false;
     while ((pMatch = paramRegex.exec(paramsBlock)) !== null) {
       foundParam = true;
-      const key = pMatch[1].trim();
-      const rawVal = pMatch[2].trim();
+      const key = pMatch[2].trim();
+      const rawVal = pMatch[3].trim();
+      let parsedVal: unknown = rawVal;
       try {
-        args[key] = JSON.parse(rawVal);
+        parsedVal = JSON.parse(rawVal);
       } catch {
-        args[key] = rawVal;
+        parsedVal = rawVal;
+      }
+      if (
+        key === "arguments" &&
+        parsedVal &&
+        typeof parsedVal === "object" &&
+        !Array.isArray(parsedVal)
+      ) {
+        Object.assign(args, parsedVal as Record<string, unknown>);
+      } else {
+        args[key] = parsedVal;
       }
     }
 
@@ -118,7 +136,7 @@ export function parseToolCallsFromText(
   }
 
   // 2. Qwen JSON inside <tool_call>...</tool_call>
-  const toolCallBlockRegex = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
+  const toolCallBlockRegex = /<tool_call\b[^>]*>([\s\S]*?)<\/tool_call>/gi;
   let blockMatch;
   while ((blockMatch = toolCallBlockRegex.exec(cleanContent)) !== null) {
     const inner = blockMatch[1].trim();
@@ -195,9 +213,15 @@ export function parseToolCallsFromText(
 export function cleanResidualToolTags(content: string): string {
   if (!content) return "";
   return content
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-    .replace(/<tool_call>[\s\S]*$/gi, "")
-    .replace(/<function(?:=|\s+name=)[\"']?[a-zA-Z0-9_\-]+[\"']?>[\s\S]*?<\/function>/gi, "")
-    .replace(/<\/?function[^>]*>/gi, "")
+    .replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_call\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<(antml:)?function_calls\b[^>]*>[\s\S]*?<\/\1function_calls>/gi, "")
+    .replace(/<(?:antml:)?function_calls\b[^>]*>[\s\S]*$/gi, "")
+    .replace(/<\|im_start\|>function_calls>[\s\S]*?(?:<\/(?:antml:)?(?:function_calls|invoke)>|$)/gi, "")
+    .replace(/<((?:antml:)?(?:invoke|function))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(?:antml:)?(?:invoke|function)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
+    .replace(/<((?:antml:)?(?:parameter|param|arg))(?:\s+name=|=)[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(?:antml:)?(?:parameter|param|arg)(?:\s+name=|=)[^>]*>[\s\S]*$/gi, "")
+    .replace(/<\/?(?:antml:)?(?:tool_call|function_calls|invoke|function|parameter|param|arg)[^>]*>/gi, "")
     .trim();
 }

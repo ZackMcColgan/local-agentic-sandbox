@@ -130,6 +130,34 @@ class PhasedUiStateMappingTest {
   }
 
   @Test
+  fun stripsInvokeAndFunctionCallsXmlVariantsAndExtractsToolPhase() {
+    val invokeXml = """
+      Let me check that.
+      <function_calls>
+      <invoke name="fetch_webpage_markdown">
+      <parameter name="url">https://example.com/docs</parameter>
+      </invoke>
+      </function_calls>
+      Done.
+    """.trimIndent()
+    val parsed = parseAndStripToolCallXml(invokeXml, markDone = true)
+    assertEquals("Let me check that.\n\nDone.", parsed.cleanText)
+    assertEquals(
+      listOf(ToolPhase("fetch_webpage_markdown", "https://example.com/docs", done = true)),
+      parsed.toolPhases
+    )
+
+    val bareInvoke = """Checking now <invoke name="search_web"><parameter name="query">latest news</parameter></invoke>"""
+    val bareParsed = parseAndStripToolCallXml(bareInvoke, markDone = true)
+    assertEquals("Checking now", bareParsed.cleanText)
+    assertEquals(listOf(ToolPhase("search_web", "latest news", done = true)), bareParsed.toolPhases)
+
+    val streamingPartial = """Searching <invoke name="search_web"><parameter name="query">in progress"""
+    val partialParsed = parseAndStripToolCallXml(streamingPartial, markDone = false)
+    assertEquals("Searching", partialParsed.cleanText)
+  }
+
+  @Test
   fun thoughtsAreScopedPerTurnWithoutDuplication() {
     var state = ChatUiState(
       busy = true,

@@ -58,6 +58,51 @@ www.amazon.com
   assert.equal(result.output.includes("Welcome to Amazon."), true);
 });
 
+test("StreamingToolCallFilter strips <invoke name=...> and <function_calls> across chunk boundaries", () => {
+  const filter = new StreamingToolCallFilter();
+  const chunks = [
+    "Let me look that up.\n<inv",
+    'oke name="search_web">\n<parameter name="query">local weather</parameter>\n</in',
+    "voke>\n<function_calls><invoke name=\"fetch_webpage_markdown\"><parameter name=\"url\">example.com</parameter></invoke></function_calls>\nHere you go.",
+  ];
+  let emitted = "";
+  for (const chunk of chunks) {
+    emitted += filter.push(chunk);
+  }
+  emitted += filter.flush();
+  assert.equal(emitted.includes("<invoke"), false);
+  assert.equal(emitted.includes("<function_calls"), false);
+  assert.equal(emitted.includes("<parameter"), false);
+  assert.equal(emitted.includes("Let me look that up."), true);
+  assert.equal(emitted.includes("Here you go."), true);
+});
+
+test("extractBrowserLaneToolCalls + executeParsedBrowserToolCall executes <invoke name=...> variants", async () => {
+  const raw = `<invoke name="browser_navigate">
+<parameter name="url">example.org</parameter>
+</invoke>`;
+
+  const extracted = extractBrowserLaneToolCalls(raw);
+  assert.equal(extracted.cleanText, "");
+  assert.equal(extracted.calls.length, 1);
+  assert.equal(extracted.calls[0].function.name, "browser_navigate");
+
+  let capturedTool = "";
+  let capturedArgs: Record<string, unknown> = {};
+  const result = await executeParsedBrowserToolCall(extracted.calls[0], {
+    webResearchExecutor: async (name, args) => {
+      capturedTool = name;
+      capturedArgs = args;
+      return { content: [{ type: "text", text: "# Example Domain" }] };
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(capturedTool, "fetch_webpage_markdown");
+  assert.equal(capturedArgs.url, "https://example.org");
+  assert.equal(result.output.includes("Example Domain"), true);
+});
+
 test("normalizeUsageForClient hides zero usage and zero cache while preserving real stats", () => {
   assert.equal(
     normalizeUsageForClient({

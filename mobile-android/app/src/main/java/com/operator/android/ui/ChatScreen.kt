@@ -69,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -276,7 +277,8 @@ fun PhasedChatContent(
   toastMessage: String? = null
 ) {
   val listState = rememberLazyListState()
-  val isScrolledUp by remember(listState) {
+  val bottomTolerancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
+  val isScrolledUp by remember(listState, bottomTolerancePx) {
     derivedStateOf {
       val layout = listState.layoutInfo
       val lastVisible = layout.visibleItemsInfo.lastOrNull()
@@ -285,7 +287,8 @@ fun PhasedChatContent(
         totalItemsCount = layout.totalItemsCount,
         lastVisibleIndex = lastVisible?.index,
         lastVisibleItemBottomPx = lastVisible?.let { it.offset + it.size },
-        viewportEndPx = layout.viewportEndOffset
+        viewportEndPx = layout.viewportEndOffset,
+        bottomTolerancePx = bottomTolerancePx
       )
     }
   }
@@ -305,25 +308,26 @@ fun PhasedChatContent(
   val messageCount = state.messages.size
   val lastMessageLen = state.messages.lastOrNull()?.content?.length ?: 0
 
-  // Land at the bottom whenever a thread loads, switches, or gains a new message so canScrollForward is false at rest.
+  // Land at the true bottom (scrollOffset = Int.MAX_VALUE) whenever a thread loads, switches, or
+  // gains a new message so tall last messages don't leave canScrollForward = true at rest.
   LaunchedEffect(firstMessageId, messageCount) {
     val target = maxOf(listState.layoutInfo.totalItemsCount - 1, messageCount - 1)
     if (target >= 0) {
-      listState.scrollToItem(target)
+      listState.scrollToItem(target, scrollOffset = Int.MAX_VALUE)
     }
   }
 
-  // Keep pinned to the bottom while streaming tokens if the user hasn't scrolled up.
-  LaunchedEffect(lastMessageLen) {
+  // Keep pinned to the true bottom while streaming tokens/phases if the user hasn't scrolled up.
+  LaunchedEffect(lastMessageLen, state.toolPhases.size, state.thoughts.size) {
     val total = listState.layoutInfo.totalItemsCount
     if (total > 0 && state.running && !isScrolledUp) {
-      listState.scrollToItem(total - 1)
+      listState.scrollToItem(total - 1, scrollOffset = Int.MAX_VALUE)
     }
   }
 
   LaunchedEffect(latestSignal) {
     if (latestSignal > 0 && listState.layoutInfo.totalItemsCount > 0) {
-      listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+      listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
     }
   }
 
@@ -576,12 +580,13 @@ fun PhasedChatContent(
       )
     }
 
-    LazyColumn(
-      modifier = Modifier.weight(1f).fillMaxWidth(),
-      state = listState,
-      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
       items(state.messages, key = { it.id }) { message ->
         if (message.role == "assistant") {
           val parsedInline = remember(message.content, message.toolPhases) {
@@ -712,11 +717,15 @@ fun PhasedChatContent(
           )
         }
       }
-    }
+      }
 
-    if (showLatest || isScrolledUp) {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        LatestPill(onClick = onLatest)
+      if (showLatest || isScrolledUp) {
+        LatestPill(
+          onClick = onLatest,
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 8.dp)
+        )
       }
     }
 

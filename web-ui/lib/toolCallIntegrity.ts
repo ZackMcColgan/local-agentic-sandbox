@@ -6,14 +6,18 @@ export const TOOL_MARKUP_REPAIR_DIRECTIVE =
   "[SYSTEM CORRECTION]: Your previous response emitted raw tool-call markup as text instead of an executable tool call. Do not narrate or print tool-call XML/markup. Re-issue the tool call using the proper tool-calling interface now.";
 
 const TOOL_CALL_MARKUP_PATTERNS: RegExp[] = [
-  /<tool_call>/i,
+  /<tool_call\b[^>]*>/i,
   /<\/tool_call>/i,
-  /<function=[a-zA-Z0-9_.-]+>/i,
+  /<(?:antml:)?function_calls\b[^>]*>/i,
+  /<\/(?:antml:)?function_calls>/i,
+  /<(?:antml:)?invoke(?:\s+name=|=)[^>]*>/i,
+  /<\/(?:antml:)?invoke>/i,
+  /<(?:antml:)?function(?:\s+name=|=)[^>]*>/i,
   /<\|tool_call\|>/i,
   /<\|tool_calls_section_begin\|>/i,
   /<\|im_start\|>/i,
   /function_calls>/i,
-  /<parameter=[a-zA-Z0-9_.-]+>/i,
+  /<(?:antml:)?parameter(?:\s+name=|=)[^>]*>/i,
 ];
 
 const TOOL_WORK_CLAIM_PATTERNS: RegExp[] = [
@@ -42,7 +46,9 @@ export function containsToolCallMarkup(text: string): boolean {
 export function isMarkupOnlyToolCall(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  return /^(?:<tool_call>\s*)?(?:<\|im_start\|>function_calls>|<tool_call>)/i.test(trimmed);
+  return /^(?:<tool_call\b[^>]*>\s*)?(?:<\|im_start\|>function_calls>|<(?:antml:)?function_calls\b[^>]*>|<(?:antml:)?(?:invoke|function)(?:\s+name=|=)|<tool_call\b[^>]*>)/i.test(
+    trimmed
+  );
 }
 
 export interface MarkupRoundEvaluation {
