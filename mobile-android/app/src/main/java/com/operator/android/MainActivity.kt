@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -187,6 +188,7 @@ internal fun OperatorShellFrame(
 
   ModalNavigationDrawer(
     drawerState = drawerState,
+    scrimColor = Color.Black.copy(alpha = 0.65f),
     drawerContent = {
       ModalDrawerSheet(
         modifier = Modifier.width(340.dp),
@@ -339,7 +341,15 @@ private fun OperatorShell(
       OperatorDestination.Morning -> MorningScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Projects -> ProjectsScreen(repository, openDrawer, contentPadding)
       OperatorDestination.Workspace -> WorkspaceScreen(repository, openDrawer, contentPadding)
-      OperatorDestination.Settings -> SettingsScreen(settings, repository, openDrawer, contentPadding)
+      OperatorDestination.Settings -> SettingsScreen(
+        settings = settings,
+        repository = repository,
+        onOpenDrawer = openDrawer,
+        contentPadding = contentPadding,
+        activeModel = chatState.model,
+        updateState = chatState.update,
+        onCheckForUpdates = { chatViewModel.refreshUpdate() }
+      )
     }
   }
 }

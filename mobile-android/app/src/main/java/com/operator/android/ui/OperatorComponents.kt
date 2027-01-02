@@ -1,5 +1,10 @@
 package com.operator.android.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,8 +26,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -240,6 +247,222 @@ object OperatorIcons {
       }
     }.build()
   }
+
+  /** Monochrome drawer icon: Chat bubble. */
+  val NavChat: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavChat",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(20f, 2f)
+        horizontalLineTo(4f)
+        curveTo(2.9f, 2f, 2f, 2.9f, 2f, 4f)
+        verticalLineTo(22f)
+        lineTo(6f, 18f)
+        horizontalLineTo(20f)
+        curveTo(21.1f, 18f, 22f, 17.1f, 22f, 16f)
+        verticalLineTo(4f)
+        curveTo(22f, 2.9f, 21.1f, 2f, 20f, 2f)
+        close()
+        moveTo(20f, 16f)
+        horizontalLineTo(5.17f)
+        lineTo(4f, 17.17f)
+        verticalLineTo(4f)
+        horizontalLineTo(20f)
+        verticalLineTo(16f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Board columns. */
+  val NavBoard: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavBoard",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(4f, 4f)
+        horizontalLineTo(9f)
+        verticalLineTo(20f)
+        horizontalLineTo(4f)
+        close()
+        moveTo(10.5f, 4f)
+        horizontalLineTo(15.5f)
+        verticalLineTo(15f)
+        horizontalLineTo(10.5f)
+        close()
+        moveTo(17f, 4f)
+        horizontalLineTo(20f)
+        verticalLineTo(18f)
+        horizontalLineTo(17f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Morning sun. */
+  val NavMorning: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavMorning",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(12f, 7f)
+        curveTo(9.24f, 7f, 7f, 9.24f, 7f, 12f)
+        reflectiveCurveTo(9.24f, 17f, 12f, 17f)
+        reflectiveCurveTo(17f, 14.76f, 17f, 12f)
+        reflectiveCurveTo(14.76f, 7f, 12f, 7f)
+        close()
+        moveTo(11f, 2f)
+        horizontalLineTo(13f)
+        verticalLineTo(5f)
+        horizontalLineTo(11f)
+        close()
+        moveTo(11f, 19f)
+        horizontalLineTo(13f)
+        verticalLineTo(22f)
+        horizontalLineTo(11f)
+        close()
+        moveTo(2f, 11f)
+        horizontalLineTo(5f)
+        verticalLineTo(13f)
+        horizontalLineTo(2f)
+        close()
+        moveTo(19f, 11f)
+        horizontalLineTo(22f)
+        verticalLineTo(13f)
+        horizontalLineTo(19f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Projects folder. */
+  val NavProjects: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavProjects",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(10f, 4f)
+        horizontalLineTo(4f)
+        curveTo(2.9f, 4f, 2f, 4.9f, 2f, 6f)
+        verticalLineTo(18f)
+        curveTo(2f, 19.1f, 2.9f, 20f, 4f, 20f)
+        horizontalLineTo(20f)
+        curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f)
+        verticalLineTo(8f)
+        curveTo(22f, 6.9f, 21.1f, 6f, 20f, 6f)
+        horizontalLineTo(12f)
+        lineTo(10f, 4f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Workspace code/terminal. */
+  val NavWorkspace: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavWorkspace",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(9.4f, 16.6f)
+        lineTo(4.8f, 12f)
+        lineTo(9.4f, 7.4f)
+        lineTo(8f, 6f)
+        lineTo(2f, 12f)
+        lineTo(8f, 18f)
+        close()
+        moveTo(14.6f, 16.6f)
+        lineTo(19.2f, 12f)
+        lineTo(14.6f, 7.4f)
+        lineTo(16f, 6f)
+        lineTo(22f, 12f)
+        lineTo(16f, 18f)
+        close()
+      }
+    }.build()
+  }
+
+  /** Monochrome drawer icon: Settings sliders. */
+  val NavSettings: ImageVector by lazy {
+    ImageVector.Builder(
+      name = "NavSettings",
+      defaultWidth = 24.dp,
+      defaultHeight = 24.dp,
+      viewportWidth = 24f,
+      viewportHeight = 24f
+    ).apply {
+      path(fill = SolidColor(Color.Black), pathFillType = PathFillType.NonZero) {
+        moveTo(3f, 17f)
+        verticalLineTo(19f)
+        horizontalLineTo(9f)
+        verticalLineTo(17f)
+        horizontalLineTo(3f)
+        close()
+        moveTo(3f, 5f)
+        verticalLineTo(7f)
+        horizontalLineTo(13f)
+        verticalLineTo(5f)
+        horizontalLineTo(3f)
+        close()
+        moveTo(13f, 21f)
+        verticalLineTo(19f)
+        horizontalLineTo(21f)
+        verticalLineTo(17f)
+        horizontalLineTo(13f)
+        verticalLineTo(15f)
+        horizontalLineTo(11f)
+        verticalLineTo(21f)
+        horizontalLineTo(13f)
+        close()
+        moveTo(7f, 9f)
+        verticalLineTo(11f)
+        horizontalLineTo(3f)
+        verticalLineTo(13f)
+        horizontalLineTo(7f)
+        verticalLineTo(15f)
+        horizontalLineTo(9f)
+        verticalLineTo(9f)
+        horizontalLineTo(7f)
+        close()
+        moveTo(21f, 13f)
+        verticalLineTo(11f)
+        horizontalLineTo(11f)
+        verticalLineTo(13f)
+        horizontalLineTo(21f)
+        close()
+        moveTo(15f, 9f)
+        horizontalLineTo(17f)
+        verticalLineTo(7f)
+        horizontalLineTo(21f)
+        verticalLineTo(5f)
+        horizontalLineTo(17f)
+        verticalLineTo(3f)
+        horizontalLineTo(15f)
+        verticalLineTo(9f)
+        close()
+      }
+    }.build()
+  }
 }
 
 /**
@@ -442,6 +665,28 @@ fun StatusDot(status: String, modifier: Modifier = Modifier) {
   )
 }
 
+/** Pulsing emerald indicator shown exclusively on actively running threads. */
+@Composable
+fun PulsingEmeraldDot(modifier: Modifier = Modifier) {
+  val transition = rememberInfiniteTransition(label = "runningDot")
+  val pulseAlpha by transition.animateFloat(
+    initialValue = 1.0f,
+    targetValue = 0.35f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 900),
+      repeatMode = RepeatMode.Reverse
+    ),
+    label = "runningDotAlpha"
+  )
+  Box(
+    modifier
+      .size(8.dp)
+      .alpha(pulseAlpha)
+      .clip(CircleShape)
+      .background(OperatorPalette.Accent)
+  )
+}
+
 /** Selectable recents filter pill; selected takes emerald accent (or violet for Temp). */
 @Composable
 fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
@@ -465,7 +710,7 @@ fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
   Box(
     contentAlignment = Alignment.Center,
     modifier = Modifier
-      .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+      .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
       .clickable(onClick = onClick)
   ) {
     Surface(
@@ -477,15 +722,16 @@ fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
         label,
         style = MaterialTheme.typography.labelMedium,
         color = textColor,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
       )
     }
   }
 }
 
 /**
- * Flat hairline recents row: status dot, one-line truncated title, and trailing
- * relative timestamp (plus optional Pinned badge), separated by a subtle hairline
+ * Flat hairline recents row: pulsing emerald dot for running threads only
+ * (no idle grey dot clutter), one-line truncated title, and trailing relative
+ * timestamp (plus optional Pinned badge), separated by a subtle hairline
  * divider. [nowMillis] anchors the relative timestamp so tests and goldens stay
  * deterministic.
  */
@@ -495,17 +741,20 @@ fun RecentsCard(
   onOpen: () -> Unit,
   nowMillis: Long = System.currentTimeMillis()
 ) {
+  val running = isRunningStatus(session.status)
   Column(Modifier.fillMaxWidth()) {
     Row(
       Modifier
         .fillMaxWidth()
-        .defaultMinSize(minHeight = 48.dp)
+        .defaultMinSize(minHeight = 44.dp)
         .clickable(onClick = onOpen)
-        .padding(horizontal = 4.dp, vertical = 12.dp),
+        .padding(horizontal = 4.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      StatusDot(session.status)
-      Spacer(Modifier.width(12.dp))
+      if (running) {
+        PulsingEmeraldDot()
+        Spacer(Modifier.width(10.dp))
+      }
       Text(
         sessionTitle(session),
         style = MaterialTheme.typography.bodyMedium,

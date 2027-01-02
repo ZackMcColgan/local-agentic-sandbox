@@ -150,11 +150,21 @@ class ScreenshotTest {
     composeRule.setContent {
       OperatorTheme {
         OperatorDrawer(
-          sessions = listOf(session(id = "t1", title = "Fix drawer", status = "running", updatedAt = "2026-01-01T00:00:00Z")),
+          sessions = listOf(
+            session(id = "t1", title = "Audit Android QA gate", status = "running", updatedAt = "2025-12-31T22:59:00Z"),
+            session(id = "t2", title = "Fix drawer truncation", status = "idle", updatedAt = "2025-12-31T22:42:00Z"),
+            session(id = "t3", title = "Verify Pi worker tool bridge", status = "done", updatedAt = "2025-12-31T21:15:00Z"),
+            session(id = "t4", title = "ROCm bandwidth comparison", status = "idle", updatedAt = "2025-12-31T19:00:00Z"),
+            session(id = "t5", title = "In-app APK SHA-256 updater", status = "done", updatedAt = "2025-12-31T14:30:00Z"),
+            session(id = "t6", title = "Morning briefing summary", status = "idle", updatedAt = "2025-12-30T12:00:00Z"),
+            session(id = "t7", title = "Host bridge token hardening", status = "done", updatedAt = "2025-12-29T08:00:00Z"),
+            session(id = "t8", title = "Browser lane takeover review", status = "idle", updatedAt = "2025-12-28T06:00:00Z")
+          ),
           loading = false,
           error = null,
           onRefresh = {},
           onOpen = {},
+          onSelectDestination = {},
           nowMillis = NOW_MILLIS
         )
       }
