@@ -493,6 +493,43 @@ class BrowserLiveClient(private val settings: OperatorSettings) {
     }.getOrElse { BrowserControlResult.Failure(it.message ?: "Network error") }
   }
 
+  /**
+   * Dispatches a CDP input event (mouse, wheel, key, or text) to POST /api/host/browser/live/input.
+   * Never logs keystrokes or text payloads.
+   */
+  suspend fun sendInput(
+    threadId: String,
+    event: BrowserInputEvent
+  ): BrowserInputResult = withContext(Dispatchers.IO) {
+    val token = ensureSessionToken(forceRefresh = false).getOrElse { err ->
+      return@withContext BrowserInputResult.Failure(err.message ?: "Unable to authenticate live session")
+    }
+    runCatching {
+      val body = JSONObject()
+        .put("threadId", threadId.ifBlank { "general" })
+        .put("event", event.toJson())
+      val conn = openConnection("POST", "/api/host/browser/live/input", sessionToken = token)
+      try {
+        conn.doOutput = true
+        conn.getOutputStream().bufferedWriter().use { it.write(body.toString()) }
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
+        val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+        if (status == 401) {
+          cachedSessionToken = null
+        }
+        if (status !in 200..299) {
+          val err = json.optString("error").ifBlank { "Input dispatch failed (HTTP $status)" }
+          return@runCatching BrowserInputResult.Failure(err)
+        }
+        BrowserInputResult.Ok(privacyBlurred = json.optBoolean("privacyBlurred", false))
+      } finally {
+        conn.disconnect()
+      }
+    }.getOrElse { BrowserInputResult.Failure(it.message ?: "Network error") }
+  }
+
   private fun openConnection(method: String, path: String, sessionToken: String?): HttpURLConnection {
     val url = URI(settings.baseUrl + path).toURL()
     return (url.openConnection() as HttpURLConnection).apply {

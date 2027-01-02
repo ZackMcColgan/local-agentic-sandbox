@@ -7,10 +7,13 @@ import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
 import com.operator.android.data.BrowserControlResult
+import com.operator.android.data.BrowserInputEvent
+import com.operator.android.data.BrowserInputResult
 import com.operator.android.data.BrowserLiveClient
 import com.operator.android.data.BrowserLiveEvent
 import com.operator.android.data.BrowserLiveUiState
 import com.operator.android.data.BrowserSessionState
+import com.operator.android.data.BrowserSpecialKey
 import com.operator.android.data.ChatEvent
 import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
@@ -1245,6 +1248,95 @@ class ChatViewModel(
             )
           }
         }
+      }
+    }
+  }
+
+  /** Dispatches a single tap (mousePressed + mouseReleased) at remote Chromium viewport coords. */
+  fun sendBrowserTap(x: Int, y: Int) {
+    if (!canDispatchBrowserInput()) return
+    val activeThread = threadId
+    viewModelScope.launch {
+      val pressRes = browserLiveClient.sendInput(
+        activeThread,
+        BrowserInputEvent.Mouse(type = "mousePressed", x = x, y = y, button = "left", clickCount = 1)
+      )
+      handleBrowserInputResult(activeThread, pressRes)
+      val releaseRes = browserLiveClient.sendInput(
+        activeThread,
+        BrowserInputEvent.Mouse(type = "mouseReleased", x = x, y = y, button = "left", clickCount = 1)
+      )
+      handleBrowserInputResult(activeThread, releaseRes)
+    }
+  }
+
+  /** Dispatches a wheel scroll gesture at remote Chromium viewport coords. */
+  fun sendBrowserScroll(x: Int, y: Int, deltaX: Int, deltaY: Int) {
+    if (!canDispatchBrowserInput()) return
+    val activeThread = threadId
+    viewModelScope.launch {
+      val res = browserLiveClient.sendInput(
+        activeThread,
+        BrowserInputEvent.Wheel(x = x, y = y, deltaX = deltaX, deltaY = deltaY)
+      )
+      handleBrowserInputResult(activeThread, res)
+    }
+  }
+
+  /** Dispatches text from the mobile takeover keyboard bar (never logged). */
+  fun sendBrowserText(text: String) {
+    if (text.isEmpty() || !canDispatchBrowserInput()) return
+    val activeThread = threadId
+    viewModelScope.launch {
+      val res = browserLiveClient.sendInput(activeThread, BrowserInputEvent.Text(text))
+      handleBrowserInputResult(activeThread, res)
+    }
+  }
+
+  /** Dispatches a special key press (keyDown + keyUp) from the mobile takeover toolbar. */
+  fun sendBrowserSpecialKey(key: BrowserSpecialKey) {
+    if (!canDispatchBrowserInput()) return
+    val activeThread = threadId
+    viewModelScope.launch {
+      val down = browserLiveClient.sendInput(
+        activeThread,
+        BrowserInputEvent.Key(
+          type = "keyDown",
+          key = key.key,
+          code = key.code,
+          virtualKeyCode = key.virtualKeyCode
+        )
+      )
+      handleBrowserInputResult(activeThread, down)
+      val up = browserLiveClient.sendInput(
+        activeThread,
+        BrowserInputEvent.Key(
+          type = "keyUp",
+          key = key.key,
+          code = key.code,
+          virtualKeyCode = key.virtualKeyCode
+        )
+      )
+      handleBrowserInputResult(activeThread, up)
+    }
+  }
+
+  private fun canDispatchBrowserInput(): Boolean {
+    val live = _state.value.browserLive
+    return live.sessionActive && (live.takeoverActive || live.handoff != null) && !live.privacyBlurred
+  }
+
+  private fun handleBrowserInputResult(activeThread: String, result: BrowserInputResult) {
+    if (threadId != activeThread) return
+    if (result is BrowserInputResult.Ok && result.privacyBlurred) {
+      _state.update { current ->
+        current.copy(
+          browserLive = current.browserLive.copy(
+            privacyBlurred = true,
+            privacyReason = "Credential field focused — live frame paused and blurred.",
+            frameBytes = null
+          )
+        )
       }
     }
   }

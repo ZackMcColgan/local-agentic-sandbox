@@ -616,4 +616,31 @@ class ScreenshotTest {
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/browserLiveSheet.png")
   }
+
+  /** Browser Live View in active Owner Takeover mode with Tap/Scroll, special keys, and keyboard bar. */
+  @Test fun browserTakeoverActive() {
+    composeRule.setContent {
+      OperatorTheme {
+        BrowserLiveSheetContent(
+          liveState = BrowserLiveUiState(
+            sheetOpen = true,
+            sessionActive = true,
+            takeoverActive = true,
+            sessionState = BrowserSessionState.OWNER_TAKEOVER,
+            url = "https://github.com/ZackMcColgan/local-agentic-sandbox/settings",
+            title = "Repository Settings"
+          ),
+          browserApprovals = emptyList(),
+          onReconnect = {},
+          onStartTakeover = {},
+          onEndTakeover = {},
+          onTogglePrivacy = {},
+          onApprove = {},
+          onReject = {},
+          onClose = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/browserTakeoverActive.png")
+  }
 }

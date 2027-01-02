@@ -5,6 +5,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,17 +33,23 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,8 +61,13 @@ import androidx.compose.ui.unit.sp
 import com.operator.android.data.BrowserLiveAction
 import com.operator.android.data.BrowserLiveUiState
 import com.operator.android.data.BrowserSessionState
+import com.operator.android.data.BrowserSpecialKey
+import com.operator.android.data.BrowserTouchMode
 import com.operator.android.data.formatBrowserActionSummary
 import com.operator.android.data.formatCompactUrl
+import com.operator.android.data.mapTouchToViewport
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Compact dock pill mounted above the composer whenever the thread's browser session
@@ -154,7 +168,11 @@ internal fun BrowserLiveModalSheet(
   onEndTakeover: () -> Unit,
   onTogglePrivacy: () -> Unit,
   onApprove: (ApprovalUi) -> Unit,
-  onReject: (ApprovalUi) -> Unit
+  onReject: (ApprovalUi) -> Unit,
+  onViewportTap: (Int, Int) -> Unit = { _, _ -> },
+  onViewportScroll: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+  onSendText: (String) -> Unit = {},
+  onSendSpecialKey: (BrowserSpecialKey) -> Unit = {}
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -172,7 +190,11 @@ internal fun BrowserLiveModalSheet(
       onTogglePrivacy = onTogglePrivacy,
       onApprove = onApprove,
       onReject = onReject,
-      onClose = onDismiss
+      onClose = onDismiss,
+      onViewportTap = onViewportTap,
+      onViewportScroll = onViewportScroll,
+      onSendText = onSendText,
+      onSendSpecialKey = onSendSpecialKey
     )
   }
 }
@@ -192,11 +214,18 @@ internal fun BrowserLiveSheetContent(
   onApprove: (ApprovalUi) -> Unit,
   onReject: (ApprovalUi) -> Unit,
   onClose: () -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  onViewportTap: (Int, Int) -> Unit = { _, _ -> },
+  onViewportScroll: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+  onSendText: (String) -> Unit = {},
+  onSendSpecialKey: (BrowserSpecialKey) -> Unit = {}
 ) {
   val hasPendingApproval = browserApprovals.isNotEmpty()
   val isTakeover = liveState.takeoverActive || liveState.sessionState == BrowserSessionState.OWNER_TAKEOVER
   val isHandoff = !isTakeover && (liveState.handoff != null || liveState.sessionState == BrowserSessionState.HANDOFF)
+  val canSendInput = liveState.sessionActive && (isTakeover || isHandoff) && !liveState.privacyBlurred
+  var touchMode by remember { mutableStateOf(BrowserTouchMode.TAP) }
+  var keyboardDraft by remember { mutableStateOf("") }
 
   val (statusTitle, dotColor, badgeLabel) = when {
     !liveState.error.isNullOrBlank() -> Triple("Connection interrupted", OperatorPalette.Danger, "ERROR")
@@ -325,7 +354,44 @@ internal fun BrowserLiveSheetContent(
       }
     }
 
-    // Live JPEG Viewport Frame
+    // Live JPEG Viewport Frame (interactive touch-to-CDP when takeover/handoff is active)
+    val viewportInteractionModifier = if (canSendInput) {
+      Modifier.pointerInput(touchMode, liveState.viewportWidth, liveState.viewportHeight) {
+        if (touchMode == BrowserTouchMode.TAP) {
+          detectTapGestures { offset ->
+            val pt = mapTouchToViewport(
+              touchX = offset.x,
+              touchY = offset.y,
+              boxWidth = size.width.toFloat(),
+              boxHeight = size.height.toFloat(),
+              viewportWidth = liveState.viewportWidth,
+              viewportHeight = liveState.viewportHeight
+            )
+            onViewportTap(pt.x, pt.y)
+          }
+        } else {
+          detectDragGestures { change, dragAmount ->
+            change.consume()
+            val deltaX = (-dragAmount.x * 2f).roundToInt()
+            val deltaY = (-dragAmount.y * 2f).roundToInt()
+            if (abs(deltaX) > 2 || abs(deltaY) > 2) {
+              val pt = mapTouchToViewport(
+                touchX = change.position.x,
+                touchY = change.position.y,
+                boxWidth = size.width.toFloat(),
+                boxHeight = size.height.toFloat(),
+                viewportWidth = liveState.viewportWidth,
+                viewportHeight = liveState.viewportHeight
+              )
+              onViewportScroll(pt.x, pt.y, deltaX, deltaY)
+            }
+          }
+        }
+      }
+    } else {
+      Modifier
+    }
+
     Surface(
       shape = RoundedCornerShape(14.dp),
       color = OperatorPalette.Background,
@@ -338,7 +404,9 @@ internal fun BrowserLiveSheetContent(
         .aspectRatio(aspectRatio)
     ) {
       Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+          .fillMaxSize()
+          .then(viewportInteractionModifier),
         contentAlignment = Alignment.Center
       ) {
         when {
@@ -418,6 +486,23 @@ internal fun BrowserLiveSheetContent(
           }
         }
       }
+    }
+
+    // Interactive Mobile Takeover Controls (Tap/Scroll toggle, special keys, keyboard input)
+    if (canSendInput) {
+      MobileTakeoverToolbar(
+        touchMode = touchMode,
+        onSelectTouchMode = { touchMode = it },
+        keyboardDraft = keyboardDraft,
+        onKeyboardDraftChange = { keyboardDraft = it },
+        onSendText = {
+          if (keyboardDraft.isNotEmpty()) {
+            onSendText(keyboardDraft)
+            keyboardDraft = ""
+          }
+        },
+        onSendSpecialKey = onSendSpecialKey
+      )
     }
 
     // Primary Takeover & Privacy Controls
@@ -512,6 +597,130 @@ internal fun BrowserLiveSheetContent(
     }
 
     Spacer(Modifier.height(8.dp))
+  }
+}
+
+@Composable
+private fun MobileTakeoverToolbar(
+  touchMode: BrowserTouchMode,
+  onSelectTouchMode: (BrowserTouchMode) -> Unit,
+  keyboardDraft: String,
+  onKeyboardDraftChange: (String) -> Unit,
+  onSendText: () -> Unit,
+  onSendSpecialKey: (BrowserSpecialKey) -> Unit
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = OperatorPalette.Background,
+    border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
+    modifier = Modifier.fillMaxWidth()
+  ) {
+    Column(
+      modifier = Modifier.padding(10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      // Tap / Scroll mode toggle + Special Keys row
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        TouchModeChip(
+          label = "Tap",
+          selected = touchMode == BrowserTouchMode.TAP,
+          onClick = { onSelectTouchMode(BrowserTouchMode.TAP) }
+        )
+        TouchModeChip(
+          label = "Scroll",
+          selected = touchMode == BrowserTouchMode.SCROLL,
+          onClick = { onSelectTouchMode(BrowserTouchMode.SCROLL) }
+        )
+        Spacer(Modifier.width(4.dp))
+        BrowserSpecialKey.entries.forEach { specialKey ->
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, OperatorPalette.Hairline),
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable { onSendSpecialKey(specialKey) }
+          ) {
+            Text(
+              text = specialKey.label,
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = FontFamily.Monospace,
+              color = OperatorPalette.TextPrimary,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+          }
+        }
+      }
+
+      // Mobile keyboard text dispatch row
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        OutlinedTextField(
+          value = keyboardDraft,
+          onValueChange = onKeyboardDraftChange,
+          placeholder = {
+            Text(
+              text = "Type into browser…",
+              style = MaterialTheme.typography.bodySmall,
+              color = OperatorPalette.TextSecondary
+            )
+          },
+          singleLine = true,
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = OperatorPalette.Accent,
+            unfocusedBorderColor = OperatorPalette.Hairline,
+            focusedTextColor = OperatorPalette.TextPrimary,
+            unfocusedTextColor = OperatorPalette.TextPrimary,
+            cursorColor = OperatorPalette.Accent
+          ),
+          modifier = Modifier.weight(1f)
+        )
+        Button(
+          onClick = onSendText,
+          enabled = keyboardDraft.isNotEmpty(),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = OperatorPalette.Accent,
+            contentColor = OperatorPalette.OnAccent
+          ),
+          modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+        ) {
+          Text("Send", fontWeight = FontWeight.SemiBold)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun TouchModeChip(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit
+) {
+  Surface(
+    shape = RoundedCornerShape(8.dp),
+    color = if (selected) OperatorPalette.AccentSoft else OperatorPalette.Surface,
+    border = BorderStroke(1.dp, if (selected) OperatorPalette.Accent else OperatorPalette.Hairline),
+    modifier = Modifier
+      .clip(RoundedCornerShape(8.dp))
+      .clickable(onClick = onClick)
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+      color = if (selected) OperatorPalette.Accent else OperatorPalette.TextSecondary,
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+    )
   }
 }
 

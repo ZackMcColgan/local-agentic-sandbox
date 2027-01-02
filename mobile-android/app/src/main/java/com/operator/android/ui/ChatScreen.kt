@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.operator.android.data.BrowserLiveUiState
+import com.operator.android.data.BrowserSpecialKey
 import com.operator.android.data.CompactResult
 import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
@@ -257,6 +258,10 @@ fun PhasedChatContent(
   onStartBrowserLiveTakeover: () -> Unit = {},
   onEndBrowserLiveTakeover: () -> Unit = {},
   onToggleBrowserPrivacy: () -> Unit = {},
+  onBrowserViewportTap: (Int, Int) -> Unit = { _, _ -> },
+  onBrowserViewportScroll: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+  onBrowserSendText: (String) -> Unit = {},
+  onBrowserSendSpecialKey: (BrowserSpecialKey) -> Unit = {},
   onInstallUpdate: () -> Unit = {},
   onDraftChange: ((String) -> Unit)? = null,
   onDismissError: () -> Unit = {},
@@ -465,7 +470,11 @@ fun PhasedChatContent(
         onEndTakeover = onEndBrowserLiveTakeover,
         onTogglePrivacy = onToggleBrowserPrivacy,
         onApprove = onApprove,
-        onReject = onDeny
+        onReject = onDeny,
+        onViewportTap = onBrowserViewportTap,
+        onViewportScroll = onBrowserViewportScroll,
+        onSendText = onBrowserSendText,
+        onSendSpecialKey = onBrowserSendSpecialKey
       )
     }
 
@@ -907,6 +916,10 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       onStartBrowserLiveTakeover = viewModel::startBrowserTakeover,
       onEndBrowserLiveTakeover = viewModel::endBrowserTakeover,
       onToggleBrowserPrivacy = viewModel::toggleBrowserPrivacy,
+      onBrowserViewportTap = viewModel::sendBrowserTap,
+      onBrowserViewportScroll = viewModel::sendBrowserScroll,
+      onBrowserSendText = viewModel::sendBrowserText,
+      onBrowserSendSpecialKey = viewModel::sendBrowserSpecialKey,
       onInstallUpdate = viewModel::installUpdate,
       onDraftChange = viewModel::updateDraft,
       onDismissError = viewModel::dismissError,
