@@ -21,6 +21,10 @@ class OperatorApplication : Application() {
   lateinit var notifications: Notifications
     private set
 
+  /** Live sync coordinator for `/api/threads` + `/api/host/approvals` polling and notifications. */
+  lateinit var liveSyncManager: LiveSyncManager
+    private set
+
   /** Coroutine scope for fire-and-forget notification action calls. */
   val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -34,5 +38,10 @@ class OperatorApplication : Application() {
       onStop = { threadId -> scope.launch { repository.stopTurn(threadId) } }
     )
     notifications.ensureChannels()
+    liveSyncManager = LiveSyncManager(
+      repository = repository,
+      notifications = notifications,
+      scope = scope
+    )
   }
 }
