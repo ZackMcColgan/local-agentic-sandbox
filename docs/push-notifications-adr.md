@@ -16,14 +16,14 @@ We need an event-driven push architecture that delivers approval prompts, blocke
 
 ## Options Evaluated
 
-| Criterion | Option A: Firebase Cloud Messaging (FCM) | Option B: UnifiedPush + Self-Hosted `ntfy` |
-| --- | --- | --- |
-| **Cloud / Vendor Dependency** | Requires Firebase project, Google Cloud credentials (`google-services.json`), and Google Play Services on device. | Zero Google Play Services or third-party cloud dependency. Fully self-hostable via `binwiederhier/ntfy`. |
-| **LAN / Tailscale / Air-Gapped K8s** | Fails without outbound internet access to `fcm.googleapis.com` and Google's push infrastructure. | Works natively on LAN, Tailscale, WireGuard, and air-gapped Kubernetes clusters (`http://ntfy:80`). |
-| **Android Battery & Foreground Service** | No foreground service in the Android app (relies on GMS). | No foreground service in the Android app. UnifiedPush distributor (e.g. `ntfy` Android app) manages a single shared push connection (or WebSocket/SSE) for all UnifiedPush apps. |
-| **Open Standard & Portability** | Proprietary Google SDK + Play Services lock-in (breaks on de-Googled / GrapheneOS / F-Droid builds). | Open Android standard (`org.unifiedpush.android.*` intents). Works with `io.heckel.ntfy`, NextPush, Sunup, or any UnifiedPush distributor. |
-| **Data Privacy** | Notification payloads traverse Google servers unless end-to-end encrypted with custom key management. | Payloads stay inside the user's own network and self-hosted `ntfy` container. |
-| **Operational Overhead** | Manage Firebase service account keys, OAuth2 token refresh, and Play Console / GMS SDK updates. | Single lightweight stateless container (`binwiederhier/ntfy:latest`, ~30 MB RAM), simple HTTP POST delivery. |
+| Criterion                                | Option A: Firebase Cloud Messaging (FCM)                                                                          | Option B: UnifiedPush + Self-Hosted `ntfy`                                                                                                                                       |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Cloud / Vendor Dependency**            | Requires Firebase project, Google Cloud credentials (`google-services.json`), and Google Play Services on device. | Zero Google Play Services or third-party cloud dependency. Fully self-hostable via `binwiederhier/ntfy`.                                                                         |
+| **LAN / Tailscale / Air-Gapped K8s**     | Fails without outbound internet access to `fcm.googleapis.com` and Google's push infrastructure.                  | Works natively on LAN, Tailscale, WireGuard, and air-gapped Kubernetes clusters (`http://ntfy:80`).                                                                              |
+| **Android Battery & Foreground Service** | No foreground service in the Android app (relies on GMS).                                                         | No foreground service in the Android app. UnifiedPush distributor (e.g. `ntfy` Android app) manages a single shared push connection (or WebSocket/SSE) for all UnifiedPush apps. |
+| **Open Standard & Portability**          | Proprietary Google SDK + Play Services lock-in (breaks on de-Googled / GrapheneOS / F-Droid builds).              | Open Android standard (`org.unifiedpush.android.*` intents). Works with `io.heckel.ntfy`, NextPush, Sunup, or any UnifiedPush distributor.                                       |
+| **Data Privacy**                         | Notification payloads traverse Google servers unless end-to-end encrypted with custom key management.             | Payloads stay inside the user's own network and self-hosted `ntfy` container.                                                                                                    |
+| **Operational Overhead**                 | Manage Firebase service account keys, OAuth2 token refresh, and Play Console / GMS SDK updates.                   | Single lightweight stateless container (`binwiederhier/ntfy:latest`, ~30 MB RAM), simple HTTP POST delivery.                                                                     |
 
 ## Decision
 
