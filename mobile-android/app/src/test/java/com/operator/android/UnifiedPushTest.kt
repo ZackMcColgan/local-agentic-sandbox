@@ -9,6 +9,7 @@ import com.operator.android.data.OperatorSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -186,5 +187,56 @@ class UnifiedPushTest {
     assertFalse(disabled.connected)
     assertEquals("Disabled", disabled.statusLabel)
     assertEquals("", settings.pushEndpoint)
+  }
+
+  @Test fun liveSyncStopsPersistentPollingWhenPushConnected() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val settings = OperatorSettings(context)
+    val repo = OperatorRepository(settings)
+    val notifications = Notifications(context = context, onApprove = {}, onStop = {})
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val syncManager = LiveSyncManager(repo, notifications, scope)
+
+    // Without push connected, fallback polling activates
+    syncManager.setPushConnected(false)
+    syncManager.startForegroundSync(LiveSyncManager.FOREGROUND_POLL_MS)
+    assertTrue("Expected fallback polling when push is disconnected", syncManager.isPollingActive)
+
+    // Once UnifiedPush connects, persistent polling stops immediately
+    syncManager.setPushConnected(true)
+    assertFalse("Persistent polling must stop when UnifiedPush connects", syncManager.isPollingActive)
+
+    // Subsequent startForegroundSync while connected must NOT restart polling
+    syncManager.startForegroundSync(LiveSyncManager.FOREGROUND_POLL_MS)
+    assertFalse("startForegroundSync must not restart polling while push is connected", syncManager.isPollingActive)
+  }
+
+  @Test fun pushIncomingEventsFlowEmitsParsedMessages() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val settings = OperatorSettings(context)
+    val repo = OperatorRepository(settings)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val manager = PushRegistrationManager(context, settings, repo, scope)
+
+    val received = mutableListOf<PushMessagePayload>()
+    val collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    val job = collectorScope.launch {
+      manager.incomingEvents.collect { received.add(it) }
+    }
+    val sample = PushMessagePayload(
+      type = "run_finished",
+      threadId = "t-push-1",
+      title = "Reply ready",
+      body = "Done",
+      approvalId = null,
+      status = "completed",
+      prUrl = null,
+      timestamp = null
+    )
+    manager.onPushMessage(sample)
+    assertEquals(1, received.size)
+    assertEquals("t-push-1", received.first().threadId)
+    assertEquals("run_finished", received.first().type)
+    job.cancel()
   }
 }

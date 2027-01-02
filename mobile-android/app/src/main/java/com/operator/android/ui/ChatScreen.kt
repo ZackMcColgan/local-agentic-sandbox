@@ -747,10 +747,20 @@ fun PhasedChatContent(
 
       if (state.assistantReply.isNotBlank()) {
         item {
-          AssistantMessageBody(
-            content = state.assistantReply,
-            onOpenFullscreen = { fullscreenMedia = it }
-          )
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AssistantMessageBody(
+              content = state.assistantReply,
+              onOpenFullscreen = { fullscreenMedia = it }
+            )
+            if (!state.running) {
+              AssistantActionRow(
+                text = state.assistantReply,
+                isSpeaking = ttsController.isSpeaking("preview-assistant-reply"),
+                onToggleTts = { ttsController.toggle("preview-assistant-reply", state.assistantReply) },
+                onShare = onShareMessage
+              )
+            }
+          }
         }
       }
       }

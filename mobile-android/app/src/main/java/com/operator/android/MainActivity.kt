@@ -44,8 +44,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
@@ -104,9 +107,36 @@ class MainActivity : ComponentActivity() {
 
     // Deep link from a notification: validate threadId before opening.
     handleDeepLink(intent)
+
+    // Wire UnifiedPush connection state + incoming push events so persistent
+    // foreground polling is replaced by event-driven push refreshes whenever connected.
+    val app = application as OperatorApplication
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        launch {
+          app.pushRegistrationManager.state.collect { pushState ->
+            app.liveSyncManager.setPushConnected(pushState.connected)
+            chatViewModel.setPushConnected(pushState.connected)
+            if (pushState.connected) {
+              app.liveSyncManager.stopPolling()
+              chatViewModel.stopLiveThreadSync()
+            } else {
+              app.liveSyncManager.startForegroundSync(LiveSyncManager.FOREGROUND_POLL_MS)
+              chatViewModel.startLiveThreadSync()
+            }
+          }
+        }
+        launch {
+          app.pushRegistrationManager.incomingEvents.collect { payload ->
+            app.liveSyncManager.onPushEvent()
+            chatViewModel.onPushEvent(payload)
+          }
+        }
+      }
+    }
+
     setContent {
       OperatorTheme {
-        val app = application as OperatorApplication
         OperatorShell(chatViewModel, settings, repository, app.pushRegistrationManager)
       }
     }
@@ -115,9 +145,11 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     val app = application as OperatorApplication
-    app.liveSyncManager.setPollInterval(LiveSyncManager.FOREGROUND_POLL_MS)
-    app.liveSyncManager.startPolling(LiveSyncManager.FOREGROUND_POLL_MS)
-    app.pushRegistrationManager.registerIfEnabled()
+    val pushConnected = app.pushRegistrationManager.registerIfEnabled()
+      .let { app.pushRegistrationManager.isPushConnected() }
+    app.liveSyncManager.setPushConnected(pushConnected)
+    chatViewModel.setPushConnected(pushConnected)
+    app.liveSyncManager.startForegroundSync(LiveSyncManager.FOREGROUND_POLL_MS)
     chatViewModel.startLiveThreadSync()
     chatViewModel.syncNow()
   }

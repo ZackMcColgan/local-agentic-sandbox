@@ -581,10 +581,12 @@ fun SettingsScreenContent(
           verticalAlignment = Alignment.CenterVertically
         ) {
           Text(
-            "Push Notifications (UnifiedPush / ntfy)",
+            "Push Notifications",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = OperatorPalette.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
           )
           Surface(

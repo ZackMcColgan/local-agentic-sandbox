@@ -1405,30 +1405,56 @@ private fun MermaidFlowchartCanvas(chart: MermaidFlowchart) {
   val layers = (0..maxLayer).map { l -> chart.nodes.filter { layerOf[it.id] == l } }
   val maxPerLayer = layers.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
 
-  val canvasWidth = if (chart.horizontal) max(320, (maxLayer + 1) * 145).dp else max(300, maxPerLayer * 145).dp
-  val canvasHeight = if (chart.horizontal) max(150, maxPerLayer * 78).dp else max(180, (maxLayer + 1) * 86).dp
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val availableWidth = maxWidth.coerceAtLeast(240.dp)
+    val layerCount = layers.size.coerceAtLeast(1)
+    val horizontalGapDp = 22.dp
+    val sidePadDp = 8.dp
+    val fittedNodeWDp = if (chart.horizontal && layerCount in 1..3) {
+      val maxForFit = (availableWidth - sidePadDp * 2 - horizontalGapDp * (layerCount - 1)) / layerCount
+      maxForFit.coerceIn(82.dp, 112.dp)
+    } else {
+      104.dp
+    }
+    val canvasWidth = if (chart.horizontal) {
+      if (layerCount <= 3) availableWidth
+      else maxOf(availableWidth, (layerCount * 130).dp)
+    } else {
+      maxOf(availableWidth, (maxPerLayer * 124).dp)
+    }
+    val canvasHeight = if (chart.horizontal) {
+      max(120, maxPerLayer * 68).dp
+    } else {
+      max(150, layerCount * 76).dp
+    }
 
-  Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-    Canvas(modifier = Modifier.size(width = canvasWidth, height = canvasHeight)) {
-      val nodeW = 104.dp.toPx()
-      val nodeH = 38.dp.toPx()
-      val centers = HashMap<String, Offset>()
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+      Canvas(modifier = Modifier.size(width = canvasWidth, height = canvasHeight)) {
+        val nodeW = fittedNodeWDp.toPx()
+        val nodeH = 38.dp.toPx()
+        val padX = sidePadDp.toPx() + nodeW / 2f
+        val padY = 14.dp.toPx() + nodeH / 2f
+        val centers = HashMap<String, Offset>()
 
-      layers.forEachIndexed { lIdx, layerNodes ->
-        layerNodes.forEachIndexed { nIdx, node ->
-          val cx = if (chart.horizontal) {
-            (size.width / (layers.size + 1)) * (lIdx + 1)
-          } else {
-            (size.width / (layerNodes.size + 1)) * (nIdx + 1)
+        layers.forEachIndexed { lIdx, layerNodes ->
+          layerNodes.forEachIndexed { nIdx, node ->
+            val cx = if (chart.horizontal) {
+              if (layers.size <= 1) size.width / 2f
+              else padX + (size.width - 2f * padX) * lIdx / (layers.size - 1)
+            } else {
+              if (layerNodes.size <= 1) size.width / 2f
+              else padX + (size.width - 2f * padX) * nIdx / (layerNodes.size - 1)
+            }
+            val cy = if (chart.horizontal) {
+              if (layerNodes.size <= 1) size.height / 2f
+              else padY + (size.height - 2f * padY) * nIdx / (layerNodes.size - 1)
+            } else {
+              if (layers.size <= 1) size.height / 2f
+              else padY + (size.height - 2f * padY) * lIdx / (layers.size - 1)
+            }
+            centers[node.id] = Offset(cx, cy)
           }
-          val cy = if (chart.horizontal) {
-            (size.height / (layerNodes.size + 1)) * (nIdx + 1)
-          } else {
-            (size.height / (layers.size + 1)) * (lIdx + 1)
-          }
-          centers[node.id] = Offset(cx, cy)
         }
-      }
 
       val edgeLabelPaint = android.graphics.Paint().apply {
         isAntiAlias = true
@@ -1518,6 +1544,7 @@ private fun MermaidFlowchartCanvas(chart: MermaidFlowchart) {
         )
       }
     }
+  }
   }
 }
 

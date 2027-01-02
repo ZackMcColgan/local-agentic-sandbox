@@ -56,6 +56,7 @@ import {
 } from "@/lib/chat/piToolCallBridge";
 import { cleanResidualToolTags } from "@/lib/toolParser";
 import { buildConversationMessagesFromThread } from "@/lib/chat/threadHistory";
+import { publishPushEvent } from "@/lib/pushNotifications";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
 
 const getLlmBaseUrl = () =>
@@ -925,6 +926,23 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                 threadStore.addMessage(persistThreadId, assistantMsg);
               } catch (persistErr) {
                 console.warn("[ChatRoute] Failed to persist Pi assistant message:", persistErr);
+              }
+              if (!isTemporaryThreadId(persistThreadId)) {
+                const snippet = finalContent.replace(/\s+/g, " ").trim().slice(0, 140);
+                void publishPushEvent({
+                  type: finalStatus === "completed" ? "run_finished" : "needs_attention",
+                  threadId: persistThreadId,
+                  title:
+                    finalStatus === "completed"
+                      ? "Reply ready"
+                      : "Turn needs attention",
+                  body:
+                    snippet ||
+                    (finalStatus === "completed"
+                      ? "Your chat turn finished."
+                      : "The chat turn stopped before completing."),
+                  status: finalStatus,
+                }).catch(() => {});
               }
             }
             await sendEvent({

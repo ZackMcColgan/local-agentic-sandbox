@@ -5,8 +5,11 @@ import android.content.Intent
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -33,6 +36,16 @@ class PushRegistrationManager(
 ) {
   private val _state = MutableStateFlow(computeState())
   val state: StateFlow<PushRegistrationState> = _state.asStateFlow()
+
+  private val _incomingEvents = MutableSharedFlow<PushMessagePayload>(extraBufferCapacity = 16)
+  val incomingEvents: SharedFlow<PushMessagePayload> = _incomingEvents.asSharedFlow()
+
+  fun isPushConnected(): Boolean = _state.value.connected
+
+  /** Emits a received UnifiedPush payload so foreground screens can refresh immediately. */
+  fun onPushMessage(payload: PushMessagePayload) {
+    _incomingEvents.tryEmit(payload)
+  }
 
   /**
    * Returns installed UnifiedPush distributor package names, placing

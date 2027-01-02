@@ -103,6 +103,7 @@ class UnifiedPushReceiver : BroadcastReceiver() {
         val raw = extractMessageText(intent) ?: return
         val payload = parsePushPayload(raw) ?: return
         dispatchPushPayload(payload, app.notifications)
+        app.pushRegistrationManager.onPushMessage(payload)
       }
       ACTION_UNREGISTERED -> {
         val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()

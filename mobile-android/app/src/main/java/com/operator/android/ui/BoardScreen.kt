@@ -584,7 +584,7 @@ private fun BoardFilterChips(
       .fillMaxWidth()
       .horizontalScroll(rememberScrollState())
       .padding(horizontal = 16.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp)
+    horizontalArrangement = Arrangement.spacedBy(6.dp)
   ) {
     for (filter in BoardFilter.entries) {
       val isSelected = filter == selected
@@ -609,10 +609,12 @@ private fun BoardFilterChips(
       ) {
         Text(
           "${filter.label} ($count)",
-          style = MaterialTheme.typography.labelMedium,
+          style = MaterialTheme.typography.labelSmall,
           fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
           color = if (isSelected) OperatorPalette.Accent else OperatorPalette.TextSecondary,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+          maxLines = 1,
+          softWrap = false,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
       }
     }
