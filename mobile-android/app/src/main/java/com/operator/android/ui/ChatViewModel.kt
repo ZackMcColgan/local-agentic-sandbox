@@ -942,6 +942,17 @@ class ChatViewModel(
     if (_state.value.listening) voiceSteer.stop()
     voiceErrorClearJob?.cancel()
     hasOpenedThread = true
+    val priorHistory: List<Pair<String, String>> = _state.value.messages
+      .filter { !it.pending && (it.role == "user" || it.role == "assistant") }
+      .mapNotNull { bubble ->
+        val textContent = if (bubble.role == "user") {
+          bubble.rawContent.ifBlank { bubble.content }.trim()
+        } else {
+          bubble.content.ifBlank { bubble.rawContent }.trim()
+        }
+        if (textContent.isEmpty()) null else bubble.role to textContent
+      }
+      .takeLast(MAX_CHAT_HISTORY_MESSAGES)
     _state.update { current ->
       current.copy(
         busy = true,
@@ -976,7 +987,8 @@ class ChatViewModel(
         threadId = threadId,
         userMessage = outbound,
         model = selectedModel,
-        reasoningEffort = selectedEffort
+        reasoningEffort = selectedEffort,
+        history = priorHistory
       ).collect { event ->
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {
@@ -1489,5 +1501,6 @@ class ChatViewModel(
   companion object {
     private const val VOICE_ERROR_AUTO_DISMISS_MS = 4_500L
     private const val LIVE_THREAD_SYNC_INTERVAL_MS = 3_000L
+    private const val MAX_CHAT_HISTORY_MESSAGES = 40
   }
 }

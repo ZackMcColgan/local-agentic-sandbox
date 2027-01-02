@@ -402,16 +402,25 @@ data class ModelOption(
   val defaultReasoningEffort: String = "xhigh"
 )
 
-/** Builds the JSON request body for POST /api/chat, including optional model and reasoning_effort. */
+/** Builds the JSON request body for POST /api/chat, including optional history, model, and reasoning_effort. */
 internal fun buildChatRequestPayload(
   threadId: String,
   userMessage: String,
   model: String? = null,
-  reasoningEffort: String? = null
+  reasoningEffort: String? = null,
+  history: List<Pair<String, String>> = emptyList()
 ): JSONObject {
+  val messagesArray = org.json.JSONArray()
+  for ((role, content) in history) {
+    val cleanRole = role.trim().lowercase()
+    if ((cleanRole == "user" || cleanRole == "assistant") && content.isNotBlank()) {
+      messagesArray.put(JSONObject().put("role", cleanRole).put("content", content))
+    }
+  }
+  messagesArray.put(JSONObject().put("role", "user").put("content", userMessage))
   val payload = JSONObject()
     .put("threadId", threadId)
-    .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
+    .put("messages", messagesArray)
   val cleanModel = model?.trim().orEmpty()
   if (cleanModel.isNotEmpty()) {
     payload.put("model", cleanModel)
@@ -1076,14 +1085,16 @@ class OperatorRepository(private val settings: OperatorSettings) {
     threadId: String,
     userMessage: String,
     model: String? = null,
-    reasoningEffort: String? = null
+    reasoningEffort: String? = null,
+    history: List<Pair<String, String>> = emptyList()
   ): Flow<ChatEvent> = flow {
     val connection = connect("POST", "/api/chat")
     val payload = buildChatRequestPayload(
       threadId = threadId,
       userMessage = userMessage,
       model = model,
-      reasoningEffort = reasoningEffort
+      reasoningEffort = reasoningEffort,
+      history = history
     )
     try {
       connection.doOutput = true
