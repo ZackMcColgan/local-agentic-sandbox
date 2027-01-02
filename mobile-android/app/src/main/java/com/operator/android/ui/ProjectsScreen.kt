@@ -64,6 +64,7 @@ import com.operator.android.data.ProjectDetail
 import com.operator.android.data.ProjectDiffFile
 import com.operator.android.data.ProjectFileEntry
 import com.operator.android.data.createProject
+import com.operator.android.data.deleteProject
 import com.operator.android.data.fetchDeployStatus
 import com.operator.android.data.fetchProjectDiff
 import com.operator.android.data.fetchProjectFiles
@@ -198,6 +199,18 @@ fun ProjectsScreen(
           .onFailure { error = it.message ?: "Failed to update allowlist" }
       }
     },
+    onDeleteProject = { project ->
+      scope.launch {
+        repository.deleteProject(project.id)
+          .onSuccess {
+            projects = projects.filterNot { it.id == project.id }
+            if (selectedProject?.id == project.id) {
+              selectedProject = null
+            }
+          }
+          .onFailure { error = it.message ?: "Failed to delete project" }
+      }
+    },
     onSelectProject = { project ->
       selectedProject = project
       selectedTab = ProjectDetailTab.Tasks
@@ -237,6 +250,7 @@ fun BuildsProjectsScreenContent(
   onDismissAddDialog: () -> Unit = {},
   onCreateProject: (name: String, rootPath: String, baseBranch: String) -> Unit = { _, _, _ -> },
   onToggleAllowlist: (ProjectDetail, Boolean) -> Unit = { _, _ -> },
+  onDeleteProject: ((ProjectDetail) -> Unit)? = null,
   onSelectProject: (ProjectDetail) -> Unit = {},
   onBackFromDetail: () -> Unit = {},
   onSelectTab: (ProjectDetailTab) -> Unit = {},
@@ -260,7 +274,8 @@ fun BuildsProjectsScreenContent(
         onBack = onBackFromDetail,
         onRefresh = onRefresh,
         onSelectTab = onSelectTab,
-        onToggleAllowlist = { allowlisted -> onToggleAllowlist(selectedProject, allowlisted) }
+        onToggleAllowlist = { allowlisted -> onToggleAllowlist(selectedProject, allowlisted) },
+        onDeleteProject = onDeleteProject?.let { handler -> { handler(selectedProject) } }
       )
     } else {
       ProjectsListHeader(
@@ -622,7 +637,8 @@ private fun ProjectDetailView(
   onBack: () -> Unit,
   onRefresh: () -> Unit,
   onSelectTab: (ProjectDetailTab) -> Unit,
-  onToggleAllowlist: (Boolean) -> Unit
+  onToggleAllowlist: (Boolean) -> Unit,
+  onDeleteProject: (() -> Unit)? = null
 ) {
   Column(Modifier.fillMaxSize()) {
     // Detail header with Back button
@@ -657,6 +673,11 @@ private fun ProjectDetailView(
         )
       }
       AllowlistPill(allowlisted = project.allowlisted)
+      if (onDeleteProject != null) {
+        TextButton(onClick = onDeleteProject) {
+          Text("Delete", color = OperatorPalette.Danger, style = MaterialTheme.typography.labelMedium)
+        }
+      }
       IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
         Icon(
           Icons.Default.Refresh,
