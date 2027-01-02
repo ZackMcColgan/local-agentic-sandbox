@@ -3,6 +3,8 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <!-- Needed for ACTION_VIEW APK installs via the system package installer (API 26+). -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- Required on Android 11+ (API 30+) to query and bind on-device SpeechRecognizer services. -->
@@ -47,5 +49,10 @@
     <receiver
       android:name=".NotificationActionReceiver"
       android:exported="false" />
+    <!-- Background live sync service for off-screen approval & run completion alerts. -->
+    <service
+      android:name=".BackgroundSyncService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
   </application>
 </manifest>

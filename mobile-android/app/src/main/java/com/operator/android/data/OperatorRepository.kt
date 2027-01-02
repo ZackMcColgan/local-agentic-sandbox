@@ -584,6 +584,80 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }
 
+  /** Result of an ETag-conditional GET /api/threads/{id} sync poll. */
+  sealed class ThreadSyncResult {
+    data object NotModified : ThreadSyncResult()
+    data class Updated(
+      val detail: ThreadDetail,
+      val etag: String?,
+      val status: String,
+      val hasActiveTurn: Boolean
+    ) : ThreadSyncResult()
+  }
+
+  /**
+   * Conditional thread sync via GET /api/threads/{id}?omitHeavyTraceResults=1 with
+   * If-None-Match so unchanged threads return HTTP 304 without re-parsing JSON.
+   */
+  suspend fun syncThreadIfModified(
+    threadId: String,
+    lastEtag: String?
+  ): Result<ThreadSyncResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}?omitHeavyTraceResults=1"
+      val connection = connect("GET", path)
+      if (!lastEtag.isNullOrBlank()) {
+        connection.setRequestProperty("If-None-Match", lastEtag)
+      }
+      try {
+        val status = connection.responseCode
+        if (status == HttpURLConnection.HTTP_NOT_MODIFIED) {
+          return@runCatching ThreadSyncResult.NotModified
+        }
+        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
+        if (status !in 200..299) {
+          val msg = runCatching { JSONObject(text).optString("error") }.getOrNull().orEmpty()
+          throw IllegalStateException("HTTP $status: ${msg.ifBlank { text.take(120) }}")
+        }
+        val etag = connection.getHeaderField("ETag")?.trim()?.ifBlank { null }
+        val json = JSONObject(text)
+        val thread = json.optJSONObject("thread") ?: JSONObject()
+        val messages = thread.optJSONArray("messages") ?: org.json.JSONArray()
+        val parsedMessages = (0 until messages.length()).mapNotNull { index ->
+          val message = messages.getJSONObject(index)
+          val id = message.optString("id")
+          if (id.isBlank()) null
+          else StoredMessage(
+            id = id,
+            role = message.optString("role"),
+            content = message.optString("content"),
+            thought = message.optString("thought").ifBlank { null }
+          )
+        }
+        val model = thread.optString("model").trim().ifBlank { null }
+        val reasoningEffort = thread.optString("reasoningEffort").trim().lowercase()
+          .takeIf { it in setOf("low", "medium", "high", "xhigh") }
+        val threadStatus = thread.optString("status").trim()
+        val activeTurn = json.optJSONObject("activeTurn")
+        val hasActiveTurn = activeTurn != null &&
+          activeTurn.optString("status").lowercase() !in setOf("completed", "stopped", "failed", "idle")
+        ThreadSyncResult.Updated(
+          detail = ThreadDetail(
+            messages = parsedMessages,
+            model = model,
+            reasoningEffort = reasoningEffort
+          ),
+          etag = etag,
+          status = threadStatus,
+          hasActiveTurn = hasActiveTurn
+        )
+      } finally {
+        connection.disconnect()
+      }
+    }
+  }
+
   /** Loads prior messages + per-thread model/effort from GET /api/threads/{id}. */
   suspend fun fetchThreadDetail(threadId: String): Result<ThreadDetail> = withContext(Dispatchers.IO) {
     runCatching {

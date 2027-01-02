@@ -51,6 +51,13 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putBoolean(KEY_VOICE_DRAFT_ENABLED, value).apply()
     }
 
+  /** When true, [com.operator.android.BackgroundSyncService] keeps polling for approvals & run updates off-screen. */
+  var backgroundSyncEnabled: Boolean
+    get() = prefs.getBoolean(KEY_BACKGROUND_SYNC_ENABLED, true)
+    set(value) {
+      prefs.edit().putBoolean(KEY_BACKGROUND_SYNC_ENABLED, value).apply()
+    }
+
   /** Resets the sandbox endpoint back to [DEFAULT_BASE_URL]. */
   fun resetBaseUrl() {
     baseUrl = DEFAULT_BASE_URL
@@ -79,6 +86,7 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
     private const val KEY_BASE_URL = "base_url"
     private const val KEY_API_TOKEN = "api_token"
     private const val KEY_VOICE_DRAFT_ENABLED = "voice_draft_enabled"
+    private const val KEY_BACKGROUND_SYNC_ENABLED = "background_sync_enabled"
     private const val KEY_THREAD_MODEL_PREFIX = "thread_model_"
     private const val KEY_THREAD_EFFORT_PREFIX = "thread_effort_"
   }
