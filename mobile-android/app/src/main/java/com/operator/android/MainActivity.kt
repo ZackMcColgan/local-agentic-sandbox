@@ -108,6 +108,28 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun onStart() {
+    super.onStart()
+    val app = application as OperatorApplication
+    BackgroundSyncService.stop(this)
+    app.liveSyncManager.setPollInterval(LiveSyncManager.FOREGROUND_POLL_MS)
+    app.liveSyncManager.startPolling(LiveSyncManager.FOREGROUND_POLL_MS)
+    chatViewModel.startLiveThreadSync()
+    chatViewModel.syncNow()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    chatViewModel.stopLiveThreadSync()
+    val app = application as OperatorApplication
+    val hasActiveRuns = app.liveSyncManager.status.value.activeRuns > 0 || chatViewModel.state.value.busy
+    if (!isChangingConfigurations && (settings.backgroundSyncEnabled || hasActiveRuns)) {
+      runCatching { BackgroundSyncService.start(this) }
+    } else if (!isChangingConfigurations) {
+      app.liveSyncManager.stopPolling()
+    }
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     // FLAG_ACTIVITY_SINGLE_TOP taps arrive here instead of onCreate: route the
