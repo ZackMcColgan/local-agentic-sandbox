@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import com.operator.android.BuildConfig
 import com.operator.android.PushRegistrationManager
 import com.operator.android.data.HostSettingsSummary
-import com.operator.android.data.MorningSummary
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.ProjectInfo
@@ -104,93 +103,6 @@ private fun ScreenHeader(
       }
     }
   }
-}
-
-/** Stateless Morning Report UI used by [MorningScreen] and Roborazzi screenshot tests. */
-@Composable
-fun MorningScreenContent(
-  report: MorningSummary?,
-  loading: Boolean,
-  error: String?,
-  onOpenDrawer: () -> Unit,
-  onRefresh: () -> Unit,
-  contentPadding: PaddingValues = PaddingValues(0.dp)
-) {
-  Column(
-    Modifier
-      .fillMaxSize()
-      .background(OperatorPalette.Background)
-      .padding(contentPadding)
-  ) {
-    ScreenHeader("Morning Report", onOpenDrawer = onOpenDrawer, onRefresh = onRefresh)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-    if (loading && report == null) {
-      Text("Loading report…", color = OperatorPalette.TextSecondary, modifier = Modifier.padding(16.dp))
-    }
-    report?.let { summary ->
-      Column(
-        Modifier
-          .weight(1f)
-          .verticalScroll(rememberScrollState())
-          .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-      ) {
-        Surface(shape = RoundedCornerShape(14.dp), color = OperatorPalette.Surface, modifier = Modifier.fillMaxWidth()) {
-          Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Total: ${summary.totalTasks}", color = OperatorPalette.TextPrimary)
-            Text("Done: ${summary.completed}", color = OperatorPalette.Accent)
-            Text("Active: ${summary.active}", color = OperatorPalette.Warn)
-            Text("Failed: ${summary.failed}", color = MaterialTheme.colorScheme.error)
-          }
-        }
-        val displayMarkdown = remember(summary.summaryText) {
-          val raw = summary.summaryText
-          if (raw.length <= 16_000) {
-            raw
-          } else {
-            val kb = (raw.length / 1024).coerceAtLeast(1)
-            raw.take(16_000).trimEnd() + "\n\n---\n*Report truncated (showing first 16 KB of ~${kb} KB).*"
-          }
-        }
-        MarkdownMessage(content = displayMarkdown)
-      }
-    }
-  }
-}
-
-/** Morning report screen wired to GET /api/morning-report. */
-@Composable
-fun MorningScreen(
-  repository: OperatorRepository,
-  onOpenDrawer: () -> Unit,
-  contentPadding: PaddingValues
-) {
-  var report by remember { mutableStateOf<MorningSummary?>(null) }
-  var loading by remember { mutableStateOf(true) }
-  var error by remember { mutableStateOf<String?>(null) }
-  val scope = rememberCoroutineScope()
-
-  fun reload() {
-    loading = true
-    error = null
-    scope.launch {
-      repository.fetchMorningReport()
-        .onSuccess { report = it }
-        .onFailure { error = it.message ?: "Failed to load morning report" }
-      loading = false
-    }
-  }
-
-  LaunchedEffect(Unit) { reload() }
-
-  MorningScreenContent(
-    report = report,
-    loading = loading,
-    error = error,
-    onOpenDrawer = onOpenDrawer,
-    onRefresh = ::reload,
-    contentPadding = contentPadding
-  )
 }
 
 /** Stateless Projects UI retained for backwards compatibility with [OperatorScreensTest]. */
