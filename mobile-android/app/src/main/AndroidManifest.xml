@@ -4,6 +4,8 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Optional coarse location for opt-in local weather / time queries (never fine or background). -->
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
   <!-- Needed for ACTION_VIEW APK installs via the system package installer (API 26+). -->
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- Required on Android 11+ (API 30+) to query SpeechRecognizer and UnifiedPush distributors. -->

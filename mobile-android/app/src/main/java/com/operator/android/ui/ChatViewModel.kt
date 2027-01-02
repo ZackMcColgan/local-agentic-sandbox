@@ -21,8 +21,10 @@ import com.operator.android.data.CompactionInfo
 import com.operator.android.data.ContextMeter
 import com.operator.android.data.EngineStatus
 import com.operator.android.data.InMemoryThreadModelPreferences
+import com.operator.android.data.LocationSnapshotProvider
 import com.operator.android.data.MessageDiff
 import com.operator.android.data.ModelOption
+import com.operator.android.data.NoOpLocationProvider
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.Session
 import com.operator.android.data.ThreadModelPreferences
@@ -403,7 +405,8 @@ class ChatViewModel(
   private val updateController: AppUpdateController? = null,
   private val installedVersionCode: Int = 0,
   private val notifiers: Notifications? = null,
-  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences()
+  private val threadPrefs: ThreadModelPreferences = InMemoryThreadModelPreferences(),
+  private val locationProvider: LocationSnapshotProvider = NoOpLocationProvider
 ) : ViewModel() {
   private val _state = MutableStateFlow(ChatUiState())
   val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -989,7 +992,8 @@ class ChatViewModel(
         userMessage = outbound,
         model = selectedModel,
         reasoningEffort = selectedEffort,
-        history = priorHistory
+        history = priorHistory,
+        clientLocation = locationProvider.currentLocation()
       ).collect { event ->
         _state.update { current -> reduceChatEvent(current, event) }
         when (event) {

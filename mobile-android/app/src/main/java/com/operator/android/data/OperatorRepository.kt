@@ -408,7 +408,8 @@ internal fun buildChatRequestPayload(
   userMessage: String,
   model: String? = null,
   reasoningEffort: String? = null,
-  history: List<Pair<String, String>> = emptyList()
+  history: List<Pair<String, String>> = emptyList(),
+  clientLocation: ClientLocation? = null
 ): JSONObject {
   val messagesArray = org.json.JSONArray()
   for ((role, content) in history) {
@@ -428,6 +429,9 @@ internal fun buildChatRequestPayload(
   val cleanEffort = reasoningEffort?.trim()?.lowercase().orEmpty()
   if (cleanEffort in setOf("low", "medium", "high", "xhigh")) {
     payload.put("reasoning_effort", cleanEffort)
+  }
+  if (clientLocation != null && clientLocation.hasLocation) {
+    payload.put("clientLocation", clientLocation.toJson())
   }
   return payload
 }
@@ -1086,7 +1090,8 @@ class OperatorRepository(private val settings: OperatorSettings) {
     userMessage: String,
     model: String? = null,
     reasoningEffort: String? = null,
-    history: List<Pair<String, String>> = emptyList()
+    history: List<Pair<String, String>> = emptyList(),
+    clientLocation: ClientLocation? = null
   ): Flow<ChatEvent> = flow {
     val connection = connect("POST", "/api/chat")
     val payload = buildChatRequestPayload(
@@ -1094,7 +1099,8 @@ class OperatorRepository(private val settings: OperatorSettings) {
       userMessage = userMessage,
       model = model,
       reasoningEffort = reasoningEffort,
-      history = history
+      history = history,
+      clientLocation = clientLocation
     )
     try {
       connection.doOutput = true

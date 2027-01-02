@@ -55,6 +55,7 @@ import {
   normalizeUsageForClient,
 } from "@/lib/chat/piToolCallBridge";
 import { cleanResidualToolTags } from "@/lib/toolParser";
+import { formatClientLocationDirective, parseClientLocation } from "@/lib/chat/clientLocation";
 import { buildConversationMessagesFromThread } from "@/lib/chat/threadHistory";
 import { publishPushEvent } from "@/lib/pushNotifications";
 import type { ChatInputMessage, ChatThreadData, RunChatTurnState } from "@/lib/chat/roundLoop";
@@ -155,6 +156,7 @@ export async function POST(req: NextRequest) {
       evidenceRequired: requestedEvidenceRequired,
       evidenceArtifacts: requestedEvidenceArtifacts,
       temporary: requestedTemporary,
+      clientLocation: requestedClientLocation,
     } = await req.json();
 
     if (!messages || !Array.isArray(messages)) {
@@ -385,6 +387,10 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
         "\n\nREASONING EFFORT: BALANCED. Keep reasoning concise before executing tools.";
     }
 
+    const locationDirective = formatClientLocationDirective(
+      parseClientLocation(requestedClientLocation)
+    );
+
     // Process attachments (Images -> multimodal diagram ingestion + rawBase64, Documents -> text)
     const imagePayloads: string[] = [];
     const docContexts: string[] = [];
@@ -602,7 +608,7 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
 
           const piMessages: Array<{ role: string; content: string }> =
             buildConversationMessagesFromThread({
-              systemPrompt: SYSTEM_PROMPT + effortDirective,
+              systemPrompt: SYSTEM_PROMPT + effortDirective + locationDirective,
               incomingMessages: typedMessages,
               storedMessages: priorStoredMessages,
               compactionSummary: threadData?.compaction?.summary,

@@ -49,6 +49,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.operator.android.data.AndroidCoarseLocationProvider
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
@@ -80,7 +81,8 @@ class MainActivity : ComponentActivity() {
     val app = application as OperatorApplication
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
-    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings)
+    val locationProvider = AndroidCoarseLocationProvider(applicationContext, settings)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings, locationProvider)
   }
 
   private fun handleDeepLink(targetIntent: Intent) {
@@ -191,7 +193,8 @@ private class ChatViewModelFactory(
   private val voiceSteer: VoiceSteer,
   private val updateController: AppUpdateController,
   private val notifications: Notifications,
-  private val settings: OperatorSettings
+  private val settings: OperatorSettings,
+  private val locationProvider: AndroidCoarseLocationProvider
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -202,7 +205,8 @@ private class ChatViewModelFactory(
       updateController = updateController,
       installedVersionCode = BuildConfig.VERSION_CODE,
       notifiers = notifications,
-      threadPrefs = settings
+      threadPrefs = settings,
+      locationProvider = locationProvider
     ) as T
 }
 

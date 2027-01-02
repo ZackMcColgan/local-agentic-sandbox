@@ -88,6 +88,20 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
       prefs.edit().putString(KEY_PUSH_DISTRIBUTOR, value.trim()).apply()
     }
 
+  /** Opt-in flag to attach coarse location (city/rounded coords) to chat requests for local weather. */
+  var locationEnabled: Boolean
+    get() = prefs.getBoolean(KEY_LOCATION_ENABLED, false)
+    set(value) {
+      prefs.edit().putBoolean(KEY_LOCATION_ENABLED, value).apply()
+    }
+
+  /** Cached reverse-geocoded or manual city/region label used when [locationEnabled] is true. */
+  var locationLabel: String
+    get() = prefs.getString(KEY_LOCATION_LABEL, "")!!
+    set(value) {
+      prefs.edit().putString(KEY_LOCATION_LABEL, value.trim()).apply()
+    }
+
   /** Resets the sandbox endpoint back to [DEFAULT_BASE_URL]. */
   fun resetBaseUrl() {
     baseUrl = DEFAULT_BASE_URL
@@ -120,6 +134,8 @@ class OperatorSettings(context: Context) : ThreadModelPreferences {
     private const val KEY_PUSH_TOKEN = "push_token"
     private const val KEY_PUSH_ENDPOINT = "push_endpoint"
     private const val KEY_PUSH_DISTRIBUTOR = "push_distributor"
+    private const val KEY_LOCATION_ENABLED = "location_enabled"
+    private const val KEY_LOCATION_LABEL = "location_label"
     private const val KEY_THREAD_MODEL_PREFIX = "thread_model_"
     private const val KEY_THREAD_EFFORT_PREFIX = "thread_effort_"
   }
