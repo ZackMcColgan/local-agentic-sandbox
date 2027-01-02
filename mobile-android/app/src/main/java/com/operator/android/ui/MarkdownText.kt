@@ -22,7 +22,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,6 +50,9 @@ internal sealed class MarkdownBlock {
   data class BlockQuote(val text: String) : MarkdownBlock()
   data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
   data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
+  data class SvgBlock(val svgXml: String, val language: String? = "svg") : MarkdownBlock()
+  data class ImageBlock(val alt: String, val url: String) : MarkdownBlock()
+  data class DiagramBlock(val language: String, val code: String, val diagramType: String) : MarkdownBlock()
   data object HorizontalRule : MarkdownBlock()
 }
 
@@ -56,6 +62,9 @@ private val BULLET_REGEX = Regex("""^(\s*)[-*+]\s+(.+)$""")
 private val ORDERED_REGEX = Regex("""^(\s*)(\d+)\.\s+(.+)$""")
 private val BLOCKQUOTE_REGEX = Regex("""^\s*>\s?(.*)$""")
 private val TABLE_SEP_REGEX = Regex("""^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$""")
+private val IMAGE_MD_REGEX = Regex("""!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
+private val INLINE_SVG_OPEN_REGEX = Regex("""<svg(?=\s|>)""", RegexOption.IGNORE_CASE)
+private val INLINE_SVG_CLOSE_REGEX = Regex("""</svg\s*>""", RegexOption.IGNORE_CASE)
 
 private fun splitTableRow(line: String): List<String> {
   var trimmed = line.trim()
@@ -74,7 +83,25 @@ internal fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
   for (segment in parseBubbleSegments(content)) {
     when (segment) {
       is BubbleSegment.CodeSegment -> {
-        result.add(MarkdownBlock.CodeBlock(segment.language, segment.code))
+        val lang = segment.language?.trim()?.lowercase()
+        when {
+          isSvgContent(segment.code, lang) -> {
+            result.add(MarkdownBlock.SvgBlock(svgXml = segment.code.trim(), language = segment.language))
+          }
+          isDiagramLanguage(lang) -> {
+            val safeLang = lang ?: "diagram"
+            result.add(
+              MarkdownBlock.DiagramBlock(
+                language = safeLang,
+                code = segment.code,
+                diagramType = detectDiagramType(safeLang, segment.code)
+              )
+            )
+          }
+          else -> {
+            result.add(MarkdownBlock.CodeBlock(segment.language, segment.code))
+          }
+        }
       }
       is BubbleSegment.TextSegment -> {
         parseProseBlocks(segment.text, result)
@@ -103,6 +130,72 @@ private fun parseProseBlocks(text: String, out: MutableList<MarkdownBlock>) {
 
     if (trimmed.isEmpty()) {
       flushParagraph()
+      i++
+      continue
+    }
+
+    // Inline <svg ...>...</svg> block (single-line or multi-line).
+    val svgOpen = INLINE_SVG_OPEN_REGEX.find(line)
+    if (svgOpen != null) {
+      val before = line.substring(0, svgOpen.range.first).trim()
+      if (before.isNotEmpty()) {
+        paragraph.add(before)
+      }
+      flushParagraph()
+      val svgBuilder = StringBuilder()
+      var remainderAfterSvg = ""
+      var foundClose = false
+      var cursorLine = line.substring(svgOpen.range.first)
+      var scanIdx = i
+      while (true) {
+        val closeMatch = INLINE_SVG_CLOSE_REGEX.find(cursorLine)
+        if (closeMatch != null) {
+          svgBuilder.append(cursorLine.substring(0, closeMatch.range.last + 1))
+          remainderAfterSvg = cursorLine.substring(closeMatch.range.last + 1).trim()
+          foundClose = true
+          break
+        }
+        svgBuilder.append(cursorLine)
+        scanIdx++
+        if (scanIdx >= lines.size) break
+        svgBuilder.append('\n')
+        cursorLine = lines[scanIdx]
+      }
+      if (foundClose) {
+        out.add(MarkdownBlock.SvgBlock(svgXml = svgBuilder.toString().trim(), language = null))
+        if (remainderAfterSvg.isNotEmpty()) {
+          parseProseBlocks(remainderAfterSvg, out)
+        }
+        i = scanIdx + 1
+      } else {
+        // Streaming partial SVG: render safely as an svg code block until </svg> arrives.
+        out.add(MarkdownBlock.CodeBlock(language = "svg", code = svgBuilder.toString()))
+        i = lines.size
+      }
+      continue
+    }
+
+    // Markdown image syntax: ![alt](url) (standalone or mixed with text on the same line).
+    if (IMAGE_MD_REGEX.containsMatchIn(line)) {
+      flushParagraph()
+      var lastIdx = 0
+      for (match in IMAGE_MD_REGEX.findAll(line)) {
+        val beforeText = line.substring(lastIdx, match.range.first).trim()
+        if (beforeText.isNotEmpty()) {
+          out.add(MarkdownBlock.Paragraph(beforeText))
+        }
+        out.add(
+          MarkdownBlock.ImageBlock(
+            alt = match.groupValues[1].trim(),
+            url = match.groupValues[2].trim()
+          )
+        )
+        lastIdx = match.range.last + 1
+      }
+      val afterText = line.substring(lastIdx).trim()
+      if (afterText.isNotEmpty()) {
+        out.add(MarkdownBlock.Paragraph(afterText))
+      }
       i++
       continue
     }
@@ -355,12 +448,23 @@ internal fun parseInlineMarkdown(
 /**
  * Full rich-markdown renderer for assistant replies (streaming and history):
  * headings, bold/italic/strikethrough, inline code, clickable links, bullet &
- * ordered lists, blockquotes, tables, and copyable fenced [CodeBlockCard]s.
+ * ordered lists, blockquotes, tables, copyable fenced [CodeBlockCard]s,
+ * inline & fenced SVG rendering, image markdown `![alt](url)`, and Mermaid/diagram fallbacks.
  */
 @Composable
-fun MarkdownMessage(content: String, modifier: Modifier = Modifier) {
+fun MarkdownMessage(
+  content: String,
+  modifier: Modifier = Modifier,
+  onOpenFullscreen: ((FullscreenMediaContent) -> Unit)? = null
+) {
   val blocks = remember(content) { parseMarkdownBlocks(content) }
   if (blocks.isEmpty()) return
+  var localFullscreen by remember { mutableStateOf<FullscreenMediaContent?>(null) }
+  val openFullscreen: (FullscreenMediaContent) -> Unit = onOpenFullscreen ?: { localFullscreen = it }
+
+  localFullscreen?.let { media ->
+    FullscreenMediaDialog(media = media, onDismiss = { localFullscreen = null })
+  }
 
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     blocks.forEach { block ->
@@ -465,6 +569,28 @@ fun MarkdownMessage(content: String, modifier: Modifier = Modifier) {
         }
         is MarkdownBlock.CodeBlock -> {
           CodeBlockCard(language = block.language, code = block.code)
+        }
+        is MarkdownBlock.SvgBlock -> {
+          SvgRenderCard(
+            svgXml = block.svgXml,
+            title = if (block.language.isNullOrBlank()) "SVG" else block.language.uppercase(),
+            onOpenFullscreen = openFullscreen
+          )
+        }
+        is MarkdownBlock.ImageBlock -> {
+          MarkdownImageCard(
+            alt = block.alt,
+            url = block.url,
+            onOpenFullscreen = openFullscreen
+          )
+        }
+        is MarkdownBlock.DiagramBlock -> {
+          DiagramFallbackCard(
+            language = block.language,
+            code = block.code,
+            diagramType = block.diagramType,
+            onOpenFullscreen = openFullscreen
+          )
         }
         MarkdownBlock.HorizontalRule -> {
           HorizontalDivider(

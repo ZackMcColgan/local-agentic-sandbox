@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.operator.android.data.ModelOption
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -151,6 +152,7 @@ data class PhasedUiState(
   val browserMessage: String? = null,
   val isTemporary: Boolean = false,
   val attachedFiles: List<String> = emptyList(),
+  val attachments: List<ChatAttachment> = emptyList(),
   val draft: String = "",
   val listening: Boolean = false,
   val voiceError: String? = null,
@@ -183,6 +185,7 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     browserMessage = state.browserMessage,
     isTemporary = state.isTemporary,
     attachedFiles = state.attachedFiles,
+    attachments = state.attachments,
     draft = state.draft,
     listening = state.listening,
     voiceError = state.voiceError,
@@ -190,12 +193,16 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
   )
 }
 
-/** Renders assistant content with full rich markdown + copyable fenced [CodeBlockCard]s. */
+/** Renders assistant content with full rich markdown + copyable fenced [CodeBlockCard]s + rich media. */
 @Composable
-private fun AssistantMessageBody(content: String, modifier: Modifier = Modifier) {
+private fun AssistantMessageBody(
+  content: String,
+  modifier: Modifier = Modifier,
+  onOpenFullscreen: ((FullscreenMediaContent) -> Unit)? = null
+) {
   val sanitized = remember(content) { parseAndStripToolCallXml(content, markDone = true).cleanText }
   if (sanitized.isEmpty()) return
-  MarkdownMessage(content = sanitized, modifier = modifier)
+  MarkdownMessage(content = sanitized, modifier = modifier, onOpenFullscreen = onOpenFullscreen)
 }
 
 /**
@@ -227,6 +234,7 @@ fun PhasedChatContent(
   onDismissVoiceError: () -> Unit = {},
   onSelectModel: (String) -> Unit = {},
   onSelectReasoningEffort: (String) -> Unit = {},
+  onRemoveAttachment: ((Int) -> Unit)? = null,
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -248,6 +256,7 @@ fun PhasedChatContent(
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var showModelPicker by remember { mutableStateOf(false) }
+  var fullscreenMedia by remember { mutableStateOf<FullscreenMediaContent?>(null) }
   var localDraft by remember { mutableStateOf(state.draft) }
   val draft = if (onDraftChange != null) state.draft else localDraft
   val updateDraft: (String) -> Unit = { next ->
@@ -278,6 +287,10 @@ fun PhasedChatContent(
     if (latestSignal > 0 && listState.layoutInfo.totalItemsCount > 0) {
       listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
     }
+  }
+
+  fullscreenMedia?.let { media ->
+    FullscreenMediaDialog(media = media, onDismiss = { fullscreenMedia = null })
   }
 
   Column(
@@ -397,14 +410,6 @@ fun PhasedChatContent(
       }
     }
 
-    if (state.attachedFiles.isNotEmpty()) {
-      Text(
-        "Attached: " + state.attachedFiles.joinToString(", "),
-        style = MaterialTheme.typography.labelSmall,
-        color = OperatorPalette.Accent,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-      )
-    }
     HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
 
     if (state.update != null) {
@@ -492,12 +497,19 @@ fun PhasedChatContent(
               }
             }
             if (parsedInline.cleanText.isNotBlank()) {
-              AssistantMessageBody(content = parsedInline.cleanText)
+              AssistantMessageBody(
+                content = parsedInline.cleanText,
+                onOpenFullscreen = { fullscreenMedia = it }
+              )
             }
           }
         } else {
           val expanded = briefExpandedIds.contains(message.id)
-          val truncated = message.content.length > USER_BRIEF_MAX_CHARS || message.content.contains('\n')
+          val (parsedMsgAttachments, displayBody) = remember(message.content, message.attachments) {
+            if (message.attachments.isNotEmpty()) message.attachments to message.content
+            else parseAttachedFileRefs(message.content)
+          }
+          val truncated = displayBody.length > USER_BRIEF_MAX_CHARS || displayBody.contains('\n')
           Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
               shape = RoundedCornerShape(
@@ -511,23 +523,34 @@ fun PhasedChatContent(
               modifier = Modifier.widthIn(max = 300.dp)
             ) {
               Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(
-                  if (expanded) message.content else briefPreview(message.content),
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = OperatorPalette.TextPrimary
-                )
-                if (truncated) {
-                  Box(
-                    contentAlignment = Alignment.CenterStart,
-                    modifier = Modifier
-                      .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
-                      .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
-                  ) {
-                    Text(
-                      if (expanded) "Show less" else "Expand",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = OperatorPalette.Accent
-                    )
+                if (parsedMsgAttachments.isNotEmpty()) {
+                  AttachmentThumbnailStrip(
+                    attachments = parsedMsgAttachments,
+                    onOpenFullscreen = { fullscreenMedia = it }
+                  )
+                  if (displayBody.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                  }
+                }
+                if (displayBody.isNotBlank()) {
+                  Text(
+                    if (expanded) displayBody else briefPreview(displayBody),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = OperatorPalette.TextPrimary
+                  )
+                  if (truncated) {
+                    Box(
+                      contentAlignment = Alignment.CenterStart,
+                      modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                        .clickable { briefExpandedIds = briefExpandedIds.toggleId(message.id) }
+                    ) {
+                      Text(
+                        if (expanded) "Show less" else "Expand",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OperatorPalette.Accent
+                      )
+                    }
                   }
                 }
               }
@@ -565,7 +588,10 @@ fun PhasedChatContent(
 
       if (state.assistantReply.isNotBlank()) {
         item {
-          AssistantMessageBody(content = state.assistantReply)
+          AssistantMessageBody(
+            content = state.assistantReply,
+            onOpenFullscreen = { fullscreenMedia = it }
+          )
         }
       }
     }
@@ -577,6 +603,24 @@ fun PhasedChatContent(
     }
 
     TokenFooter(state.tokenParts)
+
+    val queuedAttachments = remember(state.attachments, state.attachedFiles) {
+      if (state.attachments.isNotEmpty()) state.attachments
+      else state.attachedFiles.map { path ->
+        ChatAttachment(
+          name = path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path },
+          path = path
+        )
+      }
+    }
+    if (queuedAttachments.isNotEmpty()) {
+      AttachmentThumbnailStrip(
+        attachments = queuedAttachments,
+        onOpenFullscreen = { fullscreenMedia = it },
+        onRemove = onRemoveAttachment,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+      )
+    }
 
     // Transient voice status or dismissible hint above the composer (never stuck in top banner).
     if (state.listening) {
@@ -676,7 +720,7 @@ fun PhasedChatContent(
           ComposerPillButton(label = "Stop", style = ComposerButtonStyle.Danger, onClick = onStop)
         } else {
           ComposerSendIconButton(
-            active = draft.isNotBlank() || state.attachedFiles.isNotEmpty(),
+            active = draft.isNotBlank() || state.attachedFiles.isNotEmpty() || state.attachments.isNotEmpty(),
             onClick = {
               onSend(draft)
               if (onDraftChange == null) localDraft = ""
@@ -737,42 +781,46 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
   }
 
-  PhasedChatContent(
-    state = phasedUiStateFrom(state),
-    onApprove = { viewModel.decide(it, true) },
-    onDeny = { viewModel.decide(it, false) },
-    onAttach = { filePicker.launch("*/*") },
-    onMic = {
-      if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-        PackageManager.PERMISSION_GRANTED
-      ) {
-        viewModel.toggleVoiceDraft()
-      } else {
-        recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
-      }
-    },
-    onSend = { viewModel.send(it) },
-    onSteer = { viewModel.steerDraft(it) },
-    onStop = { viewModel.stopTurn() },
-    onLatest = { latestSignal += 1L },
-    onOpenDrawer = onOpenDrawer,
-    onBrowserTakeover = viewModel::takeOverBrowser,
-    onBrowserResume = viewModel::resumeBrowser,
-    onInstallUpdate = viewModel::installUpdate,
-    onDraftChange = viewModel::updateDraft,
-    onDismissError = viewModel::dismissError,
-    onDismissVoiceError = viewModel::dismissVoiceError,
-    onSelectModel = viewModel::selectModel,
-    onSelectReasoningEffort = viewModel::selectReasoningEffort,
-    showLatest = false,
-    latestSignal = latestSignal,
-    toastMessage = attachToast,
-    modifier = Modifier
-      .fillMaxSize()
-      .padding(contentPadding)
-      .consumeWindowInsets(contentPadding)
-      .imePadding()
-  )
+  val mediaResolver = remember(viewModel) { viewModel.mediaResolver() }
+  CompositionLocalProvider(LocalRichMediaResolver provides mediaResolver) {
+    PhasedChatContent(
+      state = phasedUiStateFrom(state),
+      onApprove = { viewModel.decide(it, true) },
+      onDeny = { viewModel.decide(it, false) },
+      onAttach = { filePicker.launch("*/*") },
+      onMic = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+          PackageManager.PERMISSION_GRANTED
+        ) {
+          viewModel.toggleVoiceDraft()
+        } else {
+          recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+      },
+      onSend = { viewModel.send(it) },
+      onSteer = { viewModel.steerDraft(it) },
+      onStop = { viewModel.stopTurn() },
+      onLatest = { latestSignal += 1L },
+      onOpenDrawer = onOpenDrawer,
+      onBrowserTakeover = viewModel::takeOverBrowser,
+      onBrowserResume = viewModel::resumeBrowser,
+      onInstallUpdate = viewModel::installUpdate,
+      onDraftChange = viewModel::updateDraft,
+      onDismissError = viewModel::dismissError,
+      onDismissVoiceError = viewModel::dismissVoiceError,
+      onSelectModel = viewModel::selectModel,
+      onSelectReasoningEffort = viewModel::selectReasoningEffort,
+      onRemoveAttachment = viewModel::removeAttachment,
+      showLatest = false,
+      latestSignal = latestSignal,
+      toastMessage = attachToast,
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(contentPadding)
+        .consumeWindowInsets(contentPadding)
+        .imePadding()
+    )
+  }
 }
 
 private enum class ComposerButtonStyle { Neutral, SoftAccent, SolidAccent, Danger }

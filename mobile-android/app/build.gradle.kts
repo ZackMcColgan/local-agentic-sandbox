@@ -13,7 +13,7 @@ android {
     applicationId = "com.operator.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 3
+    versionCode = 4
     versionName = "0.1.0"
   }
 
@@ -69,6 +69,7 @@ dependencies {
   implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
   implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+  implementation("com.caverock:androidsvg-aar:1.4")
   debugImplementation("androidx.compose.ui:ui-tooling")
   testImplementation("junit:junit:4.13.2")
   testImplementation("org.robolectric:robolectric:4.14.1")

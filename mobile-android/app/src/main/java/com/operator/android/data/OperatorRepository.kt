@@ -782,6 +782,9 @@ class OperatorRepository(private val settings: OperatorSettings) {
   /** Returns the configured operator API token, or blank when unset. */
   fun authToken(): String = settings.apiToken
 
+  /** Returns the configured server base URL. */
+  fun baseUrl(): String = settings.baseUrl
+
   private fun connect(method: String, path: String): HttpURLConnection {
     val url = URI(settings.baseUrl + path).toURL()
     return (url.openConnection() as HttpURLConnection).apply {
