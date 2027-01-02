@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -54,47 +56,51 @@ fun CodeBlockCard(language: String?, code: String, modifier: Modifier = Modifier
     modifier = modifier.fillMaxWidth()
   ) {
     Column {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-          .fillMaxWidth()
-          .background(OperatorPalette.CodeHeader)
-          .defaultMinSize(minHeight = 48.dp)
-          .clickable {
-            clipboard.setText(AnnotatedString(body))
-            copied = true
-          }
-          .padding(horizontal = 12.dp, vertical = 6.dp)
-      ) {
-        Text(
-          language?.takeIf { it.isNotBlank() } ?: "code",
-          style = MaterialTheme.typography.labelSmall,
-          color = OperatorPalette.TextSecondary
-        )
-        Surface(
-          shape = RoundedCornerShape(6.dp),
-          color = if (copied) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
-          border = BorderStroke(1.dp, if (copied) OperatorPalette.AccentBorder else OperatorPalette.Hairline)
+      DisableSelection {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier
+            .fillMaxWidth()
+            .background(OperatorPalette.CodeHeader)
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable {
+              clipboard.setText(AnnotatedString(body))
+              copied = true
+            }
+            .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
           Text(
-            if (copied) "Copied" else "Copy",
+            language?.takeIf { it.isNotBlank() } ?: "code",
             style = MaterialTheme.typography.labelSmall,
-            color = if (copied) OperatorPalette.Accent else OperatorPalette.TextPrimary,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            color = OperatorPalette.TextSecondary
           )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (copied) OperatorPalette.AccentSoft else OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, if (copied) OperatorPalette.AccentBorder else OperatorPalette.Hairline)
+          ) {
+            Text(
+              if (copied) "Copied" else "Copy",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (copied) OperatorPalette.Accent else OperatorPalette.TextPrimary,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+          }
         }
       }
       HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
-      Text(
-        body,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        color = OperatorPalette.TextPrimary,
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState())
-          .padding(12.dp)
-      )
+      SelectionContainer {
+        Text(
+          body,
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          color = OperatorPalette.TextPrimary,
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(12.dp)
+        )
+      }
     }
   }
 }
