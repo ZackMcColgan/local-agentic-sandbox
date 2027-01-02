@@ -31,7 +31,8 @@ data class ChatBubble(
   val pending: Boolean = false,
   val thought: String? = null,
   val toolPhases: List<ToolPhase> = emptyList(),
-  val rawContent: String = content
+  val rawContent: String = content,
+  val attachments: List<ChatAttachment> = emptyList()
 )
 
 data class ApprovalUi(
@@ -99,6 +100,8 @@ data class ChatUiState(
   val isTemporary: Boolean = false,
   /** Uploaded attachment paths queued for the next message. */
   val attachedFiles: List<String> = emptyList(),
+  /** Rich attachment metadata (with local thumbnail bytes for images/SVGs) queued for the next message. */
+  val attachments: List<ChatAttachment> = emptyList(),
   /** Composer draft text (edited manually or populated by voice dictation). */
   val draft: String = "",
   /** True while the voice mic is actively transcribing into [draft]. */
@@ -179,7 +182,14 @@ private fun upsertToolPhase(
 
 internal fun storedMessageToBubble(message: com.operator.android.data.StoredMessage): ChatBubble {
   if (message.role != "assistant") {
-    return ChatBubble(id = message.id, role = message.role, content = message.content)
+    val (parsedAttachments, cleanBody) = parseAttachedFileRefs(message.content)
+    return ChatBubble(
+      id = message.id,
+      role = message.role,
+      content = cleanBody,
+      rawContent = message.content,
+      attachments = parsedAttachments
+    )
   }
   val parsed = parseAndStripToolCallXml(message.content, markDone = true)
   return ChatBubble(
@@ -336,6 +346,12 @@ class ChatViewModel(
   private var hasOpenedThread: Boolean = false
   private var voiceErrorClearJob: Job? = null
 
+  /** Builds a [RichMediaResolver] for loading server-relative images and attachment thumbnails. */
+  fun mediaResolver(): RichMediaResolver = RichMediaResolver(
+    baseUrl = repository.baseUrl(),
+    authToken = repository.authToken()
+  )
+
   /** Updates the composer draft text and clears any transient voice hint. */
   fun updateDraft(text: String) {
     voiceErrorClearJob?.cancel()
@@ -445,6 +461,7 @@ class ChatViewModel(
         contextTokens = null,
         approvals = emptyList(),
         attachedFiles = emptyList(),
+        attachments = emptyList(),
         isTemporary = false,
         busy = false,
         error = null
@@ -465,6 +482,7 @@ class ChatViewModel(
         contextTokens = null,
         approvals = emptyList(),
         attachedFiles = emptyList(),
+        attachments = emptyList(),
         isTemporary = true,
         busy = false,
         error = null
@@ -472,14 +490,24 @@ class ChatViewModel(
     }
   }
 
-  /** Uploads a picked file via multipart POST /api/files and queues its path for the next turn. */
+  /** Uploads a picked file via multipart POST /api/files and queues its path & thumbnail preview for the next turn. */
   fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
     viewModelScope.launch {
       repository.uploadFile(filename, mimeType, bytes)
         .onSuccess { uploaded ->
+          val preview = if (isImageMimeOrName(mimeType, uploaded.name.ifBlank { filename })) bytes else null
+          val encodedPath = java.net.URLEncoder.encode(uploaded.path, "UTF-8")
+          val attachment = ChatAttachment(
+            name = uploaded.name.ifBlank { filename },
+            path = uploaded.path,
+            mimeType = mimeType,
+            previewBytes = preview,
+            url = repository.resolveUrl("/api/files?path=$encodedPath")
+          )
           _state.update { current ->
             current.copy(
               attachedFiles = current.attachedFiles + uploaded.path,
+              attachments = current.attachments + attachment,
               error = null
             )
           }
@@ -487,6 +515,20 @@ class ChatViewModel(
         .onFailure { failure ->
           _state.update { it.copy(error = "Upload failed: ${failure.message}") }
         }
+    }
+  }
+
+  /** Removes a queued attachment at [index] before sending. */
+  fun removeAttachment(index: Int) {
+    _state.update { current ->
+      if (index !in current.attachments.indices) current
+      else {
+        val nextAttachments = current.attachments.filterIndexed { i, _ -> i != index }
+        current.copy(
+          attachments = nextAttachments,
+          attachedFiles = nextAttachments.map { it.path }
+        )
+      }
     }
   }
 
@@ -631,11 +673,16 @@ class ChatViewModel(
 
   fun send(text: String) {
     val trimmed = text.trim()
-    val attachments = _state.value.attachedFiles
-    val outbound = if (attachments.isEmpty()) {
+    val queuedAttachments = _state.value.attachments
+    val attachmentPaths = if (queuedAttachments.isNotEmpty()) {
+      queuedAttachments.map { it.path }
+    } else {
+      _state.value.attachedFiles
+    }
+    val outbound = if (attachmentPaths.isEmpty()) {
       trimmed
     } else {
-      val refs = attachments.joinToString("\n") { "[Attached file: $it]" }
+      val refs = attachmentPaths.joinToString("\n") { "[Attached file: $it]" }
       if (trimmed.isEmpty()) refs else "$refs\n\n$trimmed"
     }
     if (outbound.isEmpty() || _state.value.busy) return
@@ -650,12 +697,19 @@ class ChatViewModel(
         listening = false,
         voiceError = null,
         attachedFiles = emptyList(),
+        attachments = emptyList(),
         thoughts = emptyList(),
         toolPhases = emptyList(),
         tokenParts = emptyList(),
         contextTokens = null,
         messages = current.messages +
-          ChatBubble(id = "u-${current.messages.size}", role = "user", content = outbound) +
+          ChatBubble(
+            id = "u-${current.messages.size}",
+            role = "user",
+            content = trimmed,
+            rawContent = outbound,
+            attachments = queuedAttachments
+          ) +
           ChatBubble(id = "a-${current.messages.size}", role = "assistant", content = "", pending = true)
       )
     }

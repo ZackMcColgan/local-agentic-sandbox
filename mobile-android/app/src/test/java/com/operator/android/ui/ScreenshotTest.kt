@@ -354,4 +354,161 @@ class ScreenshotTest {
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/modelThinkingPicker.png")
   }
+
+  /**
+   * Rich rendering: inline SVG, fenced ```svg block, markdown image ![alt](url),
+   * and image attachment thumbnails in both user bubble and composer strip.
+   */
+  @Test fun chatRichSvgAndImage() {
+    val sampleSvg = """
+      <svg viewBox="0 0 240 84" xmlns="http://www.w3.org/2000/svg">
+        <rect x="4" y="4" width="232" height="76" rx="12" fill="#0F2922" stroke="#10B981" stroke-width="2"/>
+        <circle cx="42" cy="42" r="20" fill="#10B981"/>
+        <rect x="76" y="24" width="136" height="14" rx="4" fill="#F3F4F6"/>
+        <rect x="76" y="48" width="96" height="10" rx="4" fill="#9CA3AF"/>
+      </svg>
+    """.trimIndent()
+
+    val badgeSvg = """
+      <svg viewBox="0 0 180 48" xmlns="http://www.w3.org/2000/svg">
+        <rect x="2" y="2" width="176" height="44" rx="10" fill="#111827" stroke="#10B981" stroke-width="2"/>
+        <circle cx="24" cy="24" r="8" fill="#10B981"/>
+        <rect x="44" y="18" width="112" height="12" rx="4" fill="#E5E7EB"/>
+      </svg>
+    """.trimIndent()
+
+    val dataSvgUri = "data:image/svg+xml;utf8," + java.net.URLEncoder.encode(badgeSvg, "UTF-8")
+
+    val richAssistant = """
+      Inline vector icon:
+      $badgeSvg
+
+      Fenced SVG card:
+      ```svg
+      $sampleSvg
+      ```
+
+      ![Telemetry Snapshot]($dataSvgUri)
+    """.trimIndent()
+
+    val thumbAttachment = ChatAttachment(
+      name = "cluster-map.svg",
+      path = "uploads/cluster-map.svg",
+      mimeType = "image/svg+xml",
+      previewBytes = sampleSvg.toByteArray(Charsets.UTF_8)
+    )
+    val queuedAttachment = ChatAttachment(
+      name = "badge.svg",
+      path = "uploads/badge.svg",
+      mimeType = "image/svg+xml",
+      previewBytes = badgeSvg.toByteArray(Charsets.UTF_8)
+    )
+
+    val state = PhasedUiState(
+      messages = listOf(
+        ChatBubble(
+          id = "u1",
+          role = "user",
+          content = "Render the cluster SVG and snapshot",
+          attachments = listOf(thumbAttachment)
+        ),
+        ChatBubble(
+          id = "a1",
+          role = "assistant",
+          content = richAssistant
+        )
+      ),
+      attachments = listOf(queuedAttachment),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = 12_400L,
+      tokenParts = listOf("195 tok/s", "ctx 12k", "cache 94%")
+    )
+
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = state,
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {},
+          onRemoveAttachment = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/chatRichSvgAndImage.png")
+  }
+
+  /** Rich rendering: Mermaid & PlantUML diagram fallback cards with structured edge highlights. */
+  @Test fun chatRichMermaidFallback() {
+    val diagramReply = """
+      ## Request Pipeline
+      ```mermaid
+      flowchart LR
+        Client[Android App] --> Gateway[Sandbox API]
+        Gateway --> Engine[Local LLM]
+        Engine --> SSE[Token Stream]
+      ```
+
+      ```plantuml
+      @startuml
+      Mobile -> Server: POST /api/chat
+      Server --> Mobile: SSE tokens
+      @enduml
+      ```
+    """.trimIndent()
+
+    val state = PhasedUiState(
+      messages = listOf(
+        ChatBubble(id = "u1", role = "user", content = "Draw the chat streaming pipeline"),
+        ChatBubble(id = "a1", role = "assistant", content = diagramReply)
+      ),
+      model = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+      contextTokens = 9_200L,
+      tokenParts = listOf("210 tok/s", "ctx 9.2k")
+    )
+
+    composeRule.setContent {
+      OperatorTheme {
+        PhasedChatContent(
+          state = state,
+          onApprove = {},
+          onDeny = {},
+          onAttach = {},
+          onMic = {},
+          onSend = {},
+          onSteer = {},
+          onStop = {},
+          onLatest = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/chatRichMermaidFallback.png")
+  }
+
+  /** Fullscreen OLED media lightbox inspecting an SVG vector graphic with zoom controls. */
+  @Test fun fullscreenMediaViewer() {
+    val heroSvg = """
+      <svg viewBox="0 0 320 180" xmlns="http://www.w3.org/2000/svg">
+        <rect x="8" y="8" width="304" height="164" rx="16" fill="#0F2922" stroke="#10B981" stroke-width="3"/>
+        <circle cx="96" cy="90" r="42" fill="#10B981"/>
+        <rect x="160" y="58" width="124" height="22" rx="6" fill="#F3F4F6"/>
+        <rect x="160" y="96" width="88" height="16" rx="5" fill="#9CA3AF"/>
+      </svg>
+    """.trimIndent()
+
+    composeRule.setContent {
+      OperatorTheme {
+        FullscreenMediaViewerBody(
+          media = FullscreenMediaContent.Svg(title = "cluster-map.svg", svgXml = heroSvg),
+          onDismiss = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/fullscreenMediaViewer.png")
+  }
 }
