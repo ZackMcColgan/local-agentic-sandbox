@@ -46,6 +46,7 @@ import {
   type RunChatTurnDeps,
 } from "@/lib/chat/turnEngine";
 import { runPiChatTurn } from "@/lib/chat/piChatBridge";
+import { getBrowserMcpUrl } from "@/lib/chat/mcpClients";
 import {
   StreamingToolCallFilter,
   executeParsedBrowserToolCall,
@@ -657,14 +658,43 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                     ? steeredTexts.map((s) => `[Steer from user, mid-turn] ${s}`).join("\n")
                     : job.prompt;
 
+                const hostRunnerWired =
+                  threadHostAccess &&
+                  Boolean(process.env.HOST_RUNNER_URL?.trim()) &&
+                  Boolean(process.env.HOST_RUNNER_SHARED_SECRET?.trim());
+                const chatAllowedTools = hostRunnerWired
+                  ? [
+                      "search_web",
+                      "fetch_webpage_markdown",
+                      "host_read",
+                      "host_write",
+                      "host_edit",
+                      "host_shell",
+                      "host_read_image",
+                      "git_status",
+                      "git_diff",
+                      "git_commit",
+                      "git_push_pr",
+                      "browser_navigate",
+                      "browser_snapshot",
+                      "browser_screenshot",
+                      "browser_act",
+                    ]
+                  : ["search_web", "fetch_webpage_markdown"];
+                const toolCallDetails = new Map<string, { toolName: string; detail: string }>();
+
                 const result = await runPiChatTurn({
                   runId: currentRound === 1 ? job.id : `${job.id}-r${currentRound}`,
                   threadId: job.threadId,
                   prompt: roundPrompt,
                   model: activeModel,
                   llmBaseUrl: getLlmBaseUrl(),
+                  llmEngine: process.env.LLM_ENGINE,
+                  browserMcpUrl: getBrowserMcpUrl(),
                   messages: piMessages,
-                  enableTools: false,
+                  enableTools: true,
+                  maxRounds: 8,
+                  allowedTools: chatAllowedTools,
                   worktreePath: worktree?.path,
                   signal: roundAbortController.signal,
                   onShellEvent: (event) => {
@@ -704,13 +734,56 @@ ${buildFileDeliverablesDirective(persistThreadId, threadsDir)}`;
                         ...(event as unknown as Record<string, unknown>),
                         error: errText,
                       });
+                    } else if (event.type === "approval") {
+                      void sendEvent(event as unknown as Record<string, unknown>);
                     } else if (
-                      event.type === "approval" ||
                       event.type === "tool_start" ||
                       event.type === "tool_end" ||
                       event.type === "tool_error"
                     ) {
-                      void sendEvent(event as unknown as Record<string, unknown>);
+                      const payload = (event.payload ?? {}) as Record<string, unknown>;
+                      const toolCallId =
+                        typeof payload.toolCallId === "string" ? payload.toolCallId : "";
+                      const toolName =
+                        typeof payload.toolName === "string"
+                          ? payload.toolName
+                          : typeof payload.tool === "string"
+                            ? payload.tool
+                            : "tool";
+                      const rawArgs =
+                        payload.args && typeof payload.args === "object"
+                          ? (payload.args as Record<string, unknown>)
+                          : {};
+                      if (event.type === "tool_start") {
+                        const detail = formatToolPhaseDetail(toolName, rawArgs);
+                        if (toolCallId) {
+                          toolCallDetails.set(toolCallId, { toolName, detail });
+                        }
+                        void sendEvent({
+                          type: "tool_start",
+                          payload: {
+                            ...payload,
+                            tool: toolName,
+                            toolName,
+                            detail,
+                            args: rawArgs,
+                          },
+                        });
+                      } else {
+                        const prev = toolCallId ? toolCallDetails.get(toolCallId) : undefined;
+                        const ok = event.type === "tool_end" && payload.isError !== true;
+                        const detail = prev?.detail ?? toolName;
+                        void sendEvent({
+                          type: event.type,
+                          payload: {
+                            ...payload,
+                            tool: toolName,
+                            toolName,
+                            detail: ok ? detail : `failed: ${detail}`,
+                            ok,
+                          },
+                        });
+                      }
                     } else if (event.type === "usage") {
                       const normalized = normalizeUsageForClient(
                         event.payload as Record<string, unknown>

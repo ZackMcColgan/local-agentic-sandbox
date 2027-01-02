@@ -21,6 +21,8 @@ import {
 import { createHarnessEvent, type NormalizedHarnessEvent } from "./events";
 
 export const PI_TOOL_NAMES = [
+  "search_web",
+  "fetch_webpage_markdown",
   "host_read",
   "host_write",
   "host_edit",
@@ -79,6 +81,8 @@ export interface PiToolDefinition {
 }
 
 export interface PiToolExecutors {
+  searchWeb?: (args: { query: string; limit?: number }) => Promise<unknown>;
+  fetchWebpageMarkdown?: (args: { url: string }) => Promise<unknown>;
   hostRead?: (args: { path: string; startLine?: number; endLine?: number }) => Promise<unknown>;
   hostWrite?: (args: { path: string; content: string }) => Promise<unknown>;
   hostEdit?: (args: { path: string; oldText: string; newText: string }) => Promise<unknown>;
@@ -359,6 +363,76 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
   const ex = options.executors ?? {};
   const defaultInMemory = Boolean(options.inMemory);
 
+  const searchWeb = wrapTool(
+    "search_web",
+    "Search the public internet via browser-mcp for live facts, current weather, news, documentation, or package versions.",
+    { query: "string", limit: "number?" },
+    async (rawArgs) => {
+      const args = applyOppiAliases(rawArgs, {
+        q: "query",
+        search_query: "query",
+        keywords: "query",
+        term: "query",
+      });
+      const query = String(args.query ?? "").trim();
+      if (!query) {
+        return {
+          ok: false,
+          code: "INVALID_ARGS",
+          error: "search_web requires a non-empty string 'query'.",
+        };
+      }
+      if (!ex.searchWeb) {
+        return {
+          ok: false,
+          code: "SEARCH_WEB_NOT_WIRED",
+          error: "search_web executor is not configured in this environment.",
+        };
+      }
+      const limit =
+        typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(10, Math.floor(args.limit)))
+          : undefined;
+      const data = await ex.searchWeb({ query, ...(limit !== undefined ? { limit } : {}) });
+      return { ok: true, data };
+    }
+  );
+
+  const fetchWebpageMarkdown = wrapTool(
+    "fetch_webpage_markdown",
+    "Fetch a public http:// or https:// web page via browser-mcp and return clean Markdown.",
+    { url: "string" },
+    async (rawArgs) => {
+      const args = applyOppiAliases(rawArgs, {
+        link: "url",
+        href: "url",
+        site: "url",
+      });
+      let url = String(args.url ?? "")
+        .trim()
+        .replace(/\s+/g, "");
+      if (!url) {
+        return {
+          ok: false,
+          code: "INVALID_ARGS",
+          error: "fetch_webpage_markdown requires a non-empty string 'url'.",
+        };
+      }
+      if (!/^https?:\/\//i.test(url)) {
+        url = `https://${url}`;
+      }
+      if (!ex.fetchWebpageMarkdown) {
+        return {
+          ok: false,
+          code: "FETCH_WEBPAGE_NOT_WIRED",
+          error: "fetch_webpage_markdown executor is not configured in this environment.",
+        };
+      }
+      const data = await ex.fetchWebpageMarkdown({ url });
+      return { ok: true, data };
+    }
+  );
+
   const hostRead = wrapTool(
     "host_read",
     "Read a file from the host workspace with optional line range.",
@@ -625,6 +699,8 @@ export function createPiTools(options: PiToolRegistryOptions = {}): PiToolDefini
   );
 
   return [
+    searchWeb,
+    fetchWebpageMarkdown,
     hostRead,
     hostWrite,
     hostEdit,

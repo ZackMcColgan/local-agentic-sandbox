@@ -162,11 +162,17 @@ export function parseToolCallsFromText(
     return extractedCalls;
   }
 
-  // 3. Code block ```json ... ```
-  const codeBlockMatches = Array.from(cleanContent.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi));
+  // 3. Fenced code block ```json / ```tool_call / ```tool_code / ```python / ```js ... ```
+  const codeBlockMatches = Array.from(
+    cleanContent.matchAll(
+      /```(?:json|tool_call|function_call|tool_code|tool_use|python|py|js|javascript)?\s*([\s\S]*?)\s*```/gi
+    )
+  );
   for (const cMatch of codeBlockMatches) {
+    const inner = (cMatch as RegExpMatchArray)[1].trim();
+    if (!inner) continue;
     try {
-      const parsed = JSON.parse((cMatch as RegExpMatchArray)[1].trim());
+      const parsed = JSON.parse(inner);
       if (parsed && typeof parsed === "object" && parsed.name && isToolAllowed(parsed.name)) {
         return [
           {
@@ -180,6 +186,54 @@ export function parseToolCallsFromText(
         ];
       }
     } catch {}
+
+    // Also parse Python/JS-style narrated tool invocations inside fenced blocks, e.g.:
+    // search_web(query="weather Spanish Fort AL") or search_web("weather Spanish Fort AL")
+    const fnCallRegex = /\b([a-zA-Z][a-zA-Z0-9_]*)\s*\(([^)]*)\)/g;
+    let fnMatch;
+    while ((fnMatch = fnCallRegex.exec(inner)) !== null) {
+      const name = fnMatch[1].trim();
+      const isKnownTool = availableTools ? isToolAllowed(name) : name in PRIMARY_TOOL_PARAM;
+      if (!isKnownTool) continue;
+      const rawArgs = fnMatch[2].trim();
+      const args: Record<string, unknown> = {};
+      if (rawArgs) {
+        try {
+          const parsedObj = JSON.parse(rawArgs);
+          if (parsedObj && typeof parsedObj === "object" && !Array.isArray(parsedObj)) {
+            Object.assign(args, parsedObj as Record<string, unknown>);
+          } else if (typeof parsedObj === "string" && PRIMARY_TOOL_PARAM[name]) {
+            args[PRIMARY_TOOL_PARAM[name]] = parsedObj;
+          }
+        } catch {
+          const kvRegex = /([a-zA-Z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^,\s)]+))/g;
+          let kv;
+          let foundKv = false;
+          while ((kv = kvRegex.exec(rawArgs)) !== null) {
+            foundKv = true;
+            const rawVal = kv[2] ?? kv[3] ?? kv[4] ?? "";
+            const numVal = Number(rawVal);
+            args[kv[1]] =
+              kv[2] === undefined && kv[3] === undefined && rawVal !== "" && Number.isFinite(numVal)
+                ? numVal
+                : rawVal;
+          }
+          if (!foundKv && PRIMARY_TOOL_PARAM[name]) {
+            args[PRIMARY_TOOL_PARAM[name]] = rawArgs.replace(/^["']|["']$/g, "");
+          }
+        }
+      }
+      if (Object.keys(args).length > 0) {
+        extractedCalls.push({
+          id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          type: "function",
+          function: { name, arguments: args },
+        });
+      }
+    }
+    if (extractedCalls.length > 0) {
+      return extractedCalls;
+    }
   }
 
   // 4. Raw JSON object fallback
