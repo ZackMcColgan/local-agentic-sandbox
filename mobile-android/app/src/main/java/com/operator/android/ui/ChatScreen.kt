@@ -272,6 +272,7 @@ fun PhasedChatContent(
   onRemoveAttachment: ((Int) -> Unit)? = null,
   onToggleEngine: () -> Unit = {},
   onCompactThread: () -> Unit = {},
+  onToggleTempChat: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -409,14 +410,24 @@ fun PhasedChatContent(
           ContextTokensPill(tokens, onClick = { showContextSheet = true })
         }
       }
-      if (state.isTemporary) {
-        Spacer(Modifier.width(6.dp))
-        Surface(shape = RoundedCornerShape(percent = 50), color = OperatorPalette.SurfaceHigh) {
-          Text(
-            "Temp",
-            style = MaterialTheme.typography.labelSmall,
-            color = OperatorPalette.Warn,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+      IconButton(
+        onClick = onToggleTempChat,
+        modifier = Modifier.size(40.dp)
+      ) {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .size(32.dp)
+            .background(
+              color = if (state.isTemporary) OperatorPalette.TempSurface else androidx.compose.ui.graphics.Color.Transparent,
+              shape = CircleShape
+            )
+        ) {
+          Icon(
+            imageVector = OperatorIcons.TempChat,
+            contentDescription = if (state.isTemporary) "Exit temporary chat" else "Temporary chat",
+            tint = if (state.isTemporary) OperatorPalette.TempAccent else OperatorPalette.TextSecondary,
+            modifier = Modifier.size(20.dp)
           )
         }
       }
@@ -960,6 +971,7 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       onRemoveAttachment = viewModel::removeAttachment,
       onToggleEngine = viewModel::toggleEngine,
       onCompactThread = viewModel::compactThread,
+      onToggleTempChat = viewModel::toggleTemporaryChat,
       showLatest = false,
       latestSignal = latestSignal,
       toastMessage = attachToast,

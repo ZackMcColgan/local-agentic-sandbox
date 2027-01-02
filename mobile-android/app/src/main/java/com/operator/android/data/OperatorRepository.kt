@@ -858,6 +858,48 @@ class OperatorRepository(private val settings: OperatorSettings) {
     }
   }
 
+  /** Pins or unpins a thread via PATCH /api/threads/{id} {action:"pin", pinned}. */
+  suspend fun pinThread(threadId: String, pinned: Boolean): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (threadId.isBlank()) throw IllegalArgumentException("threadId is blank")
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        val body = JSONObject()
+          .put("action", "pin")
+          .put("pinned", pinned)
+        openJson("PATCH", path, body.toString())
+        Unit
+      }
+    }
+
+  /** Renames a thread via PATCH /api/threads/{id} {action:"rename", title}. */
+  suspend fun renameThread(threadId: String, title: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val trimmed = title.trim()
+        if (threadId.isBlank() || trimmed.isEmpty()) {
+          throw IllegalArgumentException("threadId or title is blank")
+        }
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        val body = JSONObject()
+          .put("action", "rename")
+          .put("title", trimmed)
+        openJson("PATCH", path, body.toString())
+        Unit
+      }
+    }
+
+  /** Deletes a thread via DELETE /api/threads/{id}. */
+  suspend fun deleteThread(threadId: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        if (threadId.isBlank()) throw IllegalArgumentException("threadId is blank")
+        val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}"
+        openJson("DELETE", path, null)
+        Unit
+      }
+    }
+
   /** Stop button: POST /api/threads/{id} {action:"stop"} aborts the run server-side. */
   suspend fun stopTurn(threadId: String): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
@@ -1119,7 +1161,7 @@ class OperatorRepository(private val settings: OperatorSettings) {
         setRequestProperty("X-Operator-Token", token)
         setRequestProperty("Authorization", "Bearer $token")
       }
-      if (method == "POST") setRequestProperty("Content-Type", "application/json")
+      if (method == "POST" || method == "PATCH") setRequestProperty("Content-Type", "application/json")
     }
   }
 }

@@ -192,6 +192,9 @@ internal fun OperatorShellFrame(
   onOpenSession: (Session) -> Unit,
   onNewChat: () -> Unit,
   onTempChat: (() -> Unit)? = null,
+  onPinSession: ((Session, Boolean) -> Unit)? = null,
+  onRenameSession: ((Session, String) -> Unit)? = null,
+  onDeleteSession: ((Session) -> Unit)? = null,
   selectedDestination: OperatorDestination = OperatorDestination.Chat,
   onSelectDestination: ((OperatorDestination) -> Unit)? = null,
   navActions: Map<String, () -> Unit> = emptyMap(),
@@ -238,6 +241,9 @@ internal fun OperatorShellFrame(
               scope.launch { drawerState.close() }
             }
           },
+          onPinSession = onPinSession,
+          onRenameSession = onRenameSession,
+          onDeleteSession = onDeleteSession,
           selectedDestination = selectedDestination,
           onSelectDestination = onSelectDestination?.let { handler ->
             { next ->
@@ -354,6 +360,9 @@ private fun OperatorShell(
       chatViewModel.startTemporaryChat()
       destination = OperatorDestination.Chat
     },
+    onPinSession = { session, pinned -> chatViewModel.pinSession(session, pinned) },
+    onRenameSession = { session, newTitle -> chatViewModel.renameSession(session, newTitle) },
+    onDeleteSession = { session -> chatViewModel.deleteSession(session) },
     selectedDestination = destination,
     onSelectDestination = { destination = it }
   ) { contentPadding, openDrawer ->

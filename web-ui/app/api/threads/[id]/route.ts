@@ -565,6 +565,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       return NextResponse.json({ thread: freshThread });
     }
 
+    // 2b. Action: Pin / Unpin Thread
+    if (body.action === "pin") {
+      const freshThread = (await getThreadStore().getThread(id)) || thread;
+      freshThread.pinned = Boolean(body.pinned);
+      getThreadStore().saveThread(freshThread);
+      return NextResponse.json({ thread: freshThread });
+    }
+
     // 3. Action: Add Message
     if (body.action === "addMessage" && body.message) {
       const updated = getThreadStore().addMessage(thread.id, body.message);
@@ -634,6 +642,10 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       { status: 500 }
     );
   }
+}
+
+export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
+  return POST(req, context);
 }
 
 export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
