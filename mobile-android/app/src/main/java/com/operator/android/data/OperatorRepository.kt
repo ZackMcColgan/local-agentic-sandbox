@@ -215,11 +215,156 @@ data class StoredMessage(
   val thought: String? = null
 )
 
+/** Server-owned context meter contract from GET /api/threads/{id}. */
+data class ContextMeter(
+  val usedTokens: Long,
+  val windowTokens: Long,
+  val triggerTokens: Long? = null,
+  val fillPercent: Int = 0,
+  val tickPercent: Int? = null,
+  val usedLabel: String = "",
+  val windowLabel: String = ""
+)
+
+/** Cumulative token economics for a thread from GET /api/threads/{id}. */
+data class TokenEconomics(
+  val rounds: Int = 0,
+  val promptTokens: Long = 0L,
+  val outputTokens: Long = 0L,
+  val compactions: Int = 0
+)
+
+/** Last compaction boundary metadata stored on a thread. */
+data class CompactionInfo(
+  val summary: String,
+  val compactedAt: String? = null,
+  val tokensBefore: Long = 0L,
+  val tokensAfter: Long = 0L
+)
+
+/** Result of POST /api/threads/{id}/compact. */
+data class CompactResult(
+  val ok: Boolean,
+  val compacted: Boolean = false,
+  val tokensBefore: Long? = null,
+  val tokensAfter: Long? = null,
+  val summary: String? = null,
+  val message: String? = null
+)
+
+/** Inference engine status snapshot from GET /api/engine. */
+data class EngineStatus(
+  val status: String,
+  val reachable: Boolean,
+  val engine: String? = null,
+  val model: String? = null,
+  val vramMb: Int? = null,
+  val maxContext: Long? = null,
+  val budgetTokens: Long? = null,
+  val triggerTokens: Long? = null,
+  val error: String? = null
+)
+
+internal fun parseEngineStatus(json: JSONObject): EngineStatus = EngineStatus(
+  status = json.optString("status", "unknown").trim().ifBlank { "unknown" },
+  reachable = json.optBoolean("reachable", false),
+  engine = json.optString("engine").trim().ifBlank { null },
+  model = json.optString("model").trim().ifBlank { null },
+  vramMb = if (json.has("vram_mb") && !json.isNull("vram_mb")) json.optInt("vram_mb", -1).takeIf { it >= 0 } else null,
+  maxContext = if (json.has("max_context") && !json.isNull("max_context")) json.optLong("max_context", -1L).takeIf { it > 0L } else null,
+  budgetTokens = if (json.has("budget_tokens") && !json.isNull("budget_tokens")) json.optLong("budget_tokens", -1L).takeIf { it > 0L } else null,
+  triggerTokens = if (json.has("trigger_tokens") && !json.isNull("trigger_tokens")) json.optLong("trigger_tokens", -1L).takeIf { it > 0L } else null,
+  error = json.optString("error").trim().ifBlank { null }
+)
+
+internal fun parseContextMeter(json: JSONObject?): ContextMeter? {
+  if (json == null) return null
+  val used = json.optLong("usedTokens", -1L)
+  val window = json.optLong("windowTokens", -1L)
+  if (window <= 0L) return null
+  val safeUsed = used.coerceAtLeast(0L)
+  val trigger = if (json.has("triggerTokens") && !json.isNull("triggerTokens")) {
+    json.optLong("triggerTokens", -1L).takeIf { it > 0L }
+  } else null
+  val fillPercent = if (json.has("fillPercent") && !json.isNull("fillPercent")) {
+    json.optInt("fillPercent", 0).coerceIn(0, 100)
+  } else {
+    ((safeUsed.toDouble() / window.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+  }
+  val tickPercent = if (json.has("tickPercent") && !json.isNull("tickPercent")) {
+    json.optInt("tickPercent", -1).takeIf { it in 0..100 }
+  } else {
+    trigger?.let { ((it.toDouble() / window.toDouble()) * 100.0).roundToInt().coerceIn(0, 100) }
+  }
+  return ContextMeter(
+    usedTokens = safeUsed,
+    windowTokens = window,
+    triggerTokens = trigger,
+    fillPercent = fillPercent,
+    tickPercent = tickPercent,
+    usedLabel = json.optString("usedLabel").trim(),
+    windowLabel = json.optString("windowLabel").trim()
+  )
+}
+
+internal fun parseTokenEconomics(json: JSONObject?): TokenEconomics? {
+  if (json == null) return null
+  val rounds = json.optInt("rounds", 0).coerceAtLeast(0)
+  val prompt = json.optLong("promptTokens", 0L).coerceAtLeast(0L)
+  val output = json.optLong("outputTokens", 0L).coerceAtLeast(0L)
+  val compactions = json.optInt("compactions", 0).coerceAtLeast(0)
+  if (rounds == 0 && prompt == 0L && output == 0L && compactions == 0) return null
+  return TokenEconomics(rounds = rounds, promptTokens = prompt, outputTokens = output, compactions = compactions)
+}
+
+internal fun parseCompactionInfo(json: JSONObject?): CompactionInfo? {
+  if (json == null) return null
+  val summary = json.optString("summary").trim()
+  val before = json.optLong("tokensBefore", 0L).coerceAtLeast(0L)
+  val after = json.optLong("tokensAfter", 0L).coerceAtLeast(0L)
+  if (summary.isEmpty() && before == 0L && after == 0L) return null
+  return CompactionInfo(
+    summary = summary,
+    compactedAt = json.optString("compactedAt").trim().ifBlank { null },
+    tokensBefore = before,
+    tokensAfter = after
+  )
+}
+
+internal fun parseCompactResult(json: JSONObject): CompactResult {
+  val error = json.optString("error").trim().ifBlank { null }
+  if (error != null) {
+    return CompactResult(ok = false, compacted = false, message = error)
+  }
+  val compacted = json.optBoolean("compacted", true)
+  val before = if (json.has("tokensBefore") && !json.isNull("tokensBefore")) {
+    json.optLong("tokensBefore", -1L).takeIf { it >= 0L }
+  } else null
+  val after = if (json.has("tokensAfter") && !json.isNull("tokensAfter")) {
+    json.optLong("tokensAfter", -1L).takeIf { it >= 0L }
+  } else null
+  val summary = json.optString("summary").trim().ifBlank { null }
+  val msg = json.optString("message").trim().ifBlank {
+    json.optString("reason").trim().ifBlank { null }
+  }
+  return CompactResult(
+    ok = true,
+    compacted = compacted,
+    tokensBefore = before,
+    tokensAfter = after,
+    summary = summary,
+    message = msg
+  )
+}
+
 /** Full thread detail returned by GET /api/threads/{id}, including per-thread model & thinking effort. */
 data class ThreadDetail(
   val messages: List<StoredMessage>,
   val model: String? = null,
-  val reasoningEffort: String? = null
+  val reasoningEffort: String? = null,
+  val contextMeter: ContextMeter? = null,
+  val tokenEconomics: TokenEconomics? = null,
+  val compaction: CompactionInfo? = null
 )
 
 /** Model entry surfaced in the Model & Thinking picker sheet. */
@@ -304,6 +449,40 @@ data class UploadedFile(
 
 /** HTTP client for the Operator sandbox API at 192.168.50.254. */
 class OperatorRepository(private val settings: OperatorSettings) {
+
+  /** Queries GET /api/engine for engine liveness, VRAM, and context budget. */
+  suspend fun fetchEngineStatus(): Result<EngineStatus> = withContext(Dispatchers.IO) {
+    runCatching {
+      parseEngineStatus(openJson("GET", "/api/engine", null))
+    }
+  }
+
+  /** Controls the local inference engine via POST /api/engine {action: "start"|"stop"|"restart"}. */
+  suspend fun controlEngine(action: String): Result<EngineStatus> = withContext(Dispatchers.IO) {
+    runCatching {
+      val json = openJson("POST", "/api/engine", JSONObject().put("action", action).toString())
+      if (json.has("success") && !json.optBoolean("success", true)) {
+        val err = json.optString("error").trim().ifBlank { "Engine $action failed" }
+        throw IllegalStateException(err)
+      }
+      parseEngineStatus(json)
+    }
+  }
+
+  /** Compacts a thread's conversation history via POST /api/threads/{id}/compact. */
+  suspend fun compactThread(threadId: String): Result<CompactResult> = withContext(Dispatchers.IO) {
+    runCatching {
+      if (threadId.isBlank() || threadId.startsWith("temp-")) {
+        return@runCatching CompactResult(
+          ok = false,
+          compacted = false,
+          message = "Temporary chats cannot be compacted."
+        )
+      }
+      val path = "/api/threads/${java.net.URLEncoder.encode(threadId, "UTF-8")}/compact"
+      parseCompactResult(openJson("POST", path, "{}"))
+    }
+  }
 
   /** Queries GET /api/engine (fallback GET /api/sandbox-status) for the active server model. */
   suspend fun fetchActiveModel(): Result<String?> = withContext(Dispatchers.IO) {
@@ -425,10 +604,16 @@ class OperatorRepository(private val settings: OperatorSettings) {
       val model = thread.optString("model").trim().ifBlank { null }
       val reasoningEffort = thread.optString("reasoningEffort").trim().lowercase()
         .takeIf { it in setOf("low", "medium", "high", "xhigh") }
+      val contextMeter = parseContextMeter(json.optJSONObject("contextMeter"))
+      val tokenEconomics = parseTokenEconomics(thread.optJSONObject("tokenEconomics"))
+      val compaction = parseCompactionInfo(thread.optJSONObject("compaction"))
       ThreadDetail(
         messages = parsedMessages,
         model = model,
-        reasoningEffort = reasoningEffort
+        reasoningEffort = reasoningEffort,
+        contextMeter = contextMeter,
+        tokenEconomics = tokenEconomics,
+        compaction = compaction
       )
     }
   }
