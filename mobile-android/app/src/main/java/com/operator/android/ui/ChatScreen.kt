@@ -46,7 +46,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.operator.android.data.CompactResult
+import com.operator.android.data.CompactionInfo
+import com.operator.android.data.ContextMeter
+import com.operator.android.data.EngineStatus
 import com.operator.android.data.ModelOption
+import com.operator.android.data.TokenEconomics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -156,7 +161,14 @@ data class PhasedUiState(
   val draft: String = "",
   val listening: Boolean = false,
   val voiceError: String? = null,
-  val update: UpdateState? = null
+  val update: UpdateState? = null,
+  val engineStatus: EngineStatus? = null,
+  val engineActionInFlight: Boolean = false,
+  val contextMeter: ContextMeter? = null,
+  val tokenEconomics: TokenEconomics? = null,
+  val compaction: CompactionInfo? = null,
+  val compacting: Boolean = false,
+  val compactResult: CompactResult? = null
 )
 
 /**
@@ -189,7 +201,14 @@ fun phasedUiStateFrom(state: ChatUiState): PhasedUiState {
     draft = state.draft,
     listening = state.listening,
     voiceError = state.voiceError,
-    update = if (state.updateDownloading) UpdateState.Downloading else state.update
+    update = if (state.updateDownloading) UpdateState.Downloading else state.update,
+    engineStatus = state.engineStatus,
+    engineActionInFlight = state.engineActionInFlight,
+    contextMeter = state.contextMeter,
+    tokenEconomics = state.tokenEconomics,
+    compaction = state.compaction,
+    compacting = state.compacting,
+    compactResult = state.compactResult
   )
 }
 
@@ -235,6 +254,8 @@ fun PhasedChatContent(
   onSelectModel: (String) -> Unit = {},
   onSelectReasoningEffort: (String) -> Unit = {},
   onRemoveAttachment: ((Int) -> Unit)? = null,
+  onToggleEngine: () -> Unit = {},
+  onCompactThread: () -> Unit = {},
   showLatest: Boolean = false,
   latestSignal: Long = 0L,
   toastMessage: String? = null
@@ -256,6 +277,7 @@ fun PhasedChatContent(
   var briefExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var thoughtExpandedIds by remember { mutableStateOf(emptySet<String>()) }
   var showModelPicker by remember { mutableStateOf(false) }
+  var showContextSheet by remember { mutableStateOf(false) }
   var fullscreenMedia by remember { mutableStateOf<FullscreenMediaContent?>(null) }
   var activeArtifact by remember { mutableStateOf<SheetArtifact?>(null) }
   var localDraft by remember { mutableStateOf(state.draft) }
@@ -365,7 +387,7 @@ fun PhasedChatContent(
       if (state.tokenParts.isEmpty()) {
         state.contextTokens?.takeIf { it > 0L }?.let { tokens ->
           Spacer(Modifier.width(6.dp))
-          ContextTokensPill(tokens)
+          ContextTokensPill(tokens, onClick = { showContextSheet = true })
         }
       }
       if (state.isTemporary) {
@@ -393,13 +415,47 @@ fun PhasedChatContent(
           selectedModel = state.model,
           selectedEffort = state.reasoningEffort,
           availableModels = state.availableModels,
+          engineStatus = state.engineStatus,
+          engineActionInFlight = state.engineActionInFlight,
           onSelectModel = { modelId ->
             onSelectModel(modelId)
           },
           onSelectEffort = { effort ->
             onSelectReasoningEffort(effort)
           },
+          onToggleEngine = onToggleEngine,
+          onOpenContext = {
+            showModelPicker = false
+            showContextSheet = true
+          },
           onDone = { showModelPicker = false }
+        )
+      }
+    }
+
+    if (showContextSheet) {
+      val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+      val effectiveMeter = resolveEffectiveContextMeter(
+        serverMeter = state.contextMeter,
+        liveContextTokens = state.contextTokens,
+        engineStatus = state.engineStatus
+      )
+      ModalBottomSheet(
+        onDismissRequest = { showContextSheet = false },
+        sheetState = sheetState,
+        containerColor = OperatorPalette.Surface,
+        contentColor = OperatorPalette.TextPrimary
+      ) {
+        ContextSheetContent(
+          meter = effectiveMeter,
+          tokenEconomics = state.tokenEconomics,
+          compaction = state.compaction,
+          isStreaming = state.running,
+          isTemporary = state.isTemporary,
+          compacting = state.compacting,
+          compactResult = state.compactResult,
+          onCompact = onCompactThread,
+          onDone = { showContextSheet = false }
         )
       }
     }
@@ -627,7 +683,7 @@ fun PhasedChatContent(
       }
     }
 
-    TokenFooter(state.tokenParts)
+    TokenFooter(state.tokenParts, onClick = { showContextSheet = true })
 
     val queuedAttachments = remember(state.attachments, state.attachedFiles) {
       if (state.attachments.isNotEmpty()) state.attachments
@@ -836,6 +892,8 @@ fun ChatScreen(viewModel: ChatViewModel, onOpenDrawer: () -> Unit, contentPaddin
       onSelectModel = viewModel::selectModel,
       onSelectReasoningEffort = viewModel::selectReasoningEffort,
       onRemoveAttachment = viewModel::removeAttachment,
+      onToggleEngine = viewModel::toggleEngine,
+      onCompactThread = viewModel::compactThread,
       showLatest = false,
       latestSignal = latestSignal,
       toastMessage = attachToast,
@@ -971,7 +1029,11 @@ internal fun ModelThinkingPickerContent(
   onSelectModel: (String) -> Unit,
   onSelectEffort: (String) -> Unit,
   onDone: () -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  engineStatus: EngineStatus? = null,
+  engineActionInFlight: Boolean = false,
+  onToggleEngine: (() -> Unit)? = null,
+  onOpenContext: (() -> Unit)? = null
 ) {
   val models = remember(selectedModel, availableModels) {
     val base = availableModels.ifEmpty { DEFAULT_MODEL_OPTIONS }
@@ -1105,6 +1167,82 @@ internal fun ModelThinkingPickerContent(
                 color = OperatorPalette.Accent
               )
             }
+          }
+        }
+      }
+    }
+
+    if (engineStatus != null || onOpenContext != null) {
+      HorizontalDivider(thickness = 0.5.dp, color = OperatorPalette.Hairline)
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        if (engineStatus != null) {
+          val running = engineStatus.status.equals("running", ignoreCase = true)
+          val dotColor = if (running) OperatorPalette.Accent else OperatorPalette.Warn
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = OperatorPalette.SurfaceHigh,
+            border = BorderStroke(1.dp, OperatorPalette.Hairline),
+            modifier = Modifier.weight(1f)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(8.dp)
+                  .background(dotColor, CircleShape)
+              )
+              Spacer(Modifier.width(8.dp))
+              Column(Modifier.weight(1f)) {
+                Text(
+                  engineStatus.engine?.ifBlank { "Engine" } ?: "Engine",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Medium,
+                  color = OperatorPalette.TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                val vramSuffix = engineStatus.vramMb?.let { " · ${it / 1024}GB" }.orEmpty()
+                Text(
+                  "${engineStatus.status}$vramSuffix",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = OperatorPalette.TextSecondary,
+                  maxLines = 1
+                )
+              }
+              if (onToggleEngine != null && engineStatus.reachable) {
+                TextButton(
+                  onClick = onToggleEngine,
+                  enabled = !engineActionInFlight
+                ) {
+                  Text(
+                    if (engineActionInFlight) "…" else if (running) "Stop" else "Start",
+                    color = if (running) OperatorPalette.Danger else OperatorPalette.Accent,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                }
+              }
+            }
+          }
+        }
+        if (onOpenContext != null) {
+          OutlinedButton(
+            onClick = onOpenContext,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, OperatorPalette.AccentBorder),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+          ) {
+            Text(
+              "Context",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = OperatorPalette.Accent
+            )
           }
         }
       }

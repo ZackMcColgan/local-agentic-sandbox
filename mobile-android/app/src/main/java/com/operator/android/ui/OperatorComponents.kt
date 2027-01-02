@@ -98,13 +98,18 @@ fun relativeTime(updatedAt: String?, nowMillis: Long): String {
  * reports positive usage (null or non-positive context tokens keeps the header clean).
  */
 @Composable
-fun ContextTokensPill(tokens: Long, modifier: Modifier = Modifier) {
+fun ContextTokensPill(
+  tokens: Long,
+  modifier: Modifier = Modifier,
+  onClick: (() -> Unit)? = null
+) {
   if (tokens <= 0L) return
+  val pillModifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
   Surface(
     shape = RoundedCornerShape(percent = 50),
     color = OperatorPalette.Surface,
     border = BorderStroke(1.dp, OperatorPalette.Hairline),
-    modifier = modifier
+    modifier = pillModifier
   ) {
     Text(
       "ctx ${formatTokenCount(tokens)}",
@@ -567,13 +572,18 @@ fun ToolPhaseRow(
  * hides the footer entirely).
  */
 @Composable
-fun TokenFooter(parts: List<String>, modifier: Modifier = Modifier) {
+fun TokenFooter(
+  parts: List<String>,
+  modifier: Modifier = Modifier,
+  onClick: (() -> Unit)? = null
+) {
   if (parts.isEmpty()) return
+  val clickModifier = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
   Text(
     parts.joinToString(" · "),
     style = MaterialTheme.typography.labelSmall,
     color = OperatorPalette.TextSecondary,
-    modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    modifier = clickModifier.padding(horizontal = 16.dp, vertical = 4.dp)
   )
 }
 

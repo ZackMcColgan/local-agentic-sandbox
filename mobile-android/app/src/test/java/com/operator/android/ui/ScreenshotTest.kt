@@ -7,8 +7,12 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.operator.android.OperatorShellContent
+import com.operator.android.data.CompactResult
+import com.operator.android.data.CompactionInfo
+import com.operator.android.data.ContextMeter
 import com.operator.android.data.MessageDiff
 import com.operator.android.data.Session
+import com.operator.android.data.TokenEconomics
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -559,5 +563,47 @@ class ScreenshotTest {
       }
     }
     composeRule.onRoot().captureRoboImage("src/test/snapshots/artifactDiffSheet.png")
+  }
+
+  /** Context & Compaction bottom sheet with trigger tick, run totals, and compaction summary. */
+  @Test fun contextSheet() {
+    composeRule.setContent {
+      OperatorTheme {
+        ContextSheetContent(
+          meter = ContextMeter(
+            usedTokens = 54_200L,
+            windowTokens = 131_072L,
+            triggerTokens = 85_000L,
+            fillPercent = 41,
+            tickPercent = 65,
+            usedLabel = "54.2K",
+            windowLabel = "131K"
+          ),
+          tokenEconomics = TokenEconomics(
+            rounds = 7,
+            promptTokens = 162_000L,
+            outputTokens = 11_400L,
+            compactions = 1
+          ),
+          compaction = CompactionInfo(
+            summary = "Summarized initial cluster audit and benchmark logs.",
+            tokensBefore = 89_000L,
+            tokensAfter = 24_500L
+          ),
+          isStreaming = false,
+          isTemporary = false,
+          compacting = false,
+          compactResult = CompactResult(
+            ok = true,
+            compacted = true,
+            tokensBefore = 89_000L,
+            tokensAfter = 24_500L
+          ),
+          onCompact = {},
+          onDone = {}
+        )
+      }
+    }
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/contextSheet.png")
   }
 }
