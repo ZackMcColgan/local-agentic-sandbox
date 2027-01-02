@@ -157,4 +157,48 @@ class OperatorScreensTest {
     composeRule.onNodeWithText("Check for Updates").assertIsDisplayed()
     composeRule.onRoot().captureRoboImage("src/test/snapshots/screenSettings.png")
   }
+
+  @Test
+  @Config(sdk = [35], qualifiers = "w412dp-h1200dp-xxxhdpi")
+  fun settingsScreenWithPushCard() {
+    composeRule.setContent {
+      OperatorTheme {
+        SettingsScreenContent(
+          baseUrl = "http://192.168.50.254:3000",
+          onBaseUrlChange = {},
+          probeStatus = "Reachable",
+          hostSettings = HostSettingsSummary(
+            hostAccessEnabled = true,
+            browserEnabled = true,
+            browserHeadedDefault = false,
+            runnerState = "connected"
+          ),
+          error = null,
+          onOpenDrawer = {},
+          onRefresh = {},
+          onSaveUrl = {},
+          onTestConnection = {},
+          onResetUrl = {},
+          onToggleHostAccess = {},
+          onToggleBrowserLane = {},
+          activeModel = "swift-qwen4-35b-a3b-gsq-iq3_xxs",
+          voiceDraftEnabled = true,
+          onToggleVoiceDraft = {},
+          installedVersionName = "0.2.0",
+          installedVersionCode = 9,
+          updateStatusText = "Up to date",
+          onCheckForUpdates = {},
+          pushEnabled = true,
+          pushStatusLabel = "Connected via UnifiedPush",
+          pushConnected = true,
+          pushEndpointPreview = "http://ntfy:80/up-sandbox-…42",
+          onTogglePushEnabled = {},
+          onRegisterPush = {},
+          onSendTestPush = {}
+        )
+      }
+    }
+    composeRule.onNodeWithText("Push Notifications").assertIsDisplayed()
+    composeRule.onRoot().captureRoboImage("src/test/snapshots/screenSettingsPush.png")
+  }
 }

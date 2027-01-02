@@ -3,6 +3,7 @@ package com.operator.android.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.operator.android.Notifications
+import com.operator.android.PushMessagePayload
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.Approval
 import com.operator.android.data.BrowserActionResult
@@ -1437,12 +1438,41 @@ class ChatViewModel(
     }
   }
 
+  private var pushConnected: Boolean = false
+
+  /** True when the fallback live thread polling coroutine is running. */
+  internal val isLiveThreadPollingActive: Boolean
+    get() = liveThreadSyncJob?.isActive == true
+
   /**
-   * Starts ETag-conditional live polling of the currently open thread so changes
-   * made from desktop/web-ui or background builder tasks appear without flicker.
-   * Skips polling while a local SSE stream is active (`state.busy == true`).
+   * When UnifiedPush is connected, disable persistent 3s foreground thread polling
+   * and rely on push-driven refreshes via [onPushEvent] (plus one-shot resume sync).
+   */
+  fun setPushConnected(connected: Boolean) {
+    pushConnected = connected
+    if (connected) {
+      stopLiveThreadSync()
+    }
+  }
+
+  /** Handles an incoming UnifiedPush payload by refreshing the active UI immediately. */
+  fun onPushEvent(payload: PushMessagePayload) {
+    syncNow()
+    if (payload.type.equals("approval", ignoreCase = true)) {
+      viewModelScope.launch { refreshApprovals() }
+    }
+  }
+
+  /**
+   * Starts ETag-conditional live polling of the currently open thread ONLY as a
+   * fallback when UnifiedPush is not connected. Skips polling while a local SSE
+   * stream is active (`state.busy == true`).
    */
   fun startLiveThreadSync() {
+    if (pushConnected) {
+      stopLiveThreadSync()
+      return
+    }
     if (liveThreadSyncJob?.isActive == true) return
     liveThreadSyncJob = viewModelScope.launch {
       while (true) {

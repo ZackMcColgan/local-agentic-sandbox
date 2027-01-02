@@ -57,6 +57,10 @@ export interface PiHostTurnOptions {
   reserveTokens?: number;
   /** Optional host-runner URL forwarded to the Pi worker for HOST tool calls. */
   hostRunnerUrl?: string;
+  /** Optional browser-mcp URL forwarded to the Pi worker for search_web / fetch_webpage_markdown. */
+  browserMcpUrl?: string;
+  /** Optional allowlist of Pi tool names to advertise for this turn. */
+  allowedTools?: string[];
   /** Explicit opt-in for unit tests only. Production always spawns isolated child worker. */
   inProcess?: boolean;
   /** Default true: temporary in-memory sessions, no durable state. */
@@ -315,6 +319,7 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
       options.llmBaseUrl ?? options.env?.LLM_BASE_URL ?? options.env?.OLLAMA_BASE_URL;
     const effectiveLlmEngine = options.llmEngine ?? options.env?.LLM_ENGINE;
     const effectiveHostRunnerUrl = options.hostRunnerUrl ?? options.env?.HOST_RUNNER_URL;
+    const effectiveBrowserMcpUrl = options.browserMcpUrl ?? options.env?.BROWSER_MCP_URL;
     const startCmd: PiWorkerCommand = {
       kind: "start",
       runId: options.runId,
@@ -334,6 +339,10 @@ export async function runPiHostTurn(options: PiHostTurnOptions): Promise<PiHostT
         : {}),
       ...(options.reserveTokens !== undefined ? { reserveTokens: options.reserveTokens } : {}),
       ...(effectiveHostRunnerUrl ? { hostRunnerUrl: effectiveHostRunnerUrl } : {}),
+      ...(effectiveBrowserMcpUrl ? { browserMcpUrl: effectiveBrowserMcpUrl } : {}),
+      ...(Array.isArray(options.allowedTools) && options.allowedTools.length > 0
+        ? { allowedTools: options.allowedTools }
+        : {}),
       ...(options.harnessSessionRef ? { harnessSessionRef: options.harnessSessionRef } : {}),
     };
 

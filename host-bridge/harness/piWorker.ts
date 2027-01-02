@@ -42,6 +42,8 @@ export type PiWorkerCommand =
       contextWindowTokens?: number;
       reserveTokens?: number;
       hostRunnerUrl?: string;
+      browserMcpUrl?: string;
+      allowedTools?: string[];
       inMemory?: boolean;
       harnessSessionRef?: string;
     }
@@ -413,32 +415,120 @@ async function callHostRunnerExecute(
   return parsed;
 }
 
+async function callBrowserMcpTool(
+  browserMcpUrl: string,
+  secret: string,
+  toolName: "search_web" | "fetch_webpage_markdown",
+  args: Record<string, unknown>,
+  timeoutMs = 45_000
+): Promise<unknown> {
+  const trimmed = browserMcpUrl.trim().replace(/\/+$/, "");
+  const endpoint = trimmed.endsWith("/mcp")
+    ? trimmed
+    : trimmed.endsWith("/sse")
+      ? `${trimmed.slice(0, -4)}/mcp`
+      : `${trimmed}/mcp`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  if (secret) {
+    headers["x-mcp-shared-secret"] = secret;
+  }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name: toolName, arguments: args },
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`browser_mcp_${res.status}: ${text.slice(0, 300)}`);
+  }
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    // Handle SSE-wrapped JSON-RPC response if server streams text/event-stream
+    for (const line of text.split(/\r?\n/)) {
+      const t = line.trim();
+      if (!t.startsWith("data:")) continue;
+      try {
+        parsed = JSON.parse(t.slice(5).trim()) as Record<string, unknown>;
+        break;
+      } catch {
+        // continue
+      }
+    }
+  }
+  if (!parsed) {
+    return text;
+  }
+  if (parsed.error && typeof parsed.error === "object") {
+    const errObj = parsed.error as { message?: string };
+    throw new Error(errObj.message || `browser_mcp_rpc_error: ${JSON.stringify(parsed.error)}`);
+  }
+  const result = parsed.result as
+    { isError?: boolean; content?: Array<{ type?: string; text?: string }> } | undefined;
+  if (result && Array.isArray(result.content)) {
+    const joined = result.content
+      .filter((part) => part && typeof part.text === "string")
+      .map((part) => String(part.text))
+      .join("\n");
+    if (result.isError) {
+      throw new Error(joined || "browser-mcp tool returned error");
+    }
+    return joined;
+  }
+  return result ?? parsed;
+}
+
 function resolveWorkerToolExecutors(
   cmd: Extract<PiWorkerCommand, { kind: "start" }>
 ): PiToolExecutors | undefined {
+  const executors: PiToolExecutors = {};
+  let hasAny = false;
+
+  const browserMcpUrl = (cmd.browserMcpUrl ?? process.env.BROWSER_MCP_URL ?? "").trim();
+  const mcpSecret = (process.env.MCP_SHARED_SECRET ?? "").trim();
+  if (browserMcpUrl) {
+    hasAny = true;
+    executors.searchWeb = (args) =>
+      callBrowserMcpTool(browserMcpUrl, mcpSecret, "search_web", args);
+    executors.fetchWebpageMarkdown = (args) =>
+      callBrowserMcpTool(browserMcpUrl, mcpSecret, "fetch_webpage_markdown", args);
+  }
+
   const hostRunnerUrl = (cmd.hostRunnerUrl ?? process.env.HOST_RUNNER_URL ?? "").trim();
   const secret = (process.env.HOST_RUNNER_SHARED_SECRET ?? "").trim();
 
   if (hostRunnerUrl && secret) {
-    const ownerKey = cmd.runId;
+    hasAny = true;
+    const ownerKey = cmd.threadId || cmd.runId;
     const call = (tool: string, args: Record<string, unknown>, timeoutMs?: number) =>
       callHostRunnerExecute(hostRunnerUrl, secret, ownerKey, tool, args, timeoutMs);
 
-    return {
-      hostRead: (args) =>
+    Object.assign(executors, {
+      hostRead: (args: { path: string; startLine?: number; endLine?: number }) =>
         call("host_read_file", {
           path: args.path,
           ...(args.startLine !== undefined ? { startLine: args.startLine } : {}),
           ...(args.endLine !== undefined ? { endLine: args.endLine } : {}),
         }),
-      hostWrite: (args) => call("host_write_file", { path: args.path, content: args.content }),
-      hostEdit: (args) =>
+      hostWrite: (args: { path: string; content: string }) =>
+        call("host_write_file", { path: args.path, content: args.content }),
+      hostEdit: (args: { path: string; oldText: string; newText: string }) =>
         call("host_replace_string", {
           path: args.path,
           oldString: args.oldText,
           newString: args.newText,
         }),
-      hostShell: (args) => {
+      hostShell: (args: { command: string; cwd?: string; timeoutMs?: number }) => {
         const timeoutSec = Math.max(
           1,
           Math.min(600, Math.floor((args.timeoutMs ?? 120_000) / 1000))
@@ -453,54 +543,60 @@ function resolveWorkerToolExecutors(
           (timeoutSec + 20) * 1000
         );
       },
-      hostReadImage: (args) => call("host_read_image", { path: args.path }),
-      gitStatus: (args) =>
+      hostReadImage: (args: { path: string }) => call("host_read_image", { path: args.path }),
+      gitStatus: (args: { cwd?: string }) =>
         call("host_run_powershell", {
           command: "git status --porcelain -uall",
           ...((args.cwd ?? cmd.worktreePath) ? { cwd: args.cwd ?? cmd.worktreePath } : {}),
         }),
-      gitDiff: (args) =>
+      gitDiff: (args: { cwd?: string; staged?: boolean; path?: string }) =>
         call("host_run_powershell", {
           command: `git diff${args.staged ? " --staged" : ""}${args.path ? ` -- "${args.path}"` : ""}`,
           ...((args.cwd ?? cmd.worktreePath) ? { cwd: args.cwd ?? cmd.worktreePath } : {}),
         }),
-      gitCommit: (args) => call("host_git_commit", { message: args.message }),
-      gitPushPr: (args) =>
+      gitCommit: (args: { cwd?: string; message: string; files?: string[] }) =>
+        call("host_git_commit", { message: args.message }),
+      gitPushPr: (args: { cwd?: string; base?: string; title: string; body?: string }) =>
         call("host_git_pr_create", {
           title: args.title,
           body: args.body ?? "",
           ...(args.base ? { baseBranch: args.base } : {}),
         }),
-      browserNavigate: (args) => call("browser_navigate", { url: args.url }, 60_000),
-      browserSnapshot: (args) => call("browser_snapshot", args, 60_000),
-      browserScreenshot: (args) => call("browser_screenshot", args, 60_000),
-      browserAct: (args) => call("browser_act", args, 60_000),
-    };
+      browserNavigate: (args: { url: string }) =>
+        call("browser_navigate", { url: args.url }, 60_000),
+      browserSnapshot: (args: Record<string, unknown>) => call("browser_snapshot", args, 60_000),
+      browserScreenshot: (args: Record<string, unknown>) =>
+        call("browser_screenshot", args, 60_000),
+      browserAct: (args: Record<string, unknown>) => call("browser_act", args, 60_000),
+    });
+    return executors;
   }
 
   // Fallback for local Windows runs without host-runner daemon.
-  if (process.env.PI_WORKER_HOST_EXECUTORS !== "1") {
-    return undefined;
+  if (process.env.PI_WORKER_HOST_EXECUTORS === "1") {
+    hasAny = true;
+    Object.assign(executors, {
+      hostShell: async (args: { command: string; cwd?: string; timeoutMs?: number }) => {
+        const { execFileSync } = await import("node:child_process");
+        const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", args.command], {
+          cwd: args.cwd ?? cmd.worktreePath,
+          encoding: "utf8",
+          timeout: args.timeoutMs ?? 120_000,
+        });
+        return { exit: 0, stdout: out };
+      },
+      gitStatus: async (args: { cwd?: string }) => {
+        const { execFileSync } = await import("node:child_process");
+        const out = execFileSync("git", ["status", "--porcelain", "-uall"], {
+          cwd: args.cwd ?? cmd.worktreePath,
+          encoding: "utf8",
+        });
+        return { status: out };
+      },
+    });
   }
-  return {
-    hostShell: async (args) => {
-      const { execFileSync } = await import("node:child_process");
-      const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", args.command], {
-        cwd: args.cwd ?? cmd.worktreePath,
-        encoding: "utf8",
-        timeout: args.timeoutMs ?? 120_000,
-      });
-      return { exit: 0, stdout: out };
-    },
-    gitStatus: async (args) => {
-      const { execFileSync } = await import("node:child_process");
-      const out = execFileSync("git", ["status", "--porcelain", "-uall"], {
-        cwd: args.cwd ?? cmd.worktreePath,
-        encoding: "utf8",
-      });
-      return { status: out };
-    },
-  };
+
+  return hasAny ? executors : undefined;
 }
 
 /** Amber pause/resume: emits a requested approval and awaits the response. */
@@ -607,10 +703,15 @@ async function handleWorkerCommand(cmd: PiWorkerCommand): Promise<void> {
         emitWorkerEvent(event);
       };
 
-      const piTools = createPiTools({
+      const allPiTools = createPiTools({
         inMemory: sessionOptions.inMemory,
         executors: resolveWorkerToolExecutors(cmd),
       });
+      const allowedSet =
+        Array.isArray(cmd.allowedTools) && cmd.allowedTools.length > 0
+          ? new Set(cmd.allowedTools)
+          : null;
+      const piTools = allowedSet ? allPiTools.filter((t) => allowedSet.has(t.name)) : allPiTools;
 
       const toolContext: PiToolContext = {
         runId: cmd.runId,
@@ -790,10 +891,15 @@ export class InProcessPiWorker {
       });
     };
 
-    const piTools = createPiTools({
+    const allPiTools = createPiTools({
       inMemory: sessionOptions.inMemory,
       executors: resolveWorkerToolExecutors(cmd),
     });
+    const allowedSet =
+      Array.isArray(cmd.allowedTools) && cmd.allowedTools.length > 0
+        ? new Set(cmd.allowedTools)
+        : null;
+    const piTools = allowedSet ? allPiTools.filter((t) => allowedSet.has(t.name)) : allPiTools;
 
     emit(
       createHarnessEvent({

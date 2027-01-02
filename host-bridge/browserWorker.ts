@@ -833,6 +833,7 @@ class BrowserWorkerRuntime {
   private screencastLastEmitAt = 0;
   private screencastDroppedFrames = 0;
   private screencastSentFrames = 0;
+  private screencastLastFallbackAt = 0;
   private lastKnownTitle = "";
 
   constructor(config: BrowserWorkerConfig = {}) {
@@ -901,20 +902,61 @@ class BrowserWorkerRuntime {
     }
   }
 
+  private async captureJpegWithinBudget(
+    cdp: PlaywrightCDPSessionLike
+  ): Promise<{ data: string; bytes: number; width: number; height: number } | null> {
+    const vpW = DEFAULT_VIEWPORT.width;
+    const vpH = DEFAULT_VIEWPORT.height;
+    const baseScale = Math.min(1, this.screencastOptions.maxWidth / vpW);
+    const attempts: Array<{ quality: number; scale: number }> = [
+      { quality: this.screencastOptions.quality, scale: baseScale },
+      { quality: Math.min(this.screencastOptions.quality, 45), scale: Math.min(baseScale, 0.75) },
+      { quality: 32, scale: Math.min(baseScale, 0.6) },
+      { quality: 20, scale: Math.min(baseScale, 0.5) },
+    ];
+    for (const attempt of attempts) {
+      const scaledW = Math.max(320, Math.round(vpW * attempt.scale));
+      const scaledH = Math.max(200, Math.round(vpH * attempt.scale));
+      let shot: Record<string, unknown>;
+      try {
+        shot = await cdp.send("Page.captureScreenshot", {
+          format: "jpeg",
+          quality: attempt.quality,
+          clip: {
+            x: 0,
+            y: 0,
+            width: vpW,
+            height: vpH,
+            scale: attempt.scale,
+          },
+        });
+      } catch {
+        shot = await cdp.send("Page.captureScreenshot", {
+          format: "jpeg",
+          quality: attempt.quality,
+        });
+      }
+      const data = typeof shot.data === "string" ? shot.data : "";
+      if (!data) continue;
+      const approxBytes = Math.floor((data.length * 3) / 4);
+      if (approxBytes <= MAX_SCREENCAST_FRAME_BYTES) {
+        return { data, bytes: approxBytes, width: scaledW, height: scaledH };
+      }
+    }
+    return null;
+  }
+
   private async emitImmediateScreencastSnapshot(
     cdp: PlaywrightCDPSessionLike,
     tab: TabRecord
   ): Promise<void> {
     if (!this.screencastRequested || this.screencastPrivacyPaused || tab.page.isClosed()) return;
     try {
-      const shot = await cdp.send("Page.captureScreenshot", {
-        format: "jpeg",
-        quality: this.screencastOptions.quality,
-      });
-      const data = typeof shot.data === "string" ? shot.data : "";
-      if (!data) return;
-      const approxBytes = Math.floor((data.length * 3) / 4);
-      if (approxBytes > MAX_SCREENCAST_FRAME_BYTES) return;
+      const captured = await this.captureJpegWithinBudget(cdp);
+      if (!captured) {
+        this.screencastDroppedFrames += 1;
+        return;
+      }
       if (process.stdout.writableLength > MAX_WORKER_STDOUT_BACKPRESSURE_BYTES) {
         this.screencastDroppedFrames += 1;
         return;
@@ -933,10 +975,10 @@ class BrowserWorkerRuntime {
         seq: this.screencastSeq,
         ts: now,
         mimeType: "image/jpeg",
-        data,
-        bytes: approxBytes,
-        width: DEFAULT_VIEWPORT.width,
-        height: DEFAULT_VIEWPORT.height,
+        data: captured.data,
+        bytes: captured.bytes,
+        width: captured.width,
+        height: captured.height,
         viewportWidth: DEFAULT_VIEWPORT.width,
         viewportHeight: DEFAULT_VIEWPORT.height,
         url: tab.page.url(),
@@ -1023,6 +1065,18 @@ class BrowserWorkerRuntime {
         const approxBytes = Math.floor((data.length * 3) / 4);
         if (!data || approxBytes > MAX_SCREENCAST_FRAME_BYTES) {
           this.screencastDroppedFrames += 1;
+          // If an oversized compositor frame arrives (e.g. heavy page like Amazon),
+          // fall back to a downscaled/lower-quality captureScreenshot so the viewer never stalls.
+          if (
+            approxBytes > MAX_SCREENCAST_FRAME_BYTES &&
+            now - this.screencastLastFallbackAt > 400
+          ) {
+            this.screencastLastFallbackAt = now;
+            const currentTab = this.activeTabId ? this.tabs.get(this.activeTabId) : activeTab;
+            if (currentTab && !currentTab.page.isClosed()) {
+              void this.emitImmediateScreencastSnapshot(cdp, currentTab);
+            }
+          }
           return;
         }
         const meta =

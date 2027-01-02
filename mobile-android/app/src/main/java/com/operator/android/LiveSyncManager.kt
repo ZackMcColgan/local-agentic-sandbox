@@ -106,6 +106,44 @@ class LiveSyncManager(
 
   private var pollJob: Job? = null
   private var intervalMs: Long = FOREGROUND_POLL_MS
+  private var pushConnected: Boolean = false
+
+  /** True while persistent fallback polling is active. */
+  val isPollingActive: Boolean
+    get() = pollJob?.isActive == true
+
+  /**
+   * Switches between push-first (no persistent polling) and fallback polling.
+   * When UnifiedPush is connected, any running polling loop is cancelled immediately.
+   */
+  fun setPushConnected(connected: Boolean) {
+    pushConnected = connected
+    if (connected) {
+      stopPolling()
+    }
+  }
+
+  /**
+   * Runs an immediate one-shot sync on foreground resume.
+   * Only starts fallback polling when UnifiedPush is not connected.
+   */
+  fun startForegroundSync(
+    pollIntervalMs: Long = FOREGROUND_POLL_MS,
+    onActiveRunsChanged: ((Int) -> Unit)? = null
+  ) {
+    intervalMs = pollIntervalMs.coerceAtLeast(MIN_POLL_MS)
+    if (pushConnected) {
+      stopPolling()
+      scope.launch { runCatching { syncOnce(onActiveRunsChanged) } }
+      return
+    }
+    startPolling(pollIntervalMs, onActiveRunsChanged)
+  }
+
+  /** Triggers an immediate event-driven sync when a UnifiedPush message arrives. */
+  fun onPushEvent(onActiveRunsChanged: ((Int) -> Unit)? = null) {
+    scope.launch { runCatching { syncOnce(onActiveRunsChanged) } }
+  }
 
   /** Runs one poll cycle immediately and dispatches any transition notifications. */
   suspend fun syncOnce(onActiveRunsChanged: ((Int) -> Unit)? = null): LiveSyncStatus {
@@ -152,12 +190,17 @@ class LiveSyncManager(
     return nextStatus
   }
 
-  /** Starts (or updates interval of) the repeating sync loop. */
+  /** Starts (or updates interval of) the repeating sync loop when push is unavailable. */
   fun startPolling(
     pollIntervalMs: Long = FOREGROUND_POLL_MS,
     onActiveRunsChanged: ((Int) -> Unit)? = null
   ) {
     intervalMs = pollIntervalMs.coerceAtLeast(MIN_POLL_MS)
+    if (pushConnected) {
+      stopPolling()
+      scope.launch { runCatching { syncOnce(onActiveRunsChanged) } }
+      return
+    }
     if (pollJob?.isActive == true) return
     pollJob = scope.launch {
       while (isActive) {

@@ -926,7 +926,7 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
   const engine = (opts.llmEngine ?? process.env.LLM_ENGINE ?? "").trim().toLowerCase();
   const useOpenAiSse = engine === "llamacpp" || engine === "strata";
   const endpoint = useOpenAiSse ? `${baseUrl}/v1/chat/completions` : `${baseUrl}/api/chat`;
-  const toolsEnabled = useOpenAiSse && opts.enableTools !== false && opts.tools.length > 0;
+  const toolsEnabled = opts.enableTools !== false && opts.tools.length > 0;
   const maxRounds = Math.max(
     1,
     Math.min(120, Number.isFinite(opts.maxRounds) ? Number(opts.maxRounds) : toolsEnabled ? 30 : 1)
@@ -1011,6 +1011,7 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
           ...(opts.model ? { model: opts.model } : {}),
           messages: conversation,
           stream: true,
+          ...(openAiTools ? { tools: openAiTools } : {}),
         };
 
     const res = await fetch(endpoint, {
@@ -1134,6 +1135,8 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
               }
               if (typeof fn.arguments === "string" && fn.arguments.length > 0) {
                 existing.arguments += fn.arguments;
+              } else if (fn.arguments && typeof fn.arguments === "object") {
+                existing.arguments = JSON.stringify(fn.arguments);
               }
             }
             toolCallAccum.set(idx, existing);
@@ -1164,6 +1167,30 @@ async function runBuiltinPiLlmSession(opts: PiAgentSessionOptions): Promise<void
       }
       if (typeof message.content === "string" && message.content.length > 0) {
         emitTextWithThinkTags(message.content);
+      }
+      if (Array.isArray(message.tool_calls)) {
+        for (let i = 0; i < message.tool_calls.length; i++) {
+          const rawCall = message.tool_calls[i];
+          if (!rawCall || typeof rawCall !== "object") continue;
+          const tc = rawCall as Record<string, unknown>;
+          const fn = tc.function as Record<string, unknown> | undefined;
+          if (!fn || typeof fn.name !== "string" || !fn.name.trim()) continue;
+          const idx = toolCallAccum.size;
+          const rawArgs =
+            typeof fn.arguments === "string"
+              ? fn.arguments
+              : fn.arguments && typeof fn.arguments === "object"
+                ? JSON.stringify(fn.arguments)
+                : "{}";
+          toolCallAccum.set(idx, {
+            id:
+              typeof tc.id === "string" && tc.id.length > 0
+                ? tc.id
+                : `tc_${opts.runId}_r${round}_${idx}`,
+            name: fn.name.trim(),
+            arguments: rawArgs,
+          });
+        }
       }
       if (typeof parsed.prompt_eval_count === "number" || typeof parsed.eval_count === "number") {
         roundUsage = {
