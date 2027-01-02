@@ -30,6 +30,15 @@ function getMimeType(filePath: string): string {
   switch (ext) {
     case ".svg":
       return "image/svg+xml; charset=utf-8";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
     case ".drawio":
     case ".xml":
       return "application/xml; charset=utf-8";
@@ -64,6 +73,11 @@ function getMimeType(filePath: string): string {
 
 const ALLOWED_FILE_EXTENSIONS = new Set([
   ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
   ".drawio",
   ".xml",
   ".md",
@@ -314,7 +328,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MiB
 
 /**
  * Multipart file upload (POST /api/files) used by the Android & web chat composers.
@@ -332,7 +346,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Missing multipart 'file' field" }, { status: 400 });
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      return NextResponse.json({ error: "File exceeds 10 MiB upload limit" }, { status: 413 });
+      return NextResponse.json(
+        { error: "File exceeds 50 MB upload limit. Please try a smaller file." },
+        { status: 413 }
+      );
     }
     const rawName = path.basename(file.name || "upload.bin");
     const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "upload.bin";

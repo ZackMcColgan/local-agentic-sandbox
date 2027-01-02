@@ -1008,7 +1008,7 @@ class OperatorRepository(private val settings: OperatorSettings) {
         val stream = if (status in 200..299) connection.inputStream else connection.errorStream
         val text = stream?.reader()?.buffered()?.use { it.readText() } ?: ""
         if (status !in 200..299) {
-          throw IllegalStateException("Upload HTTP $status: ${text.take(120)}")
+          throw IllegalStateException(formatUploadError(status, text))
         }
         val json = JSONObject(text)
         UploadedFile(

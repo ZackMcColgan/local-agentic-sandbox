@@ -28,6 +28,8 @@ import com.operator.android.data.ThreadModelPreferences
 import com.operator.android.data.TokenEconomics
 import com.operator.android.data.UpdateOutcome
 import com.operator.android.data.VoiceSteer
+import com.operator.android.data.compressImageForUpload
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -601,14 +604,22 @@ class ChatViewModel(
   /** Uploads a picked file via multipart POST /api/files and queues its path & thumbnail preview for the next turn. */
   fun uploadAttachment(filename: String, mimeType: String, bytes: ByteArray) {
     viewModelScope.launch {
-      repository.uploadFile(filename, mimeType, bytes)
+      val prepared = withContext(Dispatchers.Default) {
+        compressImageForUpload(
+          filename = filename,
+          mimeType = mimeType,
+          bytes = bytes
+        )
+      }
+      repository.uploadFile(prepared.filename, prepared.mimeType, prepared.bytes)
         .onSuccess { uploaded ->
-          val preview = if (isImageMimeOrName(mimeType, uploaded.name.ifBlank { filename })) bytes else null
+          val effectiveName = uploaded.name.ifBlank { prepared.filename }
+          val preview = if (isImageMimeOrName(prepared.mimeType, effectiveName)) prepared.bytes else null
           val encodedPath = java.net.URLEncoder.encode(uploaded.path, "UTF-8")
           val attachment = ChatAttachment(
-            name = uploaded.name.ifBlank { filename },
+            name = effectiveName,
             path = uploaded.path,
-            mimeType = mimeType,
+            mimeType = prepared.mimeType,
             previewBytes = preview,
             url = repository.resolveUrl("/api/files?path=$encodedPath")
           )
@@ -621,7 +632,7 @@ class ChatViewModel(
           }
         }
         .onFailure { failure ->
-          _state.update { it.copy(error = "Upload failed: ${failure.message}") }
+          _state.update { it.copy(error = failure.message?.takeIf { msg -> msg.isNotBlank() } ?: "Upload failed") }
         }
     }
   }
