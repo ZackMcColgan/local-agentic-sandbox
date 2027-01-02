@@ -3,6 +3,8 @@ package com.operator.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -54,9 +56,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.operator.android.data.AndroidCoarseLocationProvider
 import com.operator.android.data.AppUpdateController
 import com.operator.android.data.MAX_SHARED_FILE_BYTES
+import com.operator.android.data.OfflineOutboxStore
 import com.operator.android.data.OperatorRepository
 import com.operator.android.data.OperatorSettings
 import com.operator.android.data.Session
+import com.operator.android.data.SharedPrefsOfflineOutboxStore
 import com.operator.android.data.VoiceSteer
 import com.operator.android.data.parseIncomingShareIntent
 import com.operator.android.data.sanitizeShareFilename
@@ -87,12 +91,19 @@ class MainActivity : ComponentActivity() {
   private val settings: OperatorSettings by lazy { OperatorSettings(applicationContext) }
   private val repository: OperatorRepository by lazy { OperatorRepository(settings) }
   private val openChatSignal = MutableStateFlow(0)
+  private var networkCallbackRegistered: Boolean = false
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) {
+      runOnUiThread { chatViewModel.flushOfflineQueue() }
+    }
+  }
   private val chatViewModel: ChatViewModel by viewModels {
     val app = application as OperatorApplication
     val voiceSteer = VoiceSteer(applicationContext)
     val updateController = AppUpdateController(repository, applicationContext)
     val locationProvider = AndroidCoarseLocationProvider(applicationContext, settings)
-    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings, locationProvider)
+    val outboxStore = SharedPrefsOfflineOutboxStore(applicationContext)
+    ChatViewModelFactory(repository, voiceSteer, updateController, app.notifications, settings, locationProvider, outboxStore)
   }
 
   private fun handleDeepLink(targetIntent: Intent) {
@@ -220,11 +231,21 @@ class MainActivity : ComponentActivity() {
     app.liveSyncManager.startForegroundSync(LiveSyncManager.FOREGROUND_POLL_MS)
     chatViewModel.startLiveThreadSync()
     chatViewModel.syncNow()
+    if (!networkCallbackRegistered) {
+      val cm = getSystemService(ConnectivityManager::class.java)
+      if (cm != null && runCatching { cm.registerDefaultNetworkCallback(networkCallback) }.isSuccess) {
+        networkCallbackRegistered = true
+      }
+    }
   }
 
   override fun onStop() {
     super.onStop()
     chatViewModel.stopLiveThreadSync()
+    if (networkCallbackRegistered) {
+      runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+      networkCallbackRegistered = false
+    }
     val app = application as OperatorApplication
     if (!isChangingConfigurations) {
       app.liveSyncManager.stopPolling()
@@ -261,7 +282,8 @@ private class ChatViewModelFactory(
   private val updateController: AppUpdateController,
   private val notifications: Notifications,
   private val settings: OperatorSettings,
-  private val locationProvider: AndroidCoarseLocationProvider
+  private val locationProvider: AndroidCoarseLocationProvider,
+  private val outboxStore: OfflineOutboxStore
 ) : ViewModelProvider.Factory {
   @Suppress("UNCHECKED_CAST")
   override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -273,7 +295,8 @@ private class ChatViewModelFactory(
       installedVersionCode = BuildConfig.VERSION_CODE,
       notifiers = notifications,
       threadPrefs = settings,
-      locationProvider = locationProvider
+      locationProvider = locationProvider,
+      outboxStore = outboxStore
     ) as T
 }
 
